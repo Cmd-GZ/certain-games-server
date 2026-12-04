@@ -40,6 +40,12 @@ public final class ToyListener implements Listener {
         if (action != Action.RIGHT_CLICK_AIR && action != Action.RIGHT_CLICK_BLOCK) {
             return;
         }
+        Player player = event.getPlayer();
+        if (player.isInsideVehicle()) {
+            // 坐在椅子/钢琴上时右键交给椅子/钢琴处理：
+            // 钢琴弹完会把指针切到第 9 格，那里通常正是小玩具，不能在这里触发分身/缩小。
+            return;
+        }
         ToyType type = items.typeOf(event.getItem());
         if (type == null) {
             return;
@@ -49,8 +55,8 @@ public final class ToyListener implements Listener {
         event.setUseItemInHand(Event.Result.DENY);
 
         switch (type) {
-            case CLONE -> clones.toggle(event.getPlayer());
-            case SHRINK -> shrinks.toggle(event.getPlayer());
+            case CLONE -> clones.toggle(player);
+            case SHRINK -> shrinks.toggle(player);
         }
     }
 
@@ -107,6 +113,10 @@ public final class ToyListener implements Listener {
             if (plugin.isPlaying(player)) {
                 continue;
             }
+            if (plugin.isPianoSeated(player)) {
+                // 坐在钢琴上时第 9 格是钢琴菜单，不能补发玩具
+                continue;
+            }
             ensureToy(player);
         }
     }
@@ -124,6 +134,9 @@ public final class ToyListener implements Listener {
     }
 
     private void ensureToy(Player player) {
+        if (plugin.isPianoSeated(player)) {
+            return;
+        }
         if (items.hasAny(player)) {
             // 旧版本留下的道具 / 配置改过外观：原地换成当前的
             if (items.refreshStale(player)) {

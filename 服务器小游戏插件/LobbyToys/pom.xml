@@ -6,7 +6,7 @@
 
     <groupId>com.lobbytoys</groupId>
     <artifactId>lobby-toys</artifactId>
-    <version>1.6.0</version>
+    <version>1.11.3</version>
     <packaging>jar</packaging>
 
     <name>LobbyToys</name>

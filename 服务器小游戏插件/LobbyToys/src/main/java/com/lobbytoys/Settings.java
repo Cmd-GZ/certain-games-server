@@ -25,6 +25,13 @@ public final class Settings {
     public final double chairSeatHeight;
     public final String chairMessage;
 
+    /** 钢琴：坐在登记的楼梯（同时是椅子）上，用快捷栏弹音符盒。 */
+    public final boolean pianoEnabled;
+    public final double pianoVolume;
+    public final int pianoMinOctave;
+    public final int pianoMaxOctave;
+    public final String pianoMessage;
+
     /** 头顶骑乘（右键玩家坐到对方头顶）。 */
     public final boolean headSitEnabled;
     public final double headSitMaxDistance;
@@ -54,6 +61,15 @@ public final class Settings {
         this.chairSeatHeight = config.getDouble("chairs.seat-height", 0.45);
         String msg = config.getString("chairs.message", "&7已坐下 &8· &7再右键或按 &fShift &7起身");
         this.chairMessage = msg == null ? "" : msg;
+
+        this.pianoEnabled = config.getBoolean("piano.enabled", true);
+        this.pianoVolume = Math.max(0.1, Math.min(4.0, config.getDouble("piano.volume", 1.0)));
+        int minOctave = Math.max(0, Math.min(8, config.getInt("piano.min-octave", 3)));
+        int maxOctave = Math.max(minOctave, Math.min(8, config.getInt("piano.max-octave", 6)));
+        this.pianoMinOctave = minOctave;
+        this.pianoMaxOctave = maxOctave;
+        this.pianoMessage = message(config, "piano.message",
+                "&d钢琴 &8· &f1-8 &7音符 &8· &fA/D &7八度 &8· &fW/S &7移调 &8· &f右键 &7音色 &8· &fShift &7起身");
 
         this.headSitEnabled = config.getBoolean("head-sit.enabled", true);
         this.headSitMaxDistance = Math.max(1.0, config.getDouble("head-sit.max-distance", 5.0));

@@ -14,6 +14,8 @@ public final class LobbyToysPlugin extends JavaPlugin {
     private ShrinkManager shrinks;
     private ScratchManager scratch;
     private ChairManager chairs;
+    private PianoManager piano;
+    private PianoMenu pianoMenu;
     private HeadSitManager headSit;
 
     @Override
@@ -40,9 +42,13 @@ public final class LobbyToysPlugin extends JavaPlugin {
         headSit.start();
 
         chairs = new ChairManager(this);
-        getServer().getPluginManager().registerEvents(new ChairListener(chairs), this);
+        piano = new PianoManager(this, chairs);
+        pianoMenu = new PianoMenu(this, piano);
+        getServer().getPluginManager().registerEvents(pianoMenu, this);
+        getServer().getPluginManager().registerEvents(new PianoListener(piano), this);
+        getServer().getPluginManager().registerEvents(new ChairListener(chairs, piano), this);
 
-        ToyCommand command = new ToyCommand(this, clones, items, menu, scratch, chairs, headSit);
+        ToyCommand command = new ToyCommand(this, clones, items, menu, scratch, chairs, headSit, piano);
         PluginCommand pluginCommand = getCommand("lobbytoys");
         if (pluginCommand != null) {
             pluginCommand.setExecutor(command);
@@ -68,6 +74,9 @@ public final class LobbyToysPlugin extends JavaPlugin {
         if (scratch != null) {
             scratch.shutdown();
         }
+        if (piano != null) {
+            piano.shutdown();
+        }
         if (chairs != null) {
             chairs.shutdown();
         }
@@ -91,6 +100,11 @@ public final class LobbyToysPlugin extends JavaPlugin {
             return false;
         }
         return !"云中漫步".equals(game) && !"CloudWalk".equalsIgnoreCase(game);
+    }
+
+    /** 玩家是否正坐在钢琴上（用于暂停小玩具补发等）。 */
+    public boolean isPianoSeated(org.bukkit.entity.Player player) {
+        return piano != null && piano.pianoSeat(player) != null;
     }
 
     public void reloadSettings() {

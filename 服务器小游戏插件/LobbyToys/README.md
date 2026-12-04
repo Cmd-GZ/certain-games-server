@@ -18,6 +18,43 @@
   坐在方块上方 `seat-height`（默认 `0.45`）处，起身直接下车，不会卡进方块里。
   配置段 `chairs`：`enabled`、`seat-height`、`message`（动作栏提示，可留空）。
   实现：`ChairRegistry`（登记读/写 `chairs.yml`）+ `ChairManager`（工具道具、坐/起身/清理残留）+ `ChairListener`（右键、Shift、下坐骑、换世界、死亡、拆方块）。
+- **钢琴（登记制）**：在**登记的楼梯**上弹音符盒。管理员对准楼梯执行 `/lobbytoys piano`：
+  这一格会同时登记成椅子 + 钢琴（再执行一次取消钢琴，椅子保留；只认 `*_STAIRS` 方块，存 `plugins/LobbyToys/pianos.yml`，**上传时不要覆盖**）。
+  玩家空手右键坐下后：
+  - **背包整理**：收走主城「小游戏菜单」和玩具，**第 9 格换成「钢琴菜单」**；
+    按 `Shift` 起身时关闭菜单，并把菜单/玩具/第 9 格原物品放回原槽位。
+  - **1-8 = C4 Do ... C5 Do**（默认 C4 起，第 8 键是高八度的 Do）；**按完一个音会强制切到第 9 格**，
+    第 9 格是复位槽（此时是钢琴菜单，不发声）：这样下一次按同一个数字键仍然算“指针变化”，可以连按。
+  - **按住 A = 降一个八度，按住 D = 升一个八度**（松开立即回当前音色的基准八度：
+    普通音色 C4，范围 C3–C5；哈基米 C5，范围 C4–C6）；
+    **按住 W = 整体升一个半音，按住 S = 整体降一个半音**（松开立即回原音高，不会持续累加；同时按 = 0）。
+  - **右键第 9 格的「钢琴菜单」= 打开 GUI**：上两行是 18 种音色，一键切换；
+    中间两行是 **12 个根音（C/C#/Db/D…B）× 大调/小调**，点击后改变整架琴的音阶（小调为自然小调）。
+    点完音色或调式后 GUI 会自动关闭，直接按 1-8 即可弹；空手/非菜单物品右键琴键仍可循环切换音色。
+  - **Shift 起身**。音色按钢琴方块保存（所有坐这架琴的人共用）；调式按玩家保存；八度和半音不持久化。
+  「哈基米」启用**马尔科夫歌词模式**：每弹一个音，用一阶字符马尔科夫链从
+  **哈/基/米/摸/南/北/绿/豆/阿/西/噶/呀/库/那/路** 15 个音节里抽下一个，播放对应采样；
+  转移表在插件 jar 的 `hachimi-markov.json`，采样在 `LobbyToys/resourcepack/LobbyToys-Hachimi.zip`。
+  1.11.2 起每个音节预渲染了 **MIDI 47–96 的每个半音（15×50=750 个 OGG）**，
+  每个采样统一 **0.30 秒**、先选稳定发声段并去首尾静音；
+  用 Rubber Band **R3 精细引擎 + 保共振峰**、48kHz、OGG q6，客户端播放时 `pitch=1.0`；
+  哈基米默认八度为 **C5**（A/D 可在 C4–C6 移动），普通音色仍是 C4（C3–C5）。
+  资源包约 **5.4MB**；排在钢琴后面，默认钢琴右键一次即可切到。
+  线上已配置 `require-resource-pack=true`，进服会强制下载；
+  如果把该开关改成 `false`，没装资源包的玩家才会只静音哈基米音节，其他原版音色仍正常。
+  发声点在琴键上方，附近玩家都能听到（`piano.volume` 控制）。
+  实现：`PianoMenu`（GUI/背包整理）+ `HachimiLyrics`（马尔科夫链）+ `PianoRegistry`（`pianos.yml` 读写）
+  + `PianoManager`（音阶/八度/半音修饰/调式/音色/发声/复位槽）+ `PianoListener`（快捷栏 + `PlayerInputEvent`）；
+  右键琴键在 `ChairListener` 里处理。
+  **连按的实现**：Paper 的 `handleSetCarriedItem` 是“先发 `PlayerItemHeldEvent`、事件返回后才 `setSelectedSlot(按下的键)`”，
+  所以在事件里直接 `setHeldItemSlot(9)` 会被覆盖。正确做法是**取消这个事件**：服务端的取消分支会把当前槽位（第 9 格）同步回客户端，
+  不再执行 `setSelectedSlot`，于是下一次按同一个键仍是指针变化。
+  **注意**：
+  - 坐在钢琴上右键琴键（手里不是钢琴菜单时）是“换音色”，不会像普通椅子那样起身；
+    右键第 9 格钢琴菜单则是打开 GUI；起身统一按 `Shift`。
+  - 第 9 格是钢琴菜单，`ToyListener` 在坐椅/骑乘时不再补发玩具，避免把菜单顶掉。
+  - 1-8 不再兼作八度键；八度改用 A/D，半音修饰改用 W/S。
+  - 钢琴菜单物品不能丢、不能换手、不能从第 9 格挪走。
 - **坐到别人头顶**：主城里**空手右键另一个玩家**就骑到对方头顶（只认玩家，NPC / 分身 / 其他实体都不行；
   手里拿着东西右键不会上人）。被坐的人按 `Shift` 让头顶上的一串人全部下来；被坐的人**空手右键**
   方块 / 空气 / 头顶上的人 / 其他实体，会把头顶上的一串人一起甩飞（不需要长按，也不用手动对着地面）。
@@ -56,8 +93,8 @@
 - **入口**：`LobbyToys/src/main/java/com/lobbytoys/LobbyToysPlugin.java#onEnable`
   （`saveDefaultConfig` → `Settings` + `ToyRegistry` → `CloneManager` 每刻 tick 任务 → 注册 `ToyListener` + `ToyMenu` →
   `/lobbytoys` 命令 → 每 100 刻 `ToyListener#refillAll` 给主城玩家补道具）。
-- **命令**：`/lobbytoys menu`、`/lobbytoys give [玩家]`、`/lobbytoys off`、`/lobbytoys scratch [行 列|close]`、
-  `/lobbytoys debug`、`/lobbytoys reload`、`/lobbytoys help`；
+- **命令**：`/lobbytoys menu`、`/lobbytoys give [玩家]`、`/lobbytoys off`、`/lobbytoys chair`、`/lobbytoys piano`、
+  `/lobbytoys scratch [行 列|close]`、`/lobbytoys debug`、`/lobbytoys reload`、`/lobbytoys help`；
   别名 `toys` / `toy`。权限 `lobbytoys.use`（默认 true）、`lobbytoys.admin`（默认 op）、`lobbytoys.scratch`（默认 true）。
   `/lobbytoys debug` 会输出插件版本、手持道具上的 `toy-id` / `toy-look` / 旧标记，以及当前配置的期望指纹，排障先用它。
 - **HubCore 集成**：`HubCore` 的 `MenuLayout#ensureToysMenuEntry()` 在检测到本插件时，自动在主菜单第一个空槽放
@@ -69,6 +106,8 @@
   - `squash-amount`（弹跳时模型最多缩小多少，0.15 = 最扁时 85%）、`squash-period-ticks`（弹跳周期，40 刻 = 2 秒）；
     `squash-amount: 0` = 关闭弹跳
   - `shrink-scale`（缩小药水把玩家缩到原来的多少，0.2–1.0，默认 0.5）
+  - `piano.enabled` / `volume` / `min-octave` / `max-octave` / `message`：钢琴开关、音量、八度范围（默认 C3-C5）和坐上提示；
+    钢琴登记在 `pianos.yml`（服务器数据，上传时不要覆盖）。W/S（±1 半音）和 A/D（±1 八度）都是固定的按住修饰，没有额外配置。
   - `cooldown-millis`（右键开关冷却）
   - `hide-from-owner`（默认 **false**：第三人称能看到自己的分身；设为 true 只给其他玩家看）。
     **注意**：这个默认值只在配置里没有该键时生效；旧版生成的 `plugins/LobbyToys/config.yml` 里可能还是 `true`，
@@ -90,6 +129,13 @@
   | 道具/菜单图标/选中持久化 | `LobbyToys/src/main/java/com/lobbytoys/ToyItems.java` |
   | 玩具切换 GUI | `LobbyToys/src/main/java/com/lobbytoys/ToyMenu.java` |
   | 右键/丢弃/进世界/进出服/补发道具 | `LobbyToys/src/main/java/com/lobbytoys/ToyListener.java` |
+  | 钢琴登记 / 音阶 / 八度 / 音色 / 发声 | `LobbyToys/src/main/java/com/lobbytoys/PianoManager.java` |
+  | 钢琴菜单 GUI / 背包整理 | `LobbyToys/src/main/java/com/lobbytoys/PianoMenu.java` |
+  | 哈基米马尔科夫歌词 | `LobbyToys/src/main/java/com/lobbytoys/HachimiLyrics.java` |
+  | 哈基米转移概率表 | `LobbyToys/src/main/resources/hachimi-markov.json` |
+  | 钢琴登记读写（pianos.yml） | `LobbyToys/src/main/java/com/lobbytoys/PianoRegistry.java` |
+  | 快捷栏 1-9 / 复位槽 / W-S-A-D 输入 | `LobbyToys/src/main/java/com/lobbytoys/PianoListener.java` |
+  | 钢琴/普通椅子的右键、坐下、起身 | `LobbyToys/src/main/java/com/lobbytoys/ChairListener.java` |
   | 命令与补全 | `LobbyToys/src/main/java/com/lobbytoys/ToyCommand.java` |
   | 刮刮乐会话/屏幕生成/奖品发放/事件 | `LobbyToys/src/main/java/com/lobbytoys/scratch/ScratchManager.java` |
   | 刮刮乐地图像素、涂层、格子揭晓判定 | `LobbyToys/src/main/java/com/lobbytoys/scratch/ScratchCard.java` |
@@ -147,8 +193,31 @@
      物品进背包、配置的 `sound/message/commands` 生效。
      `/lobbytoys scratch 2 4` 可临时改成 2 行 4 列；`/lobbytoys scratch close` 收回。
      无 `lobbytoys.scratch` 权限的玩家执行会提示没有权限（默认所有人都有；要限制就装权限插件给对应组设 false）。
+  9. 钢琴：管理员对准楼梯执行 `/lobbytoys piano`（提示已登记钢琴）→ 空手右键坐下 →
+     主城「小游戏菜单」和玩具被收走，第 9 格出现「钢琴菜单」→ 右键钢琴菜单打开 GUI：
+     上两行 18 种音色（含「哈基米」），中间两行 12 个根音的大调/小调；点一下即切换 →
+     按 `1`-`8` 依次听到当前调式的 Do ... 高八度 Do；每按完一个音快捷栏自动跳第 9 格，
+     再按同一个数字键仍能响（连按测试）→ 按住 `A`/`D` 降/升八度、按住 `W`/`S` 升/降半音 →
+     选「D 大调」后按 1 应为 D4，选「A 小调」后按 1 应为 A4 → `Shift` 起身：
+     菜单关闭，主城菜单/玩具回到原槽位；再执行一次 `/lobbytoys piano` 取消钢琴，椅子仍可正常坐。
 - **未确认 / TODO**：
   - 无客户端环境，**缩放弹跳的实际手感、第一人称穿模程度未实机验证**；太跳就调小 `squash-amount`、
     调大 `squash-period-ticks`，或设 `squash-amount: 0` 关掉。
   - 未确认离线模式 + SkinsRestorer 下 `player.getPlayerProfile()` 是否总能带上皮肤纹理；若分身是默认皮肤，
     先查 SkinsRestorer 是否已经给该玩家注入纹理。
+  - 钢琴未实机验证（重点）：
+    - `PlayerInputEvent` 在骑乘/坐椅时是否仍由客户端发包需要进服确认；`/lobbytoys debug` 会显示
+      “坐 C4 · 移调 +0 · 按住 W/无”，按 W/S/A/D 时看这一行有没有变化。若骑乘时不发，A/D/W/S 会无效，
+      只能改回热键或封包方案。
+    - 1-8 按完强制切到第 9 格：Paper 的 `PlayerInventory#setHeldItemSlot` 会发 `ClientboundSetHeldSlotPacket`
+      （已查 Paper 源码），但客户端回声和极快连按的手感要实测。
+    - 第 9 格是钢琴菜单，不是空槽；`ToyListener` 在坐椅/骑乘时不再补发玩具，避免把菜单顶掉。
+      菜单/玩具通过 PDC `gamehub:menu-item` 和 `lobbytoys:toy-id` 识别，HubCore/ToyItems 改 key 时要同步。
+    - 背包快照按原槽位恢复；如果玩家在钢琴上把别的物品塞进第 9 格/GUI 里，恢复时以快照为准。
+    - GUI 的 54 格布局、点击切换、菜单物品防丢未实机验证；`PianoMenu` 的 `Holder` 和点击 slot 要按实际 54 格核对。
+    - 八度 3/5 可能超出音符盒 0.5-2.0 音域（仍能播放，只是偏高/偏低）；嫌尖就调小
+      `piano.max-octave`。右键点不到脚下方块时，可把 `chairs.seat-height` 调低（0.4）。
+    - 「哈基米」需要 `LobbyToys/resourcepack/LobbyToys-Hachimi.zip`（15 个音节 OGG）；
+      `pack_format` 按 26.2 写成 88，未实机验证客户端是否直接接受。若提示版本不兼容，按客户端资源包格式号改。
+      采样来自 `assets/samples/`，已截到 0.5 秒内，觉得某个音节不合适可以替换
+      `sounds/hachimi/<pinyin>.ogg`；马尔科夫链只负责选音节，不改变音高。

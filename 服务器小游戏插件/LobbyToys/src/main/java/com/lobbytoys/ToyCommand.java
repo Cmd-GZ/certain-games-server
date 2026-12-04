@@ -3,11 +3,13 @@ package com.lobbytoys;
 import com.hub.util.Chat;
 import com.lobbytoys.scratch.ScratchManager;
 import org.bukkit.Bukkit;
+import org.bukkit.block.Block;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.util.RayTraceResult;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
@@ -23,9 +25,11 @@ public final class ToyCommand implements CommandExecutor, TabCompleter {
     private final ScratchManager scratch;
     private final ChairManager chairs;
     private final HeadSitManager headSit;
+    private final PianoManager pianoManager;
 
     public ToyCommand(LobbyToysPlugin plugin, CloneManager clones, ToyItems items, ToyMenu menu,
-                      ScratchManager scratch, ChairManager chairs, HeadSitManager headSit) {
+                      ScratchManager scratch, ChairManager chairs, HeadSitManager headSit,
+                      PianoManager pianoManager) {
         this.plugin = plugin;
         this.clones = clones;
         this.items = items;
@@ -33,6 +37,7 @@ public final class ToyCommand implements CommandExecutor, TabCompleter {
         this.scratch = scratch;
         this.chairs = chairs;
         this.headSit = headSit;
+        this.pianoManager = pianoManager;
     }
 
     @Override
@@ -48,6 +53,7 @@ public final class ToyCommand implements CommandExecutor, TabCompleter {
             case "give" -> give(sender, args);
             case "off" -> off(sender);
             case "chair" -> chair(sender);
+            case "piano" -> piano(sender);
             case "scratch" -> scratch(sender, args);
             case "debug" -> debug(sender);
             case "reload" -> reload(sender);
@@ -118,6 +124,38 @@ public final class ToyCommand implements CommandExecutor, TabCompleter {
         Chat.send(player, "&7玩家空手右键登记的方块即可坐下，朝向你登记时面朝的方向。");
     }
 
+    /** 钢琴：把正在看的楼梯登记成钢琴（自动同时登记成椅子），再执行一次取消钢琴。 */
+    private void piano(CommandSender sender) {
+        if (!isAdmin(sender)) {
+            Chat.send(sender, "&c只有管理员能登记钢琴。");
+            return;
+        }
+        if (!(sender instanceof Player player)) {
+            Chat.send(sender, "&c只有玩家能登记钢琴。");
+            return;
+        }
+        if (!plugin.settings().pianoEnabled) {
+            Chat.send(player, "&c钢琴功能已在配置里关闭（piano.enabled）。");
+            return;
+        }
+        Block block = targetBlock(player);
+        if (block == null) {
+            Chat.send(player, "&c请对准 6 格内的一个楼梯方块，再执行 /lobbytoys piano。");
+            return;
+        }
+        if (!chairs.registry().isAllowedWorld(block.getWorld())) {
+            Chat.send(player, "&c只能在主城世界里登记钢琴。");
+            return;
+        }
+        pianoManager.toggle(player, block);
+    }
+
+    private static Block targetBlock(Player player) {
+        RayTraceResult result = player.getWorld().rayTraceBlocks(
+                player.getEyeLocation(), player.getEyeLocation().getDirection(), 6.0);
+        return result == null ? null : result.getHitBlock();
+    }
+
     /** 刮刮乐：只能命令打开，不进入小玩具菜单，没有权限的玩家看不到入口。 */
     private void scratch(CommandSender sender, String[] args) {
         if (!(sender instanceof Player player)) {
@@ -180,6 +218,7 @@ public final class ToyCommand implements CommandExecutor, TabCompleter {
                 + " &7我骑在：&f" + (mount == null ? "无" : mount.getName())
                 + " &7可碰撞=&f" + player.isCollidable()
                 + " &7主手空=&f" + player.getInventory().getItemInMainHand().getType().isAir());
+        Chat.send(player, "&7钢琴：&f" + pianoManager.describe(player));
     }
 
     private void reload(CommandSender sender) {
@@ -203,6 +242,7 @@ public final class ToyCommand implements CommandExecutor, TabCompleter {
         Chat.send(sender, "&7/" + label + " menu &8- 打开小玩具菜单");
         Chat.send(sender, "&7/" + label + " give [玩家] &8- 发放小玩具");
         Chat.send(sender, "&7/" + label + " chair &8- 拿椅子设置工具（右键方块登记 / 取消椅子）");
+        Chat.send(sender, "&7/" + label + " piano &8- 把看着的楼梯登记为钢琴（自动登记成椅子）");
         Chat.send(sender, "&7/" + label + " scratch [行 列] &8- 生成 / 收回刮刮乐（管理员）");
         Chat.send(sender, "&7/" + label + " off &8- 收回自己的分身");
         Chat.send(sender, "&7/" + label + " debug &8- 查看插件版本与手持道具的玩具标记");
@@ -225,7 +265,7 @@ public final class ToyCommand implements CommandExecutor, TabCompleter {
     public List<String> onTabComplete(@NotNull CommandSender sender, @NotNull Command command,
                                       @NotNull String alias, @NotNull String[] args) {
         if (args.length == 1) {
-            return filter(List.of("menu", "give", "off", "chair", "scratch", "debug", "reload", "help"), args[0]);
+            return filter(List.of("menu", "give", "off", "chair", "piano", "scratch", "debug", "reload", "help"), args[0]);
         }
         if (args[0].equalsIgnoreCase("scratch")) {
             if (args.length == 2) {

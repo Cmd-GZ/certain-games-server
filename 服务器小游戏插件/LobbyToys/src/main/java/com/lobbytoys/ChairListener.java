@@ -23,9 +23,11 @@ import org.bukkit.inventory.ItemStack;
 public final class ChairListener implements Listener {
 
     private final ChairManager chairs;
+    private final PianoManager piano;
 
-    public ChairListener(ChairManager chairs) {
+    public ChairListener(ChairManager chairs, PianoManager piano) {
         this.chairs = chairs;
+        this.piano = piano;
     }
 
     /** 椅子设置工具右键方块 = 登记 / 取消；玩家空手右键登记的方块 = 坐下 / 起身。 */
@@ -48,11 +50,24 @@ public final class ChairListener implements Listener {
         }
 
         ItemStack item = event.getItem();
-        if (item != null && !item.getType().isAir()) {
+        if (chairs.isSitting(player)) {
+            ChairManager.SeatInfo seat = chairs.seatOf(player);
+            if (seat != null && seat.block().equals(event.getClickedBlock())
+                    && piano.isEnabled() && piano.isPiano(seat.block())) {
+                // 坐在钢琴上右键琴键 = 换音色；起身仍用 Shift（保持和普通椅子一致的操作）
+                event.setCancelled(true);
+                event.setUseInteractedBlock(Event.Result.DENY);
+                event.setUseItemInHand(Event.Result.DENY);
+                piano.cycleInstrument(player, seat.block());
+                return;
+            }
+            if (item == null || item.getType().isAir()) {
+                piano.onStand(player);
+                chairs.stand(player);
+            }
             return;
         }
-        if (chairs.isSitting(player)) {
-            chairs.stand(player);
+        if (item != null && !item.getType().isAir()) {
             return;
         }
         if (player.isSneaking()) {
@@ -62,6 +77,7 @@ public final class ChairListener implements Listener {
             // 登记过的方块可能带界面（箱子、按钮等），坐下时不要再触发原版用途
             event.setCancelled(true);
             event.setUseInteractedBlock(Event.Result.DENY);
+            piano.onSit(player, event.getClickedBlock());
         }
     }
 
@@ -80,6 +96,7 @@ public final class ChairListener implements Listener {
             Chat.actionBar(player, "&a已把这把方块登记为椅子（共 " + chairs.registry().size() + " 把）");
         } else {
             chairs.evict(block);
+            piano.remove(block);
             player.playSound(block.getLocation(), Sound.BLOCK_NOTE_BLOCK_BASS, 0.8f, 0.9f);
             Chat.actionBar(player, "&7已取消这把椅子（还剩 " + chairs.registry().size() + " 把）");
         }
@@ -89,6 +106,7 @@ public final class ChairListener implements Listener {
     @EventHandler
     public void onDismount(EntityDismountEvent event) {
         if (event.getEntity() instanceof Player player) {
+            piano.onStand(player);
             chairs.dismiss(player.getUniqueId());
         }
     }
@@ -98,6 +116,7 @@ public final class ChairListener implements Listener {
         if (event.isSneaking()) {
             Player player = event.getPlayer();
             if (chairs.isSitting(player)) {
+                piano.onStand(player);
                 chairs.stand(player);
             }
         }
@@ -114,28 +133,33 @@ public final class ChairListener implements Listener {
         if (!chairs.isSitting(player)
                 || player.getWorld() != seat.standLocation().getWorld()
                 || player.getLocation().distanceSquared(seat.standLocation()) > 4.0) {
+            piano.onStand(player);
             chairs.dismiss(player.getUniqueId());
         }
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
+        piano.onStand(event.getPlayer());
         chairs.dismiss(event.getPlayer().getUniqueId());
     }
 
     @EventHandler
     public void onWorldChange(PlayerChangedWorldEvent event) {
+        piano.onStand(event.getPlayer());
         chairs.dismiss(event.getPlayer().getUniqueId());
     }
 
     @EventHandler
     public void onDeath(PlayerDeathEvent event) {
+        piano.onStand(event.getEntity());
         chairs.dismiss(event.getEntity().getUniqueId());
     }
 
     @EventHandler(ignoreCancelled = true)
     public void onDamage(EntityDamageEvent event) {
         if (event.getEntity() instanceof Player player) {
+            piano.onStand(player);
             chairs.dismiss(player.getUniqueId());
         }
     }
@@ -146,5 +170,6 @@ public final class ChairListener implements Listener {
         if (chairs.registry().remove(event.getBlock())) {
             chairs.evict(event.getBlock());
         }
+        piano.remove(event.getBlock());
     }
 }
