@@ -1,0 +1,10 @@
+{
+  "id": "joinquitbroadcast",
+  "name": "JoinQuitBroadcast",
+  "version": "3.1.0",
+  "description": "Forwards network join/quit events to backend servers for display by JoinQuitDisplay.",
+  "authors": [
+    "lead"
+  ],
+  "main": "dev.lead.joinquitbroadcast.JoinQuitBroadcastPlugin"
+}

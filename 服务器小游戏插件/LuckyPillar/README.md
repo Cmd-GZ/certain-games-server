@@ -52,13 +52,13 @@
   - **装备抬概率 + 低阶附魔**：`random()` 先掷 `loot-gear-chance`（默认 0.3）——命中就从「武器/工具/装备」子池（**72 件**：名字后缀 `_SWORD/_PICKAXE/_AXE/_SHOVEL/_HOE/_HELMET/_CHESTPLATE/_LEGGINGS/_BOOTS` + `BOW/CROSSBOW/TRIDENT/SHIELD/FISHING_ROD/SHEARS/FLINT_AND_STEEL/MACE`，仍受三张黑名单过滤）里**均匀**抽 1 件；没命中才走上面的权重池。命中装备后再掷 `loot-enchant-chance`（默认 0.35）：只挑 `canEnchantItem(这件)` 且名字不以 `_curse` 结尾的附魔，挂 **1 个**，等级 `1 ~ min(loot-enchant-max-level, 该附魔上限)`。启动日志会打「武器/工具/装备 72 件，命中率 30%，附魔率 35%，附魔上限 1 级」（`LuckyPillarManager#load` 里的 `LuckyPillarLoot.configure`）。
   - **PvP 必须显式放行**：`SkyPitListener#onDamageGuard`（LOWEST）是全服 PvP 守卫——「双方不都在天坑内」就无条件 `setCancelled(true)`（主城防误伤），幸运之柱的玩家当然不在天坑里，所以**只靠 `world_lp` 的 `pvp: true` 永远打不掉血**。`LuckyPillarListener#onPvp`（HIGHEST）在双方同属本场 RUNNING 对局时 `setCancelled(false)` 覆盖回来（与 `DuelListener#onDamage` 同机制），配置 `pvp: false` 时改成取消；handler **不能**加 `ignoreCancelled = true`，否则收不到已被取消的事件。
   - **开局圈与准备期**：`startRadius = 柱环 + shrink-start-gap`（默认 20），前 `shrink-delay-seconds`（默认 60）秒 `radiusAt` 固定返回 `startRadius`，之后才线性收缩。
-  - **死亡掉落 + 立刻旁观**（2026-10-19）：`LuckyPillarListener#onDeath` 只 `setKeepInventory(false)` + `deathMessage(null)`，**不再 `getDrops().clear()`**（原来是"谁死了身上东西直接蒸发"）；`LuckyPillarManager#handleDeath` 在淘汰后**下一 tick 自动 `p.spigot().respawn()`** 跳过死亡界面，`PlayerRespawnEvent` 里落到 `spectateLocation()`（中心上方 `SPECTATE_HEIGHT=14` 格）并 `SPECTATOR`，一直看到本局结束。**坑**：`eliminate()` 里**不能**再调 `HubAPI.clearGame(id)`——清掉游戏状态后 HubCore 认为他"已在大厅"，同一次重生的 `PlayerRespawnEvent`（HubCore 延迟 1 tick）会 `teleportToLobby` 把人拉回主城，旁观就没了。淘汰的人由 `finish()` / `leave()` / 掉线 统一 `clearGame`。
+  - **死亡掉落 + 立刻旁观**（2026-10-19）：`LuckyPillarListener#onDeath` 先把 `event.getDrops()` 清空，再把 `p.getInventory().getContents()`（含盔甲、副手）逐件 `clone()` 补进掉落表，然后 `setKeepInventory(false)` + `deathMessage(null)`（2026-12-02 起**不再依赖世界 gamerule**，见下一条）；`LuckyPillarManager#handleDeath` 在淘汰后**下一 tick 自动 `p.spigot().respawn()`** 跳过死亡界面，`PlayerRespawnEvent` 里落到 `spectateLocation()`（中心上方 `SPECTATE_HEIGHT=14` 格）并 `SPECTATOR`，一直看到本局结束。**坑**：`eliminate()` 里**不能**再调 `HubAPI.clearGame(id)`——清掉游戏状态后 HubCore 认为他"已在大厅"，同一次重生的 `PlayerRespawnEvent`（HubCore 延迟 1 tick）会 `teleportToLobby` 把人拉回主城，旁观就没了。淘汰的人由 `finish()` / `leave()` / 掉线 统一 `clearGame`。
     - ENDING（结算展示期）里死亡（含"最后一个死的人"）**也是旁观**：`handleRespawn` 不区分状态，一律落旁观点 + `SPECTATOR`，8 秒后由 `finish()` 统一回主城（`playerArena` 映射留到 `finish` 才删，别提前 `remove`/`clearGame`，否则又会被 HubCore 提前送回去）。
     - **`world_lp` 必须 `keep-inventory: false`**（2026-10-18 实测事故：最后一个死的人"没掉落 + 直接回主城"）：
       GameWorlds 默认 `keep-inventory: true`（`GameWorldsPlugin#applyRules`），而 26.2 的 `ServerPlayer#die` 是在
       `PlayerDeathEvent` **之前**就按 gamerule 算好掉落表的（`KEEP_INVENTORY` 命中时表是空的），所以 `onDeath` 里
       `setKeepInventory(false)` 只能把背包清空——**地上什么都不掉**。已在 `GameWorlds/config.yml` 的 `world_lp` 配成
-      `false`，`verify.ps1` 会检查这一条。
+      `false`，`verify.ps1` 会检查这一条。**2026-12-02 起 `onDeath` 自己补掉落表（清空后按背包重建），这条配置仍保留作双保险**；世界改回 true 也不会再出现"只清包不掉落"。
     - **别的小游戏的重生监听器会抢走旁观**（已修）：`DuelListener#onRespawn` 原来不判世界，任何重生都
       `HubAPI.teleportToLobby`（还会触发本插件的 `leave()` 清状态）。DuelArena 加了「只在单挑世界兜底」的世界判定。
       以后再出现"死后被秒送回主城"，先 grep 所有 `PlayerRespawnEvent` 监听器有没有世界/场地判定。
@@ -89,6 +89,7 @@
     落地就是**旁观模式**、镜头在中心上方 14 格、可以自由飞着看别人打完；死的地方会**掉一地物品**（尸体上的剑/方块都能被活人捡走）。
     **不会**再被拉回主城（旧行为）。本局结束（8s 展示期后）自动回主城、恢复生存模式。
     2 人对局也一样：一个人死就立刻结算，但**死的人也照样变旁观**，看这 8 秒结算画面，再和大家一起回主城。
+  - **掉出场地也掉光（2026-12-02）**：`startVoidTask` 的虚空兜底原来只把人传去旁观点，背包跟着进旁观、等于凭空消失；现在先 `dropInventory(p, p.getLocation())` 把背包（含盔甲、副手）掉在掉下去的位置并清空背包，再传送转旁观。
   - 比赛已经结束时（8s 展示期）摔死 → 同样直接转旁观看结算，8s 后一起回主城（不再有人被单独提前踢回去）。
   - 关服/`/lp stop`：`logs/latest.log` 出现"场地 … 已清空（清掉 N 个方块）"，世界里不留柱子与实体。
   - **OP 禁物**：`/lp ban`（主手拿三叉戟）→ 聊天栏提示已禁用并写入 `config.yml`；`/lp banlist` 能看到 `TRIDENT`；之后连续抽 3000 件不应再出现三叉戟；重启或 `/lp reload` 后仍然禁用；`/lp unban TRIDENT` 后恢复。

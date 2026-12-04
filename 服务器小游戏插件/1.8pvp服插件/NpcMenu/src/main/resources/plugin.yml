@@ -1,0 +1,21 @@
+name: NpcMenu
+version: 1.0.0
+main: com.npcmenu.NpcMenuPlugin
+authors: [NpcMenu]
+description: 1.8.8 玩家皮肤 NPC + 可编辑菜单（右键开菜单/执行指令）
+commands:
+  npc:
+    description: NPC 管理命令
+    usage: /npc help
+    aliases: [npcm, npcmenu]
+  menu:
+    description: 菜单命令
+    usage: /menu help
+    aliases: [menus]
+permissions:
+  npcmenu.admin:
+    description: 管理 NPC 与菜单
+    default: op
+  npcmenu.use:
+    description: 与 NPC 交互、打开菜单
+    default: true

@@ -1,0 +1,80 @@
+# JoinQuitDisplay 3.0.0 - Paper/Spigot 1.8.8
+#
+# 这个插件只负责“怎么显示”。玩家加入/退出的消息可以来自：
+#   1. Velocity 端的 JoinQuitBroadcast 插件（推荐，全服统一）；
+#   2. 本服自己的 PlayerJoinEvent / PlayerQuitEvent（不装代理插件也能用）。
+#
+# 每个后端都需要安装本插件。Velocity 会把事件发给所有后端，
+# 所以任何服上的加入/退出，全服玩家都能看到。
+#
+# 颜色只支持经典 & 代码（1.8.8 不支持 RGB hex）。
+# 占位符:
+#   %player%         玩家名
+#   %displayname%    玩家显示名（含称号插件/队伍前缀）
+#   %title%          按下面 titles.entries 解析出的称号
+#   %online%         代理事件里是全网在线数；本地模式/测试里是本服在线数
+#   %server_online%  本服在线数
+#   %world%          玩家所在世界（退出时是最后所在世界）
+#   %server%         server-name 配置项
+#
+# 如果消息写了 %player% 但没写 %title%，称号会自动插在玩家名前面。
+
+# proxy: 只显示 Velocity 发来的事件（生产环境推荐，配合 JoinQuitBroadcast）
+# local: 只显示本服事件（没有 Velocity 插件时使用）
+# auto:  代理事件优先；local-delay-ticks 后仍没收到代理事件，就用本服事件兜底
+mode: auto
+
+# %server% 的值。留空则使用服务端自己的 server-name。
+server-name: ""
+
+join:
+  enabled: true
+  message: "&a[+] %title%%player% &7加入了服务器 &8| &7在线: &f%online%"
+
+quit:
+  enabled: true
+  message: "&c[-] %title%%player% &7离开了服务器 &8| &7在线: &f%online%"
+
+titles:
+  # 关闭后 %title% 为空，也不再解析权限。
+  enabled: true
+
+  # 没有任何权限规则匹配时使用的称号，可以是空字符串。
+  default: ""
+
+  # 按 priority 从高到低匹配。第一个“玩家拥有该权限”的规则生效。
+  # permission 留空表示匹配所有玩家，通常放在最后作为兜底。
+  entries:
+    - permission: "group.vip"
+      priority: 100
+      text: "&6[VIP] "
+    - permission: "group.admin"
+      priority: 200
+      text: "&c[管理] "
+    # - permission: ""
+    #   priority: 0
+    #   text: "&7[玩家] "
+
+# 隐藏 Paper/Spigot 原生的加入/退出消息。
+# 保持 true，否则玩家会看到原生消息和本插件的消息两份。
+suppress-native-messages: true
+
+# auto 模式下，本服事件延迟多少 tick 再播报，给代理事件留出到达时间。
+# 20 tick = 1 秒。范围 0-200。
+local-delay-ticks: 20
+
+# 同一玩家同一类型事件在多少秒内只显示一次，防止代理和本地重复播报。
+# 0 表示关闭去重。范围 0-60。
+dedupe-seconds: 5
+
+# 是否把最终消息（去掉颜色）写进控制台日志。
+log-to-console: true
+
+# 1.8.8 可用音效名，例如 LEVEL_UP、NOTE_BASS、ORB_PICKUP、CLICK。
+# 名称必须是 Bukkit 1.8.8 Sound 枚举里的值；写错只会在控制台警告一次。
+sounds:
+  enabled: false
+  join: LEVEL_UP
+  quit: NOTE_BASS
+  volume: 0.6
+  pitch: 1.2

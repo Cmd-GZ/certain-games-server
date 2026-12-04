@@ -1,0 +1,15 @@
+name: JoinQuitDisplay
+version: '3.0.0'
+main: dev.lead.joinquitdisplay.JoinQuitDisplay
+description: Paper/Spigot 1.8.8 join and quit display fed by JoinQuitBroadcast on Velocity.
+author: lead
+commands:
+  jqdisplay:
+    description: JoinQuitDisplay status, reload, test and title commands.
+    usage: /jqdisplay [status|reload|test|title|debug]
+    permission: joinquitdisplay.command
+    permission-message: You do not have permission to use this command.
+permissions:
+  joinquitdisplay.command:
+    description: Allows use of /jqdisplay.
+    default: op

@@ -1,0 +1,173 @@
+# ============================================================
+#  战桥 The Bridge - 主配置(config.yml)
+#  改完执行 /bridge admin reload 即可生效(部分设置需要重进比赛)
+# ============================================================
+
+# ---------------- 大厅(Hub) ----------------
+lobby:
+  # 战桥独立大厅所在世界名(和起床大厅分开，不要填同一个世界)。插件不会创建世界，请自行用 MyWorlds / Multiverse 等建好
+  world: world
+  # 战桥大厅出生点, 用 /bridge admin setlobby 设置(留空则用该世界默认出生点)
+  spawn: null
+  # 独立运行(没装 BedWars1058)时，玩家进服是否自动传送到战桥大厅。
+  # 装了 BedWars1058 时默认大厅始终是起床大厅，此项不生效。
+  teleport-on-join: true
+  # 大厅安全区(禁破坏、禁受伤、禁 PvP、禁丢物品、禁饥饿等)。
+  # 注意: 这是安全区，连 OP/管理员也不会在大厅受伤；bridge.lobby.bypass 只跳过建造和物品限制
+  protect: true
+  # 大厅内是否允许玩家互相伤害。false = 禁止 PvP(即使 protect 关掉也照样禁止)
+  pvp: false
+  # 大厅快捷栏物品位置(0-8)
+  items:
+    menu-slot: 0
+    team-slot: 4
+    leave-slot: 8
+    # 观战道具(指南针)，右键打开观战列表
+    spectate-slot: 7
+
+# ---------------- 比赛规则 ----------------
+game:
+  # 开始倒计时所需最少玩家(两边各至少 1 人)
+  countdown: 30
+  # 单局最长时间(秒), 到时间后: 比分相同进入加时(先得分者胜), 不同则领先方获胜
+  limit-seconds: 600
+  # 先到几分获胜
+  points-to-win: 3
+  # 时间到且比分相同 -> 加时
+  sudden-death: true
+  # 排队期间允许中途加入
+  allow-mid-join: true
+  # 开始时强制平衡两队人数(人数差不超过 1)
+  force-balance: true
+  # 断线重连保护时间(秒), 超时按退出处理
+  disconnect-grace: 30
+  # 1v1 里对手退出时是否直接判负
+  forfeit-when-alone: true
+  # 死亡后多少 tick 复活(0 = 立即)
+  respawn-delay-ticks: 10
+  # 复活后的无敌时间(tick), 并且"移动后立即失效"
+  invulnerable-ticks: 60
+  # 比赛结束结算画面停留秒数
+  ending-seconds: 5
+  # 掉到这个 Y 以下算掉进虚空(每个地图可在 arenas 里单独覆盖)
+  min-y: 0
+  # 庆祝烟花
+  fireworks: true
+
+# ---------------- 默认套装 ----------------
+kit:
+  sword: IRON_SWORD
+  # 皮革甲会按队伍自动染色(红队红甲 / 蓝队蓝甲)
+  helmet: LEATHER_HELMET
+  chestplate: LEATHER_CHESTPLATE
+  leggings: LEATHER_LEGGINGS
+  boots: LEATHER_BOOTS
+  bow: BOW
+  # 搭桥镐(游戏中放在快捷栏第 4 格)
+  pickaxe: DIAMOND_PICKAXE
+  # 箭固定 1 根：射出去后等冷却结束补回 1 根(比赛中才有)
+  # 没箭时右键弓，动作栏会提示还有几秒补充
+  arrow-refill-seconds: 3
+  golden-apple: 2
+  # 搭桥方块(无限方块: 每次放下自动补满)
+  # 红蓝两队的方块颜色不同：1.8 没有“混凝土”，用染色粘土 STAINED_CLAY 模拟
+  #   红队 = 红色混凝土(14)   蓝队 = 蓝色混凝土(11)
+  # 想换成别的方块就改 material/data(队伍方块本身永远允许放置)
+  # 主方块 + 两组额外方块 = 3 组，三组的位置都能在 /bridge kit 里单独摆放
+  blocks:
+    amount: 64
+    infinite: true
+    red:
+      material: STAINED_CLAY
+      data: 14
+    blue:
+      material: STAINED_CLAY
+      data: 11
+  # 允许放置的方块(其余一律禁止)
+  allowed-place: [SANDSTONE, COBBLESTONE, PLANKS, WOOL, GLASS, DIRT, END_STONE]
+
+# ---------------- 地图配置道具(setup) ----------------
+# 用法: /bridge admin setup [地图]  ->  快捷栏发一套配置道具(和起床的 ArenaSetup 插件一样)
+#       一共 5 个道具，只占 0/2/4/6/8 五个槽位，中间留空，不会翻页也不会弄乱物品栏。
+#       退出: 右键"退出配置"(物品栏恢复原样)，或 /bridge admin setup stop
+# 道具说明:
+#   waiting-spawn 等待出生点  右键: 把等待出生点设在你脚下(开局前玩家站的位置)
+#   team-menu     队伍设置    右键: 打开菜单 -> 出生点/基地保护区/传送门/游戏场地/保护区 + 切换红蓝队
+#   wand          选区工具    左键 = 点1(你脚下), 右键 = 点2(你脚下); 再在队伍设置菜单里应用选区
+#   save          保存地图    右键: 保存地图配置(写进 arenas.yml)
+#   exit          退出配置    右键: 退出配置模式并恢复你的物品栏
+# 建造规则: 只有 "游戏场地" 内可以自由建造; 双方 "基地保护区"、传送门、保护区任何玩家都不能放方块;
+#           游戏结束后插件会把玩家放下的方块还原(清空场地)。
+# 可改: slot(0-8 快捷栏槽位, 建议保留空位) / material(材质) / data(数据值) / name(名字) / lore(描述)
+#       名字和描述里可以用 {team} 显示当前队伍(例如 "&e队伍设置 &7({team})")
+setup:
+  items:
+    waiting-spawn:
+      slot: 0
+      material: BEACON
+      name: '&b等待出生点'
+      lore:
+        - '&7右键: 在脚下设置等待出生点'
+        - '&7也就是开局前玩家站的地方'
+    team-menu:
+      slot: 2
+      material: WOOL
+      data: 14
+      name: '&e队伍设置 &7({team})'
+      lore:
+        - '&7右键打开菜单，可选择:'
+        - '&7出生点 / 基地保护区 / 传送门'
+        - '&7游戏场地 / 保护区'
+        - '&7也能切换红队和蓝队'
+    wand:
+      slot: 4
+      material: BLAZE_ROD
+      name: '&e选区工具'
+      lore:
+        - '&7左键 = 点1(你脚下)'
+        - '&7右键 = 点2(你脚下)'
+        - '&7选好区后在队伍设置菜单里应用'
+    save:
+      slot: 6
+      material: EMERALD_BLOCK
+      name: '&a保存地图'
+      lore:
+        - '&7右键: 保存地图配置'
+        - '&7保存后才会写进 arenas.yml'
+    exit:
+      slot: 8
+      material: BARRIER
+      name: '&c退出配置'
+      lore:
+        - '&7右键: 退出配置模式'
+        - '&7并原样恢复你的物品栏'
+
+# ---------------- NPC ----------------
+npc:
+  # 玩家在多少格内能看到 NPC
+  view-distance: 48
+  # 玩家在多少格内 NPC 会转头看人
+  look-range: 8
+  # 是否从 Mojang 拉取正版皮肤(默认按 NPC 名字)
+  fetch-skins: true
+
+# ---------------- TAB 列表 ----------------
+tab:
+  enabled: true
+  header: "&b&l战 桥 &7The Bridge"
+  footer: "&7在线 &f{online} &8| &7比赛中 &f{playing} &8| &7排队 &f{queued}"
+  # 在页脚里显示实时比分
+  show-scores: true
+
+# ---------------- 侧边栏计分板 ----------------
+scoreboard:
+  enabled: true
+  title: "&b&l战桥"
+
+# ---------------- 排行榜 / 数据 ----------------
+stats:
+  # 排行榜显示条数
+  top-size: 10
+
+# ---------------- 调试 ----------------
+debug: false

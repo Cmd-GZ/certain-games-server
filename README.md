@@ -7,8 +7,12 @@ Paper 26.2 / Java 25 服务器插件合集：一套自研的主城 + 多小游�
 | 路径 | 说明 |
 | --- | --- |
 | `服务器小游戏插件/` | **BuildBattle 主工程**：`MiniGameLib` 公共库 + `HubCore` 主城 + `GameWorlds` 多世界 + 24 个小游戏（共 27 个 Maven 模块），含 `docs/` 与 PowerShell 构建/部署脚本 |
+| `服务器小游戏插件/LuckyBedWars/` | 幸运起床战争（Paper 26.2，红蓝两队抢床 + 每 2 秒随机掉落），依赖 `MiniGameLib` / `HubCore` / `GameWorlds`；纯源码，不进 Maven 反应堆 |
+| `服务器小游戏插件/JoinQuitDisplay-26.2/` | Paper 26.2 版进服/退服播报，反射对接 `PlayerTitles` |
+| `服务器小游戏插件/1.8pvp服插件/` | **1.8.8 服务端**插件：`Bridge`（战桥）、`NpcMenu`（纯发包 NPC 菜单）、`JoinQuitDisplay`（1.8.8 版进服播报），纯 javac 编译 |
+| `velocity代理插件/` | Velocity 代理端：`gtmctab`（跨服 TAB + 全网在线人数广播）、`velocity-fallback`（直连/内网穿透故障切换）、`JoinQuitBroadcast-Velocity`（Velocity 版进服播报） |
 | `PlayerTitles/` | 头衔插件，通过 Bukkit Services 暴露 `TitleProvider` |
-| `JoinQuitBroadcast/` | 进服/退服播报，编译期依赖 `PlayerTitles` |
+| `JoinQuitBroadcast/` | 进服/退服播报（Paper 26.2 版），编译期依赖 `PlayerTitles` |
 | `paper-hold-the-fort/` | Hold the Fort 战线模式（Gradle / Kotlin DSL）。**独立仓库，以 git submodule 引入** |
 | `新服务器小游戏插件/` | 发布说明（`安装说明.md`）；同目录的 jar 是构建产物，不入库 |
 
@@ -62,6 +66,22 @@ cd paper-hold-the-fort
 ./gradlew build
 ```
 
+### 其他插件（不进 Maven 反应堆）
+
+```powershell
+# 1.8.8：纯 javac，需要 SPIGOT_JAR 指向 1.8.8 服务端 jar
+cd 服务器小游戏插件/1.8pvp服插件/Bridge    ; python build.py
+cd 服务器小游戏插件/1.8pvp服插件/NpcMenu   ; python build.py
+
+# 26.2 进服播报 / 两个 Velocity 插件：普通 Maven 工程
+mvn -B -f 服务器小游戏插件/JoinQuitDisplay-26.2/pom.xml package -DskipTests
+mvn -B -f velocity代理插件/velocity-fallback/pom.xml package -DskipTests
+mvn -B -f velocity代理插件/JoinQuitBroadcast-Velocity/pom.xml package -DskipTests
+```
+
+`LuckyBedWars` 没有 pom，本地用它的 `.build/rebuild.ps1` 编译（脚本依赖本机路径，未入库）；
+`gtmctab` 只有源码，编译方式见 `velocity代理插件/gtmctab/README.md`。
+
 ## 不入库的内容
 
 - `服务器小游戏插件/server/`：Paper 服务端本体、世界存档、插件运行数据（约 650 MB）
@@ -83,6 +103,10 @@ cd paper-hold-the-fort
 
 [.github/workflows/build.yml](.github/workflows/build.yml) 在 push / PR 时用 JDK 25
 按依赖顺序编译全部模块。子模块不参与构建，CI 不拉取。
+
+CI 用 `for pom in */pom.xml` 逐个构建 `服务器小游戏插件/` 下的一级目录，所以
+`JoinQuitDisplay-26.2/` 也在 CI 里（它依赖 Paper API 26.2，能过）；
+`1.8pvp服插件/`（三层深）和 `LuckyBedWars/`（没有 pom）不在 CI 范围内。
 
 ## 子模块
 

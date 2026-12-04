@@ -57,7 +57,15 @@ public class LuckyPillarListener implements Listener {
         if (a.getState() == LuckyPillarArena.State.RUNNING && !a.getPlayers().contains(p.getUniqueId())) {
             return;
         }
-        // 死亡掉落：不 keepInventory，也**不清 drops**（原来这里清空 = 谁死了身上东西直接没）
+        // 死亡掉落：把背包里的东西全部掉在原地。不能只靠 setKeepInventory(false)——
+        // 服务端在 PlayerDeathEvent 触发前就按世界 gamerule 算好了掉落表，世界若开着
+        // keep-inventory，这里再关也只会清空背包、地上什么都不掉（26.2 ServerPlayer#die）。
+        event.getDrops().clear();
+        for (ItemStack item : p.getInventory().getContents()) {
+            if (item != null && !item.getType().isAir() && item.getAmount() > 0) {
+                event.getDrops().add(item.clone());
+            }
+        }
         event.setKeepInventory(false);
         event.setDroppedExp(0);
         event.deathMessage(null);

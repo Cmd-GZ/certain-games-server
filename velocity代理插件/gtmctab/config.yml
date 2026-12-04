@@ -1,0 +1,51 @@
+# ============================================================
+# GtmcTab 配置文件
+# 修改后执行 /gtmctab reload 立即生效，不需要重启 Velocity。
+# ============================================================
+
+# 是否启用「跨服 TAB 列表同步」：让每个玩家在自己服的 TAB 列表里
+# 额外看到其它子服的在线玩家（本服玩家仍由后端自己维护）。
+enabled: true
+
+# 跨服名单对账间隔（毫秒）。越小越及时，越大越省性能。
+refresh-interval-ms: 2000
+
+# 登录 / 切服 / 退出后，延迟多少毫秒再对账一次（等后端把本服名单下发完）
+post-login-delay-ms: 500
+post-connect-delay-ms: 800
+disconnect-delay-ms: 1000
+
+# 跨服玩家在 TAB 里显示的玩家名颜色（支持英文颜色名或 #RRGGBB）
+name-color: "white"
+
+# 每个子服的标签：TAB 里显示成 [标签] 玩家名
+# 支持颜色名（green/red/yellow/aqua/...）或 #RRGGBB；没列出的子服走 default
+# default 的 text 里可以用 {server} 占位符显示子服原名
+server-labels:
+  minigame:
+    text: "小游戏"
+    color: "green"
+  pvp:
+    text: "1.8PVP"
+    color: "red"
+  1.8pvp:
+    text: "1.8PVP"
+    color: "red"
+  testgame:
+    text: "测试"
+    color: "yellow"
+  default:
+    text: "{server}"
+    color: "gray"
+
+# 向所有子服广播「整个 Velocity 的在线人数」，供后端插件（如 HubCore）
+# 在自己的 TAB 头部/底部显示全服人数。
+# 协议：插件通道 gtmctab:online，大端 4 字节在线人数（include-max=true 时再跟 4 字节上限）
+online-broadcast:
+  enabled: true
+  # 插件通道名（不要和别的插件冲突；改这里要同步改 HubCore 的 tab.network-channel）
+  channel: "gtmctab:online"
+  # 广播间隔（毫秒）
+  interval-ms: 1000
+  # 是否附带上限人数（velocity.toml 的 show-max-players，当前 67）
+  include-max: true
