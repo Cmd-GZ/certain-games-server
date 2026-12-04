@@ -1,0 +1,65 @@
+settings:
+  # NPC 对玩家可见的距离（方块），超出后客户端销毁，进入后重新发包
+  view-distance: 48
+  # 玩家靠近时 NPC 是否转头看着玩家
+  look-close: true
+  # 转头距离
+  look-close-range: 8
+  # 同一玩家连续点击 NPC / 菜单道具的最小间隔（毫秒）
+  click-cooldown-ms: 300
+  # 皮肤缓存天数
+  skin-cache-days: 30
+  # 皮肤接口超时（毫秒）
+  skin-timeout-ms: 8000
+  # 调试日志
+  debug: false
+
+messages:
+  prefix: '&8[&bNpcMenu&8] &r'
+  no-permission: '&c你没有权限执行此操作。'
+  player-only: '&c该命令只能由玩家执行。'
+  usage: '&7用法: &f{usage}'
+  npc-not-found: '&c找不到 NPC: &f{id}'
+  npc-exists: '&cNPC 已存在: &f{id}'
+  npc-created: '&a已创建 NPC &f{id}&a。'
+  npc-deleted: '&a已删除 NPC &f{id}&a。'
+  npc-teleported: '&a已传送到 NPC &f{id}&a。'
+  npc-moved: '&a已把 NPC &f{id}&a 移动到你的位置。'
+  npc-renamed: '&a已把 NPC &f{id}&a 改名为 &f{name}&a。'
+  npc-name-too-long: '&e名字太长：1.8 客户端头顶最多显示 16 个字符（颜色代码也占位），超出的部分会被截掉。'
+  npc-list-header: '&7===== NPC 列表 ({count}) ====='
+  npc-list-line: '&f- &b{id} &7({world} {x}, {y}, {z}) &8菜单:{menu}'
+  npc-list-empty: '&7还没有 NPC，用 &f/npc create <id> &7创建一个。'
+  menu-not-found: '&c找不到菜单: &f{id}'
+  menu-exists: '&c菜单已存在: &f{id}'
+  menu-created: '&a已创建菜单 &f{id}&a。'
+  menu-deleted: '&a已删除菜单 &f{id}&a。'
+  menu-bound: '&a已把 NPC &f{id}&a 的菜单设为 &f{menu}&a。'
+  menu-unbound: '&a已取消 NPC &f{id}&a 的菜单。'
+  menu-list-header: '&7===== 菜单列表 ({count}) ====='
+  menu-list-line: '&f- &b{id} &7({size} 格, {items} 个道具)'
+  menu-list-empty: '&7还没有菜单，用 &f/menu create <id> &7创建一个。'
+  menu-no-permission: '&c你没有权限打开这个菜单。'
+  skin-fetching: '&7正在获取 &f{name}&7 的皮肤...'
+  skin-fetched: '&a已把 NPC &f{id}&a 的皮肤设为 &f{name}&a。'
+  skin-failed: '&c获取皮肤失败: &f{name}&c（请确认是正版玩家名，且服务器能访问 Mojang）'
+  skin-set: '&a已为 NPC &f{id}&a 设置手动皮肤。'
+  skin-cleared: '&a已清除 NPC &f{id}&a 的皮肤。'
+  input-prompt: '&e请在聊天框输入 &f{what}&e（输入 &fcancel &e取消）:'
+  input-cancelled: '&7已取消输入。'
+  input-timeout: '&7输入超时，已取消。'
+  invalid-number: '&c数字格式不正确。'
+  invalid-material: '&c无效的材质: &f{value}'
+  invalid-sound: '&c无效的音效: &f{value}'
+  invalid-id: '&cID 只能包含字母、数字、下划线和中划线，长度 1-32。'
+  saved: '&a已保存。'
+  reloaded: '&a已重新加载配置、NPC 和菜单。'
+  menu-size-invalid: '&c行数必须是 1-6。'
+  menu-size-set: '&a菜单大小已设为 &f{size} &a格。'
+  list-removed: '&7已删除一行。'
+  item-added: '&a已在槽位 &f{slot}&a 添加道具。'
+  item-removed: '&a已删除槽位 &f{slot}&a 的道具。'
+  command-added: '&a已添加指令。'
+  command-removed: '&a已删除指令。'
+  click-cooldown: '&7点太快了，请稍后再试。'
+  npc-click-cooldown: '&7请 &f{seconds} &7秒后再点。'

@@ -1,0 +1,25 @@
+name: Bridge
+version: 1.0.0
+main: com.bridge.BridgePlugin
+authors: [Bridge]
+description: 1.8.8 战桥 The Bridge（1v1 / 2v2 / 4v4，自带大厅、NPC、自动地图重置）
+softdepend: [BedWars1058, MyWorlds, Multiverse-Core, SkinsRestorer]
+commands:
+  bridge:
+    description: 战桥主命令
+    usage: /bridge help
+    aliases: [zq, battlebridge]
+  hub:
+    description: 任何地方都能回大厅（自动退出战桥对局与 BedWars 对局）
+    usage: /hub [玩家]
+    permission: bridge.use
+permissions:
+  bridge.use:
+    description: 使用战桥（加入队列、打开菜单）
+    default: true
+  bridge.admin:
+    description: 战桥管理（建图、NPC、强制开始等）
+    default: op
+  bridge.lobby.bypass:
+    description: 跳过大厅建造/物品限制（大厅仍是安全区，不能 PvP、不会受伤）
+    default: op

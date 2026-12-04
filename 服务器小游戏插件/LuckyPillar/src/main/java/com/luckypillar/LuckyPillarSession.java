@@ -53,7 +53,13 @@ final class LuckyPillarSession extends GameSession {
         if (a.getState() == LuckyPillarArena.State.RUNNING && !a.getPlayers().contains(p.getUniqueId())) {
             return;
         }
-        // 死亡掉落：不 keepInventory，也**不清 drops**（原来这里清空 = 谁死了身上东西直接没）
+        // Paper 在死亡事件前已按世界规则准备掉落表，显式从背包重建。
+        event.getDrops().clear();
+        for (ItemStack item : p.getInventory().getContents()) {
+            if (item != null && !item.getType().isAir() && item.getAmount() > 0) {
+                event.getDrops().add(item.clone());
+            }
+        }
         event.setKeepInventory(false);
         event.setDroppedExp(0);
         event.deathMessage(null);
@@ -107,22 +113,11 @@ final class LuckyPillarSession extends GameSession {
         }
     }
 
-    /** 其余事件（加入 / 苦力怕爆炸 / PvP / 点火 / 放方块 / 倒水 / 蔓延 / 结冰…）。 */
+    /** 其余事件（加入、点火、放方块、倒水、蔓延、结冰）。 */
     @Override
     protected void onGameEvent(org.bukkit.event.Event event) {
         if (event instanceof org.bukkit.event.player.PlayerJoinEvent join) {
             manager.handleJoin(join.getPlayer());
-            return;
-        }
-        if (event instanceof org.bukkit.event.entity.EntityExplodeEvent explode) {
-            if (!(explode.getEntity() instanceof org.bukkit.entity.Creeper)) {
-                return;
-            }
-            var arena = manager.runningArenaIn(explode.getLocation().getWorld());
-            if (arena == null) {
-                return;   // 不是本世界 / 不是本场对局：原样放行
-            }
-            explode.blockList().clear();
             return;
         }
         if (event instanceof org.bukkit.event.block.BlockIgniteEvent ignite) {

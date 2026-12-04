@@ -1,0 +1,16 @@
+name: JoinQuitDisplay
+version: '3.1.0'
+main: dev.lead.joinquitdisplay.JoinQuitDisplay
+api-version: '26.2'
+authors: [Lead]
+description: Velocity-aware join/quit messages and PlayerTitles or permission title prefixes for Paper 26.2.
+softdepend: [PlayerTitles]
+commands:
+  jqdisplay:
+    description: JoinQuitDisplay status, reload and test commands.
+    usage: /jqdisplay [status|reload|test|title|debug]
+    permission: joinquitdisplay.command
+permissions:
+  joinquitdisplay.command:
+    description: Allows use of /jqdisplay.
+    default: op

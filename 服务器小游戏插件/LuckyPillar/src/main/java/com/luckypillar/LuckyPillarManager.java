@@ -511,7 +511,6 @@ public class LuckyPillarManager {
         p.teleport(lobby);
         HubAPI.setGame(id, GAME);
         giveLeaveBed(p);
-        wait(a).giveReadyItem(p);
         if (canAdmin(p)) {
             giveStartPaper(p);
         }
@@ -1725,6 +1724,9 @@ public class LuckyPillarManager {
                     if (p.getLocation().getY() >= a.getVoidY()) {
                         continue;
                     }
+                    // 掉出场地也是「死亡」：先把背包全部掉在掉下去的位置，再转旁观。
+                    // 这条路径不走 PlayerDeathEvent，不手动掉的话东西会跟着玩家进旁观、凭空消失。
+                    dropInventory(p, p.getLocation());
                     Location spec = a.spectateLocation();
                     if (spec != null) {
                         p.teleport(spec);
@@ -1734,6 +1736,17 @@ public class LuckyPillarManager {
                 }
             }
         }, 10L, 10L);
+    }
+
+    /** 把玩家背包里所有东西（含盔甲、副手）掉在指定位置，然后清空背包。 */
+    private void dropInventory(Player p, Location at) {
+        for (ItemStack item : p.getInventory().getContents()) {
+            if (item != null && !item.getType().isAir() && item.getAmount() > 0) {
+                p.getWorld().dropItemNaturally(at, item.clone());
+            }
+        }
+        p.getInventory().clear();
+        p.updateInventory();
     }
 
     // ---------- 幸运物品 ----------

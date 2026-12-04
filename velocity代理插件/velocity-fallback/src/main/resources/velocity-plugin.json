@@ -1,0 +1,10 @@
+{
+  "id": "velocityfallback",
+  "name": "Velocity Fallback",
+  "version": "1.0.0",
+  "description": "Direct-first backend routing with a hidden fallback address.",
+  "authors": [
+    "lead"
+  ],
+  "main": "dev.lead.velocityfallback.VelocityFallbackPlugin"
+}

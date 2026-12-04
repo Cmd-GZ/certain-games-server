@@ -1,0 +1,36 @@
+# Copy this file to plugins/velocityfallback/config.toml and replace the examples.
+#
+# <name> must exactly match a server name in velocity.toml [servers].
+# fallback-address is the intranet-penetration (frp / other tunnel) address of the
+# SAME backend server. It is never registered with Velocity.
+
+enabled = true
+health-check-interval-millis = 3000
+probe-timeout-millis = 800
+failure-threshold = 2
+recovery-threshold = 1
+
+[servers.lobby]
+fallback-address = "frp.example.com:25566"
+
+[servers.minigame]
+fallback-address = "frp.example.com:25567"
+
+# Experimental: after a player logs in through the FRP entry, ask the client to
+# reconnect to the direct campus entry. Requires Minecraft 1.20.5+.
+#
+# Keep this disabled for a campus network behind NAT. FRP only sees the public
+# egress IP, not the private 10.x address, so campus-cidrs must contain public
+# campus egress ranges. Misclassification sends external players to an
+# unreachable private address.
+#
+# Recommended instead:
+#   external players -> xyx.gtmc.top (SRV -> FRP)
+#   campus players   -> direct.xyx.gtmc.top or 10.204.2.28:25560
+[ip-routing]
+enabled = false
+server = "minigame"
+direct-address = "10.204.2.28:25560"
+campus-cidrs = ["198.51.100.0/24"]
+cooldown-seconds = 120
+direct-hosts = ["10.204.2.28"]

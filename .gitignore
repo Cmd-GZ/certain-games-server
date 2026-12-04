@@ -2,6 +2,8 @@
 **/target/
 服务器小游戏插件/.build/
 服务器小游戏插件/build/
+服务器小游戏插件/1.8pvp服插件/*/build/
+服务器小游戏插件/LuckyBedWars/build/
 **/*.jar
 
 # ---- Server runtime (Paper server, worlds, plugin data) ----
