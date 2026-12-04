@@ -50,7 +50,7 @@ public final class DeathSwapCommand implements CommandExecutor, TabCompleter {
                 if (!requirePlayer(sender)) {
                     return true;
                 }
-                plugin.rooms().leaveToLobby((Player) sender);
+                plugin.rooms().leave((Player) sender, true);
             }
             case "start" -> {
                 if (!requirePlayer(sender)) {
@@ -114,7 +114,9 @@ public final class DeathSwapCommand implements CommandExecutor, TabCompleter {
             return;
         }
         if (args.length < 2) {
-            Msg.send(sender, "&c用法：/ds join <房间号>");
+            if (!plugin.rooms().joinCurrent((Player) sender, false)) {
+                Msg.send(sender, "&c请使用 /ds join <房间号> 或在主城创建房间。");
+            }
             return;
         }
         if (!plugin.rooms().join(args[1], (Player) sender)) {
@@ -165,32 +167,12 @@ public final class DeathSwapCommand implements CommandExecutor, TabCompleter {
             if (!requirePlayer(sender) || !requireUse(sender)) {
                 return;
             }
-            Player player = (Player) sender;
-            Room current = plugin.rooms().roomOf(player);
-            if (current != null && current.isParty() && current.phase() != Room.Phase.WAITING) {
-                plugin.rooms().leave(player, false);
-            }
-            Room room = plugin.rooms().partyRoom();
-            if (room != null && System.currentTimeMillis() - room.createdAt() > 30_000L) {
-                // 上一轮派对遗留的等待房间：安静关掉，避免把新一轮玩家塞进旧房间
-                room.abandonQuietly();
-                room = null;
-            }
-            if (room == null) {
-                try {
-                    room = plugin.rooms().create(RoomMode.SOLO, 0, player, true);
-                } catch (IllegalStateException ex) {
-                    Msg.send(sender, "&c" + ex.getMessage());
-                    ArcadeBridge.aborted("deathswap");
-                    return;
-                }
-            }
-            if (!plugin.rooms().join(room.id(), player)) {
+            if (!plugin.rooms().joinCurrent((Player) sender, true)) {
                 Msg.send(sender, "&c加入死亡交换失败。");
             }
             return;
         }
-        if (action.equals("start")) {
+        if (action.equals("start") && !(sender instanceof Player)) {
             Room room = plugin.rooms().partyRoom();
             if (room == null) {
                 ArcadeBridge.aborted("deathswap");

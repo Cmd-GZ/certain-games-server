@@ -160,11 +160,27 @@ final class MurderMysterySession extends GameSession {
             return;
         }
 
+        if (item != null && m.isGtSoda(item)) {
+            event.setCancelled(true);
+            m.drinkGtSoda(p, event.getHand() == null ? EquipmentSlot.HAND : event.getHand());
+            return;
+        }
+        if (event.getAction() == Action.RIGHT_CLICK_BLOCK && event.getClickedBlock() != null
+                && (m.handleLeverUse(p, event.getClickedBlock()) || m.handleVendingClick(p, event.getClickedBlock()))) {
+            event.setCancelled(true);
+            return;
+        }
+
         // 对局内交互
-        String arenaName = m.arenaOf(p.getUniqueId());
-        if (arenaName != null) {
-            MurderMysteryArena a = m.getArena(arenaName);
+        String arenaKey = m.keyOf(p.getUniqueId());
+        if (arenaKey != null) {
+            MurderMysteryArena a = m.liveArena(arenaKey);
             if (a != null && a.getState() == MurderMysteryArena.State.RUNNING) {
+                if (item != null && m.isRpg(item)) {
+                    event.setCancelled(true);
+                    m.fireRpg(p);
+                    return;
+                }
                 // 商店弩不在这里拦截：交给原版弩自己装填/发射；猎人弓的无限箭由 EntityShootBowEvent 处理
                 if (item != null && m.isShopItem(item)) {
                     m.openShop(p);

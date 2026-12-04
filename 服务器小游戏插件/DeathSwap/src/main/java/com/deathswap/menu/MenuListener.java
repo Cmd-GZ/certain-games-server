@@ -5,8 +5,6 @@ import com.deathswap.Msg;
 import com.deathswap.game.Room;
 import com.deathswap.game.RoomMode;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
@@ -17,7 +15,7 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 
 /** 菜单点击与等待室道具右键。 */
-public final class MenuListener implements Listener {
+public final class MenuListener {
 
     private final DeathSwapPlugin plugin;
 
@@ -25,7 +23,6 @@ public final class MenuListener implements Listener {
         this.plugin = plugin;
     }
 
-    @EventHandler
     public void onClick(InventoryClickEvent event) {
         Inventory top = event.getView().getTopInventory();
         if (!(top.getHolder() instanceof MenuHolder holder)) {
@@ -88,7 +85,6 @@ public final class MenuListener implements Listener {
         }
     }
 
-    @EventHandler
     public void onInteract(PlayerInteractEvent event) {
         if (event.getHand() != EquipmentSlot.HAND) {
             return;
@@ -101,18 +97,18 @@ public final class MenuListener implements Listener {
         if (itemAction == null) {
             return;
         }
-        event.setCancelled(true);
         Player player = event.getPlayer();
         Room room = plugin.rooms().roomOf(player);
-        if (room == null) {
+        if (room == null || room.phase() != Room.Phase.WAITING) {
             return;
         }
+        event.setCancelled(true);
         switch (itemAction) {
             case "start" -> room.startGame(player);
             case "leave" -> plugin.rooms().leave(player, true);
             case "team" -> {
                 if (room.teamCount() > 0) {
-                    RoomMenu.openTeams(room, player);
+                    RoomMenu.openTeams(plugin, room, player);
                 }
             }
             default -> {

@@ -24,7 +24,7 @@ public final class RoomMenu {
     }
 
     public static void openRooms(DeathSwapPlugin plugin, Player player) {
-        MenuHolder holder = new MenuHolder(MenuHolder.Type.ROOMS, null);
+        MenuHolder holder = new MenuHolder(plugin.menus(), MenuHolder.Type.ROOMS, null);
         Inventory inventory = Bukkit.createInventory(holder, 27, Chat.color("&6死亡交换 · 房间"));
         holder.bind(inventory);
 
@@ -61,8 +61,8 @@ public final class RoomMenu {
         player.openInventory(inventory);
     }
 
-    public static void openTeams(Room room, Player player) {
-        MenuHolder holder = new MenuHolder(MenuHolder.Type.TEAMS, room.id());
+    public static void openTeams(DeathSwapPlugin plugin, Room room, Player player) {
+        MenuHolder holder = new MenuHolder(plugin.menus(), MenuHolder.Type.TEAMS, room.id());
         List<TeamColor> teams = room.teams();
         Inventory inventory = Bukkit.createInventory(holder, 27,
                 Chat.color("&6选择队伍 · " + room.id()));

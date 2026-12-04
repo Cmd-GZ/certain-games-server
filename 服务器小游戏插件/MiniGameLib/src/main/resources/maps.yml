@@ -822,3 +822,39 @@ maps:
           x2: 53
           y2: 90
           z2: 53
+  deathswap:
+    单人:
+      entry: { template: ds, x: 0.5, y: 151, z: 0.5 }
+      worlds:
+        - template: ds
+          rules: { pvp: true, difficulty: HARD, mob-spawning: false, keep-inventory: true, fixed-time: 1000 }
+          regions:
+            - { name: 死亡交换, game: deathswap, x1: -512, y1: -64, z1: -512, x2: 512, y2: 320, z2: 512 }
+
+    团队2队:
+      policy: { deathswap-teams: 2 }
+      entry: { template: ds, x: 0.5, y: 151, z: 0.5 }
+      worlds:
+        - template: ds
+          rules: { pvp: true, difficulty: HARD, mob-spawning: false, keep-inventory: true, fixed-time: 1000 }
+          regions:
+            - { name: 死亡交换, game: deathswap, x1: -512, y1: -64, z1: -512, x2: 512, y2: 320, z2: 512 }
+
+    团队3队:
+      policy: { deathswap-teams: 3 }
+      entry: { template: ds, x: 0.5, y: 151, z: 0.5 }
+      worlds:
+        - template: ds
+          rules: { pvp: true, difficulty: HARD, mob-spawning: false, keep-inventory: true, fixed-time: 1000 }
+          regions:
+            - { name: 死亡交换, game: deathswap, x1: -512, y1: -64, z1: -512, x2: 512, y2: 320, z2: 512 }
+
+
+    团队4队:
+      policy: { deathswap-teams: 4 }
+      entry: { template: ds, x: 0.5, y: 151, z: 0.5 }
+      worlds:
+        - template: ds
+          rules: { pvp: true, difficulty: HARD, mob-spawning: false, keep-inventory: true, fixed-time: 1000 }
+          regions:
+            - { name: 死亡交换, game: deathswap, x1: -512, y1: -64, z1: -512, x2: 512, y2: 320, z2: 512 }

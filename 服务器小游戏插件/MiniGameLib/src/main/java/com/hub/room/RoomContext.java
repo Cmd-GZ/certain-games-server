@@ -150,6 +150,7 @@ public final class RoomContext {
 
     /** 房间被删除时调用。 */
     public static void unbind(String roomId) {
+        GameDelegation.clear(roomId);
         BY_GAME.entrySet().removeIf(e -> e.getValue() == null || roomId.equals(e.getValue().roomId));
         BY_PLAYER.entrySet().removeIf(e -> e.getValue() == null || roomId.equals(e.getValue().roomId));
     }

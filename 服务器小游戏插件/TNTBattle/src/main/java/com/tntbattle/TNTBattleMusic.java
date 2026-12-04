@@ -96,8 +96,8 @@ public final class TNTBattleMusic {
         }
         try {
             YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
-            pos1 = asLocation(yaml.get("pos1"));
-            pos2 = asLocation(yaml.get("pos2"));
+            pos1 = com.hub.world.Worlds.readLocation(yaml, "pos1");
+            pos2 = com.hub.world.Worlds.readLocation(yaml, "pos2");
             for (String raw : yaml.getStringList("notes")) {
                 NoteEntry entry = parseNote(raw);
                 if (entry != null) {
@@ -125,10 +125,10 @@ public final class TNTBattleMusic {
     private void save() {
         YamlConfiguration yaml = new YamlConfiguration();
         if (pos1 != null) {
-            yaml.set("pos1", pos1);
+            com.hub.world.Worlds.writeLocation(yaml, "pos1", pos1);
         }
         if (pos2 != null) {
-            yaml.set("pos2", pos2);
+            com.hub.world.Worlds.writeLocation(yaml, "pos2", pos2);
         }
         yaml.set("length-ticks", lengthTicks);
         List<String> list = new ArrayList<>(notes.size());
@@ -479,10 +479,6 @@ public final class TNTBattleMusic {
     private float volume() {
         double configured = plugin.getConfig().getDouble("music.volume", DEFAULT_VOLUME);
         return (float) Math.max(0.05, Math.min(4.0, configured));
-    }
-
-    private Location asLocation(Object raw) {
-        return raw instanceof Location location ? location : null;
     }
 
     private String regionText() {

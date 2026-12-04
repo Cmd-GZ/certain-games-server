@@ -27,3 +27,10 @@ templates:
     folder: tmpl_lp
   htf:
     folder: world_htf      # 暂时用持久世界当模板来源（没有 tmpl_htf 目录）
+  ds:
+    folder: tmpl_ds
+
+limits:
+  max-rooms: 0
+  max-per-game: 8
+  idle-seconds: 300

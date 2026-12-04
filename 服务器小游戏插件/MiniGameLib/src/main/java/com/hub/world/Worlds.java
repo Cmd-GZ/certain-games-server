@@ -71,9 +71,13 @@ public final class Worlds {
             //    这时令牌就该解析到那个房间的世界 —— 同一游戏开两个房间也不会串。
             String roomId = com.hub.room.RoomContext.currentRoomId();
             if (roomId != null) {
-                World scoped = RoomManager.worldOfRoom(roomId);
-                if (scoped != null) {
-                    return scoped;
+                var room = RoomManager.room(roomId);
+                if (room != null) {
+                    var instance = room.instanceOf(key);
+                    if (instance != null) {
+                        return instance.world;
+                    }
+                    return room.template != null && room.template.key().equals(key) ? room.world : null;
                 }
             }
             // ② 没有房间上下文 → 老路径：该模板名下**恰好一个**房间时用它
@@ -133,6 +137,11 @@ public final class Worlds {
      * @return 世界解析不出来时返回 {@code null}（调用方按"未配置"处理）
      */
     public static Location parse(String raw) {
+        return parse(raw, null);
+    }
+
+    /** 有明确的实例世界时，只接受属于这个世界或其模板的 token。 */
+    public static Location parse(String raw, World worldContext) {
         if (raw == null || raw.isBlank()) {
             return null;
         }
@@ -140,7 +149,9 @@ public final class Worlds {
         if (parts.length < 4) {
             return null;
         }
-        World world = resolve(parts[0]);
+        String token = parts[0].trim();
+        World world = worldContext == null ? resolve(token)
+                : token.equals(tokenOf(worldContext)) || token.equals(worldContext.getName()) ? worldContext : null;
         if (world == null) {
             return null;
         }

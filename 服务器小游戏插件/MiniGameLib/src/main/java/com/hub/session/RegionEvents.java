@@ -313,6 +313,9 @@ public final class RegionEvents implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onMove(org.bukkit.event.player.PlayerMoveEvent event) {
+        if (com.hub.util.StartCountdown.handleMove(event)) {
+            return;
+        }
         // ① 区域进出检测（**不依赖会话**）：给"进区域才建会话"的游戏用（SkyPit / D26）
         trackRegion(event.getPlayer(), event.getTo() == null ? event.getPlayer().getLocation() : event.getTo());
         // ② 归属会话派发
@@ -426,6 +429,13 @@ public final class RegionEvents implements Listener {
         bridgeLocation(event, event.getLocation());
     }
 
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
+    public void onEntitySpawn(org.bukkit.event.entity.EntitySpawnEvent event) {
+        if (!(event instanceof org.bukkit.event.entity.ItemSpawnEvent)) {
+            bridgeLocation(event, event.getLocation());
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onProjectileHit(org.bukkit.event.entity.ProjectileHitEvent event) {
         // 抛射物：先看射手是不是某个会话的人（谁打出去的谁管），否则看落点
@@ -466,8 +476,13 @@ public final class RegionEvents implements Listener {
         bridgePlayer(event, event.getPlayer());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onInventoryClick(org.bukkit.event.inventory.InventoryClickEvent event) {
+        if (event.getView().getTopInventory().getHolder() instanceof GameMenu menu) {
+            event.setCancelled(true);
+            menu.onClick(event);
+            return;
+        }
         if (event.getWhoClicked() instanceof Player p) {
             GameSession s = ownerOfPlayer(p);
             if (s != null) {
@@ -478,13 +493,24 @@ public final class RegionEvents implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.LOWEST, ignoreCancelled = true)
     public void onInventoryDrag(org.bukkit.event.inventory.InventoryDragEvent event) {
+        if (event.getView().getTopInventory().getHolder() instanceof GameMenu) {
+            event.setCancelled(true);
+            return;
+        }
         if (event.getWhoClicked() instanceof Player p) {
             GameSession s = ownerOfPlayer(p);
             if (s != null) {
                 s.fireGameEvent(event);
             }
+        }
+    }
+
+    @EventHandler
+    public void onInventoryClose(org.bukkit.event.inventory.InventoryCloseEvent event) {
+        if (event.getView().getTopInventory().getHolder() instanceof GameMenu menu) {
+            menu.onClose(event);
         }
     }
 
@@ -531,21 +557,32 @@ public final class RegionEvents implements Listener {
 
     /** 位置类事件：按 I2 区域表算归属，只发给那一个会话。 */
     private static void bridgeLocation(org.bukkit.event.Event event, Location where) {
-        if (where == null) {
-            return;
-        }
-        String gameKey = RegionRegistry.ownerAt(where);
-        if (gameKey == null) {
-            return;
-        }
-        for (GameSession s : GameSession.activeSessions()) {
-            if (s.isActive() && gameKey.equalsIgnoreCase(s.gameKey())) {
-                s.fireGameEvent(event);
-                return;
-            }
+        GameSession owner = ownerAt(where);
+        if (owner != null) {
+            owner.fireGameEvent(event);
         }
     }
 
+    private static GameSession ownerAt(Location where) {
+        if (where == null || where.getWorld() == null) {
+            return null;
+        }
+        var room = com.hub.room.RoomManager.room(where.getWorld().getName());
+        var region = RegionRegistry.regionAt(where);
+        if (region == null) {
+            return null;
+        }
+        for (GameSession session : GameSession.activeSessions()) {
+            boolean gameMatches = session.gameKey().equalsIgnoreCase(region.gameKey())
+                    || "arcade".equalsIgnoreCase(session.gameKey()) && "arcadeparty".equalsIgnoreCase(region.gameKey());
+            if (session.isActive() && gameMatches
+                    && (room != null ? room.roomId.equals(session.roomId())
+                            : session.roomId() == null)) {
+                return session;
+            }
+        }
+        return null;
+    }
     // ---------- 归属判定 ----------
 
     /** 玩家 → 他归属链的叶子会话（大厅玩家返回 null）。 */
@@ -593,17 +630,7 @@ public final class RegionEvents implements Listener {
             }
         }
         // 位置兜底：无主爆炸/投掷物/自然伤害 → 谁的区域谁说话
-        Location where = event.getEntity().getLocation();
-        String gameKey = RegionRegistry.ownerAt(where);
-        if (gameKey == null) {
-            return null;
-        }
-        for (GameSession s : GameSession.activeSessions()) {
-            if (gameKey.equalsIgnoreCase(s.gameKey()) && s.isActive()) {
-                return s;
-            }
-        }
-        return null;
+        return ownerAt(event.getEntity().getLocation());
     }
 
     /** 派发 + 按裁决结果落实（唯一的"框架动手"的地方）。 */

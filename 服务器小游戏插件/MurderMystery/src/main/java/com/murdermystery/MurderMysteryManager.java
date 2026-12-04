@@ -4047,7 +4047,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         double minSq = (double) minDistance * minDistance;
         Location leverCenter = block.getLocation().clone().add(0.5, 0.5, 0.5);
         List<Location> candidates = new ArrayList<>();
-        for (Location point : mechanisms.teleporterPoints(a.getName())) {
+        for (Location point : mechanisms.teleporterPoints(a.getName(), p.getWorld())) {
             if (point.getWorld() == null || !point.getWorld().equals(block.getWorld())) {
                 continue;
             }

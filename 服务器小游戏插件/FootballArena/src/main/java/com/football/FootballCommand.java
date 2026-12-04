@@ -236,13 +236,6 @@ public class FootballCommand implements CommandExecutor, TabCompleter {
                 return true;
             }
             case "help" -> help(sender);
-            case "reload" -> {
-                plugin.reloadConfig();
-                if (plugin.getManager() != null) {
-                    plugin.getManager().load();
-                }
-                sender.sendMessage("配置已重新载入。");
-            }
             default -> Chat.send(sender, "&c未知子命令，/fb help 查看帮助。");
         }
         return true;

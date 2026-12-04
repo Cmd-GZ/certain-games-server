@@ -270,16 +270,11 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         }
     }
 
-    private Location lobby;
     /** 等待区坐标原始串（可能是 tpl: 令牌，需延迟解析）。 */
-    private String lobbyRaw = "";
-    private Location audience;
-    private Location firstSpot;
-    private Location thirdSpot;
 
 
-    private Scoreboard sidebar;
-    private Objective sidebarObjective;
+    private final Set<UUID> freezeFlight = new LinkedHashSet<>();
+    private BukkitTask freezeSweepTask;
 
     public ArcadePartyManager(ArcadePartyPlugin plugin) {
         this.plugin = plugin;
@@ -413,14 +408,6 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         countdown().cancel();
         cancelTasks();
         restoreAll();
-        // 坐标串可能是 `tpl:<模板>`：那种令牌**只有存活房间时才能解析**，
-        // 所以这里保留原始串，真正用到时再解析（见 getLobby()）。
-        lobbyRaw = plugin.getConfig().getString("lobby", "");
-        lobby = parse(lobbyRaw);
-        audience = parse(plugin.getConfig().getString("podium.audience", ""));
-        firstSpot = parse(plugin.getConfig().getString("podium.first", ""));
-        party().secondSpot = parse(plugin.getConfig().getString("podium.second", ""));
-        thirdSpot = parse(plugin.getConfig().getString("podium.third", ""));
         party().state = State.WAITING;
         party().waiting.clear();
         party().playing.clear();
@@ -435,7 +422,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             HubAPI.registerGame(GAME, GAME, "FIREWORK_ROCKET", "e");
             reportArena();
         }, 40L);
-        plugin.getLogger().info("等待区" + (lobby != null ? "已配置" : "未配置（/arcade setlobby）")
+        plugin.getLogger().info("等待区" + (!plugin.getConfig().getString("lobby", "").isBlank() ? "已配置" : "未配置（/arcade setlobby）")
                 + "；编排属性 flow=" + describeFlow() + "。");
     }
 
@@ -660,10 +647,15 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     }
 
     public Location getLobby() {
-        if (lobby == null && lobbyRaw != null && !lobbyRaw.isBlank()) {
-            lobby = parse(lobbyRaw);   // 房间出现后再试一次（tpl: 令牌此时才解析得出来）
-        }
-        return lobby == null ? null : lobby.clone();
+        Location configured = configuredLocation("lobby");
+        var room = partyRoom();
+        return configured != null || room == null || room.entry() == null ? configured : room.entry().clone();
+    }
+
+    private Location configuredLocation(String path) {
+        Location[] point = new Location[1];
+        withPartyRoom(() -> point[0] = parse(plugin.getConfig().getString(path, "")));
+        return point[0];
     }
 
     public List<String> enabledGameKeys() {
@@ -702,6 +694,13 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
 
     /** 派对当前所在的房间（房间化之后由它提供世界与场地）；没有则 null。 */
     private com.hub.room.RoomManager.Room partyRoom() {
+        String context = com.hub.room.RoomContext.currentRoomId();
+        if (context != null) {
+            var currentRoom = com.hub.room.RoomManager.room(context);
+            if (currentRoom != null && "arcadeparty".equals(currentRoom.game())) {
+                return currentRoom;
+            }
+        }
         // ① **当前派对自己记着的房间**（两场派对并存时唯一正确的来源；
         //    真实事故：两个派对房间时，委派日志两行都写着 room_pd1 —— 第二场的人被送进第一场的世界）
         Party mine0 = partyForCurrent();
@@ -791,8 +790,6 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     }
 
     public void setLobby(Location loc) {
-        lobby = loc;
-        lobbyRaw = loc == null ? "" : encode(loc);
         // R2：读不出来（场地未就绪）时**什么都不写**，绝不能把磁盘上已有的坐标擦成 ''
         if (loc != null) {
             plugin.getConfig().set("lobby", encode(loc));
@@ -801,7 +798,6 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     }
 
     public void setAudience(Location loc) {
-        audience = loc;
         // R2：读不出来（场地未就绪）时**什么都不写**，绝不能把磁盘上已有的坐标擦成 ''
         if (loc != null) {
             plugin.getConfig().set("podium.audience", encode(loc));
@@ -815,13 +811,6 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             plugin.getConfig().set("podium." + place, encode(loc));
         }
         plugin.saveConfig();
-        if ("first".equals(place)) {
-            firstSpot = loc;
-        } else if ("second".equals(place)) {
-            party().secondSpot = loc;
-        } else if ("third".equals(place)) {
-            thirdSpot = loc;
-        }
     }
 
     // ---------- 加入 / 离开 ----------
@@ -1180,7 +1169,10 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
                 // 上一局结算会 HubAPI.clearGame(id) 把归属清空，这里补回"街机派对"：
                 // 下一个游戏靠它判断这局是不是派对拉进来的（例：轰炸区别自己回城）
                 HubAPI.setPlaying(id, GAME);
-                p.teleport(lobby != null ? lobby : p.getLocation());
+                Location waitingArea = getLobby();
+                if (waitingArea != null) {
+                    p.teleport(waitingArea);
+                }
                 Chat.send(p, "&7本局你旁观，补偿 &e" + starSpectatorBonus() + " &7颗星；"
                         + "下一局开始时自动传送到场地观战。");
             }
@@ -1340,6 +1332,8 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
                 plugin.getLogger().warning("[派对] 开局命令没有插件处理：" + startCmd);
             }
         });
+        Party runningParty = party();
+        withPartyRoom(() -> syncPartySpectators(runningParty, runningParty.roundIndex, 0));
         party().guardTicks = 0;
         party().guardIdleTicks = 0;
         final Party guardP = party();
@@ -1461,34 +1455,13 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     /** 主城 tab 用：对局进行中的人显示成「街机派对」，不显示具体是哪个迷你小游戏。 */
     @Override
     public boolean isInRound(UUID player) {
-        return state != State.WAITING && player != null && playing.contains(player);
+        Party owner = partyOfPlayer(player);
+        return owner != null && owner.state != State.WAITING && owner.playing.contains(player);
     }
 
-    /** 主城观战用：派对是不是正在跑（等待室阶段不算）。 */
-    @Override
-    public boolean isPartyRunning() {
-        return state != State.WAITING;
-    }
-
-    /** 主城观战用：这一局正在玩的小游戏显示名；不在对局中返回 null。 */
-    @Override
-    public String currentGameDisplay() {
-        if (state != State.ROUND || currentGameKey == null || currentGameKey.isEmpty()) {
-            return null;
-        }
-        return displayOf(currentGameKey);
-    }
-
-    /** 主城观战用：派对在服务端注册表里的游戏名。 */
-    @Override
-    public String partyGameName() {
-        return GAME;
-    }
-
-    /** 主城观战用：派对上报观战落点时用的场地名。 */
-    @Override
-    public String partyArenaName() {
-        return ARENA;
+    private Party partyOfPlayer(UUID player) {
+        String roomId = com.hub.room.RoomContext.roomIdOfPlayer(player);
+        return roomId == null ? fallbackParty : parties.peek(roomId);
     }
 
     /**
@@ -1496,32 +1469,25 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
      * 并把本局人数超限、坐在旁边看的派对玩家传送到同一个点。
      * <p>非多场地小游戏（记忆翻牌 / One Shot 等）没有 currentArena，用空场地名取它上报的整场落点。
      */
-    private void syncPartySpectators() {
-        if (state != State.ROUND || currentGameKey == null) {
-            spectatorSyncTries = 0;
+    private void syncPartySpectators(Party owner, int round, int attempt) {
+        if (owner.state != State.ROUND || owner.roundResolved || owner.roundIndex != round) {
             return;
         }
-        String targetArena = currentArena == null ? "" : currentArena;
-        Location spot = HubAPI.getArenaSpectator(displayOf(currentGameKey), targetArena);
-        if (spot == null && spectatorSyncTries < 10) {
-            // 小游戏可能还没上报观战落点：每秒重试，最多 10 秒
-            spectatorSyncTries++;
-            Bukkit.getScheduler().runTaskLater(plugin, this::syncPartySpectators, 20L);
-            return;
-        }
-        spectatorSyncTries = 0;
+        Location spot = HubAPI.getArenaSpectator(displayOf(owner.currentGameKey), owner.currentArena);
         if (spot == null) {
+            if (attempt < 10) {
+                Bukkit.getScheduler().runTaskLater(plugin, () ->
+                        withParty(owner, () -> withPartyRoom(() -> syncPartySpectators(owner, round, attempt + 1))),
+                        20L);
+            }
             return;
         }
         HubAPI.setArenaSpectator(GAME, ARENA, spot);
-        for (UUID id : transitionSpectators) {
-            Player p = Bukkit.getPlayer(id);
-            if (p == null || !p.isOnline()) {
-                continue;
+        for (UUID id : owner.transitionSpectators) {
+            Player player = Bukkit.getPlayer(id);
+            if (player != null && player.teleport(spot)) {
+                preparePartySpectator(player);
             }
-            p.teleport(spot);
-            p.setFallDistance(0f);
-            preparePartySpectator(p);
         }
     }
 
@@ -1545,19 +1511,9 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         party().roundResolved = true;
         // **撤销对子游戏的委派**：这一关结束了，之后别人单开这个子小游戏时，
         // 绝不能还读到本场派对的房间世界（真实风险：委派残留 → 场地被绑到别人的房间）。
-        if (com.hub.room.GameDelegation.current() != null) {
-            plugin.getLogger().info("[派对] 撤销委派：" + com.hub.room.GameDelegation.current().game());
-            final String delegatedGame = com.hub.room.GameDelegation.current().game();
-            final Party endParty = party();
-            withPartyRoom(() -> {
-                String rid = endParty.roomId;
-                if (rid != null) {
-                    com.hub.room.GameDelegation.end(delegatedGame, rid);   // 只撤销这一场
-                } else {
-                    com.hub.room.GameDelegation.end();
-                }
-            });
-        }
+        String finishedGame = party().currentGameKey;
+        withPartyRoom(() -> com.hub.room.GameDelegation.end(finishedGame,
+                com.hub.room.RoomContext.currentRoomId()));
         cancelTimeout();
 
         Set<UUID> awarded = new LinkedHashSet<>();
@@ -1738,7 +1694,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             p.setInvisible(false);
             launchFireworks(p.getLocation());
         } else {
-            launchFireworks(podiumSpot(place) != null ? podiumSpot(place) : lobby);
+            launchFireworks(podiumSpot(place));
         }
     }
 
@@ -1871,10 +1827,10 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             return;
         }
         restoreAllSidebar();
-        sidebar = manager.getNewScoreboard();
-        sidebarObjective = sidebar.registerNewObjective("arcade_stars", Criteria.DUMMY,
+        party().sidebar = manager.getNewScoreboard();
+        party().sidebarObjective = party().sidebar.registerNewObjective("arcade_stars", Criteria.DUMMY,
                 Chat.color(plugin.getConfig().getString("scoreboard.title", "&e&l街机派对 · 星星")));
-        sidebarObjective.setDisplaySlot(DisplaySlot.SIDEBAR);
+        party().sidebarObjective.setDisplaySlot(DisplaySlot.SIDEBAR);
         party().sidebarEntries.clear();
         for (UUID id : party().playing) {
             Player p = Bukkit.getPlayer(id);
@@ -1885,45 +1841,40 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
                     .replace("{name}", p.getName())
                     .replace("{stars}", String.valueOf(starsOf(id))));
             party().sidebarEntries.put(id, entry);
-            sidebarObjective.getScore(entry).setScore(starsOf(id));
-            p.setScoreboard(sidebar);
+            party().sidebarObjective.getScore(entry).setScore(starsOf(id));
+            p.setScoreboard(party().sidebar);
         }
         updateSidebar();
     }
 
     private void updateSidebar() {
-        if (sidebarObjective == null) {
+        if (party().sidebarObjective == null) {
             return;
         }
         for (UUID id : party().playing) {
             String entry = party().sidebarEntries.get(id);
             if (entry != null) {
-                sidebarObjective.getScore(entry).setScore(starsOf(id));
+                party().sidebarObjective.getScore(entry).setScore(starsOf(id));
             }
         }
-        for (UUID id : spectatorHud.viewers("arcadeparty", playing, 96.0)) {
-            Player p = Bukkit.getPlayer(id);
-            if (p != null && p.isOnline() && !p.getScoreboard().equals(sidebar)) {
-                p.setScoreboard(sidebar);
-            }
-        }
+
     }
 
     private void restoreAllSidebar() {
         for (UUID id : party().playing) {
             restoreSidebar(Bukkit.getPlayer(id));
         }
-        sidebar = null;
-        sidebarObjective = null;
+        party().sidebar = null;
+        party().sidebarObjective = null;
         party().sidebarEntries.clear();
     }
 
     private void restoreSidebar(Player p) {
-        if (p == null || sidebar == null) {
+        if (p == null || party().sidebar == null) {
             return;
         }
         ScoreboardManager manager = Bukkit.getScoreboardManager();
-        if (manager != null && p.getScoreboard().equals(sidebar)) {
+        if (manager != null && p.getScoreboard().equals(party().sidebar)) {
             p.setScoreboard(manager.getMainScoreboard());
         }
     }
@@ -1937,8 +1888,8 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
                 restoreSidebar(p);
             }
         }
-        sidebar = null;
-        sidebarObjective = null;
+        party().sidebar = null;
+        party().sidebarObjective = null;
         party().sidebarEntries.clear();
     }
 
@@ -1962,13 +1913,15 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
 
     /** 当前阶段该玩家是否仍被冻结。 */
     private boolean isCurrentlyFrozen(Player player) {
-        if (player == null || !playing.contains(player.getUniqueId())) {
+        if (player == null) {
             return false;
         }
-        if (state == State.PODIUM) {
-            return isPodiumFrozen(player);
+        Party owner = partyOfPlayer(player.getUniqueId());
+        if (owner == null || !owner.playing.contains(player.getUniqueId())) {
+            return false;
         }
-        return state == State.TRANSITION && transitionFreeze();
+        return owner.state == State.PODIUM && owner.podiumFrozen.contains(player.getUniqueId())
+                || owner.state == State.TRANSITION && transitionFreeze();
     }
 
     /** 每 5 tick 收回已经不再冻结的玩家的临时飞行权限。 */
@@ -1989,6 +1942,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     }
 
     private void teleportPartyToLobby() {
+        Location lobby = getLobby();
         if (lobby == null) {
             return;
         }
@@ -2002,7 +1956,8 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     }
 
     private void teleportPartyToAudience() {
-        Location target = audience != null ? audience : lobby;
+        Location audience = configuredLocation("podium.audience");
+        Location target = audience == null ? getLobby() : audience;
         if (target == null) {
             return;
         }
@@ -2015,8 +1970,16 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     }
 
     private Location podiumSpot(int place) {
-        Location spot = place == 1 ? firstSpot : (place == 2 ? party().secondSpot : thirdSpot);
-        return spot != null ? spot : (audience != null ? audience : lobby);
+        Location spot = configuredLocation("podium." + switch (place) {
+            case 1 -> "first";
+            case 2 -> "second";
+            default -> "third";
+        });
+        if (spot != null) {
+            return spot;
+        }
+        Location audience = configuredLocation("podium.audience");
+        return audience == null ? getLobby() : audience;
     }
 
     // ---------- 烟花 ----------
@@ -2214,7 +2177,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         }
         player.getInventory().setItem(8, bed);
         // 等待室「准备」道具：全员准备后由 WaitCountdown 提前开局（派对进行中不会发放）
-        countdown.giveReadyItem(player);
+        countdown().giveReadyItem(player);
         if (isAdmin(player)) {
             ItemStack paper = new ItemStack(Material.PAPER);
             ItemMeta paperMeta = paper.getItemMeta();
@@ -2285,15 +2248,19 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     // ---------- 上报 / 播报 ----------
 
     private void reportArena() {
-        boolean active = party().state != State.WAITING;
-        String extra = party().state == State.ROUND
-                ? roundLabel() + " · " + displayOf(party().currentGameKey)
-                : (party().state == State.TRANSITION ? "准备中 · " + roundLabel() : null);
-        HubAPI.setArena(GAME, ARENA, active ? GameState.PLAYING : GameState.WAITING,
-                party().waiting.size() + party().playing.size(), extra);
-        if (lobby != null) {
-            HubAPI.setArenaSpectator(GAME, ARENA, lobby.clone().add(0, 6, 0));
-        }
+        Party owner = party();
+        withPartyRoom(() -> {
+            boolean active = owner.state != State.WAITING;
+            String extra = owner.state == State.ROUND
+                    ? roundLabel() + " · " + displayOf(owner.currentGameKey)
+                    : (owner.state == State.TRANSITION ? "准备中 · " + roundLabel() : null);
+            HubAPI.setArena(GAME, ARENA, active ? GameState.PLAYING : GameState.WAITING,
+                    owner.waiting.size() + owner.playing.size(), extra);
+            Location waitingArea = getLobby();
+            if (owner.state != State.ROUND && waitingArea != null) {
+                HubAPI.setArenaSpectator(GAME, ARENA, waitingArea.clone().add(0, 6, 0));
+            }
+        });
     }
 
     private void broadcastWaiting(String message) {

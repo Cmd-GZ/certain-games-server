@@ -2,15 +2,12 @@ package com.deathswap;
 
 import com.deathswap.command.DeathSwapCommand;
 import com.deathswap.game.RoomManager;
-import com.deathswap.listener.GameListener;
 import com.deathswap.map.IslandGenerator;
 import com.deathswap.menu.MenuListener;
 import com.deathswap.stats.Stats;
 import com.hub.api.HubAPI;
 import com.hub.util.LiveSidebar;
-import org.bukkit.Bukkit;
 import org.bukkit.NamespacedKey;
-import org.bukkit.World;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -18,6 +15,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 public final class DeathSwapPlugin extends JavaPlugin {
 
     private RoomManager rooms;
+    private MenuListener menus;
     private LiveSidebar sidebar;
     private Stats stats;
     private IslandGenerator islandGenerator;
@@ -32,8 +30,7 @@ public final class DeathSwapPlugin extends JavaPlugin {
         rooms = new RoomManager(this);
         islandGenerator = new IslandGenerator(this);
 
-        Bukkit.getPluginManager().registerEvents(new GameListener(this), this);
-        Bukkit.getPluginManager().registerEvents(new MenuListener(this), this);
+        menus = new MenuListener(this);
 
         PluginCommand command = getCommand("deathswap");
         if (command != null) {
@@ -49,13 +46,7 @@ public final class DeathSwapPlugin extends JavaPlugin {
             }
         });
 
-        World world = gameWorld();
-        if (world == null) {
-            getLogger().warning("找不到游戏世界 " + getConfig().getString("world", "world_ds")
-                    + "，房间开局时会失败。请确认 GameWorlds 已托管该世界。");
-        } else {
-            getLogger().info("死亡交换已启用，游戏世界：" + world.getName());
-        }
+        getLogger().info("死亡交换已启用，世界由房间地图提供。");
     }
 
     @Override
@@ -75,6 +66,10 @@ public final class DeathSwapPlugin extends JavaPlugin {
         return rooms;
     }
 
+    public MenuListener menus() {
+        return menus;
+    }
+
     public LiveSidebar sidebar() {
         return sidebar;
     }
@@ -89,11 +84,6 @@ public final class DeathSwapPlugin extends JavaPlugin {
 
     public NamespacedKey itemKey() {
         return itemKey;
-    }
-
-    public World gameWorld() {
-        String name = getConfig().getString("world", "world_ds");
-        return name == null ? null : Bukkit.getWorld(name);
     }
 
     public void reloadAll() {

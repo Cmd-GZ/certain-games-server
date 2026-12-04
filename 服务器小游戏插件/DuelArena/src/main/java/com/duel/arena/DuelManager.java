@@ -1596,11 +1596,44 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 打开某个场的开局药水效果窗口（从物品配置右下角或 /duel effect 进入）。 */
     public void openEffectEditor(Player op, DuelArena a) {
+        op.closeInventory();
         editingEffects.put(op.getUniqueId(), a.getName());
         effectPages.put(op.getUniqueId(), 0);
-        Inventory inv = Bukkit.createInventory(null, EFFECT_GUI_SIZE, Chat.color(EFFECT_GUI_PREFIX + a.getName()));
+        var menu = new EffectMenu();
+        Inventory inv = Bukkit.createInventory(menu, EFFECT_GUI_SIZE, Chat.color(EFFECT_GUI_PREFIX + a.getName()));
+        menu.inventory = inv;
         renderEffectEditor(op, a, 0, inv);
         op.openInventory(inv);
+    }
+
+    private final class EffectMenu implements com.hub.session.GameMenu {
+        private Inventory inventory;
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+
+        @Override
+        public void onClick(org.bukkit.event.inventory.InventoryClickEvent event) {
+            if (event.getClickedInventory() == inventory && event.getWhoClicked() instanceof Player player) {
+                int slot = event.getSlot();
+                boolean right = event.isRightClick();
+                boolean shift = event.isShiftClick();
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (player.getOpenInventory().getTopInventory() == inventory) {
+                        handleEffectClick(player, inventory, slot, right, shift);
+                    }
+                });
+            }
+        }
+
+        @Override
+        public void onClose(org.bukkit.event.inventory.InventoryCloseEvent event) {
+            if (event.getPlayer() instanceof Player player) {
+                closeEffectEditor(player);
+            }
+        }
     }
 
     /** 玩家关闭效果窗口（ESC / 切换窗口）时清掉会话。 */

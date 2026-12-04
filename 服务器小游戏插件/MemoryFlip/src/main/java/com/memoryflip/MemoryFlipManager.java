@@ -672,6 +672,7 @@ public final class MemoryFlipManager {
             plugin.getLogger().warning("翻牌墙 " + boardIndex
                     + " 的存档位置有重复，请重新 /memory build 建场。");
         }
+        int repaired = 0;
         for (Location loc : board.frames) {
             // 每个牌位开局都重建：先删掉这一格里的所有旧框（历史遗留 / 上次补出来的重复框），
             // 再按存档位置和站位方向生成唯一的框。这样不会出现"两个框叠在一起、

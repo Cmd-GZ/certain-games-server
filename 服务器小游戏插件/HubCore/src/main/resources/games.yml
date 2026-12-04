@@ -43,6 +43,7 @@ games:
   luckypillar:   { join-command: "luckypillar join {arena}", start-command: "luckypillar start" }
   buildrun:      { join-command: "buildrun join {arena}", start-command: "buildrun start" }
   quark:         { join-command: "quark join", start-command: "quark start" }
+  deathswap:     { join-command: "ds join" }
   arcadeparty:   { join-command: "arcade join", start-command: "arcade start" }
   holdthefort:   { join-command: "htf join", start-command: "htf start" }
   gtb:           { join-command: "gtb join", start-command: "gtb start" }

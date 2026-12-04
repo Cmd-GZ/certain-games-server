@@ -7,6 +7,7 @@ import com.hub.api.HubAPI;
 import com.hub.api.HubService;
 import com.hub.game.GameInfo;
 import com.hub.menu.MenuLayout;
+import com.hub.room.RoomManager;
 import com.hub.util.Chat;
 import com.hub.util.ReadyItems;
 import com.hub.util.Titles;
@@ -249,14 +250,24 @@ public class HubManager implements HubService {
     private final Map<String, Map<String, Location>> spectatorSpots = new LinkedHashMap<>();
 
     /** 可观战的一局：游戏显示名 + 场地名（不分场地的单场游戏场地名为空串）。 */
-    public record SpectateTarget(String game, String arena, String extra) {
+    private final Map<UUID, String> spectatingRooms = new LinkedHashMap<>();
+    private final Map<String, Map<String, Map<String, Location>>> roomSpectatorSpots = new LinkedHashMap<>();
+
+    public record SpectateTarget(String game, String arena, String extra, String roomId) {
     }
 
     @Override
     public void setArenaSpectator(String game, String arena, Location location) {
         String canon = plugin.getRegistry().canonicalName(game);
         String key = arena == null ? "" : arena;
-        Map<String, Location> spots = spectatorSpots.computeIfAbsent(canon, k -> new LinkedHashMap<>());
+        String roomId = currentRoomKey();
+        if (roomId.isEmpty() && location != null && location.getWorld() != null) {
+            var room = RoomManager.room(location.getWorld().getName());
+            roomId = room == null ? "" : room.roomId;
+        }
+        Map<String, Map<String, Location>> byGame = roomId.isEmpty() ? spectatorSpots
+                : roomSpectatorSpots.computeIfAbsent(roomId, ignored -> new LinkedHashMap<>());
+        Map<String, Location> spots = byGame.computeIfAbsent(canon, ignored -> new LinkedHashMap<>());
         if (location == null || location.getWorld() == null) {
             spots.remove(key);
             return;
@@ -282,12 +293,18 @@ public class HubManager implements HubService {
         holder.setInventory(inv);
         int slot = 0;
         for (SpectateTarget target : targets) {
+            if (slot >= inv.getSize()) {
+                break;
+            }
             ItemStack icon = new ItemStack(gameIcon(target.game()));
             ItemMeta meta = icon.getItemMeta();
             if (meta != null) {
                 String title = target.arena().isEmpty()
                         ? "&b" + target.game()
                         : "&b" + target.game() + " &7· &f" + target.arena();
+                if (target.roomId() != null) {
+                    title += " &8[" + target.roomId() + "]";
+                }
                 meta.displayName(Chat.noItalic(LEGACY.deserialize(title)));
                 List<Component> lore = new ArrayList<>();
                 if (target.extra() != null && !target.extra().isEmpty()) {
@@ -359,14 +376,21 @@ public class HubManager implements HubService {
         if (room == null) {
             return false;
         }
-        String game = room.game() == null || room.game().isBlank() ? room.template.key() : room.game();
+        String key = room.game() == null || room.game().isBlank() ? room.template.key() : room.game();
+        String game = plugin.getRegistry().canonicalName(key);
         String label = game + "｜" + roomId;
         p.closeInventory();
-        org.bukkit.Location spot = room.entry() != null ? room.entry()
-                : (room.world == null ? null : room.world.getSpawnLocation());
-        if (spot != null) {
-            p.teleport(spot);
+        Location spot = spectatorSpot(game, room.arena(), roomId);
+        if (spot == null) {
+            spot = room.entry() != null ? room.entry()
+                    : (room.world == null ? null : room.world.getSpawnLocation());
         }
+        if (spot == null || !p.teleport(spot)) {
+            return false;
+        }
+        lastSpectatorSpot.put(p.getUniqueId(), spot);
+        spectatingRooms.put(p.getUniqueId(), roomId);
+        spectatingArena.put(p.getUniqueId(), room.arena());
         p.setFallDistance(0f);
         p.setGameMode(GameMode.SPECTATOR);
         p.getInventory().clear();
@@ -391,12 +415,27 @@ public class HubManager implements HubService {
     }
 
     public void spectateGame(Player p, SpectateTarget target) {
-        spectateGame(p, target.game(), target.arena());
+        if (target.roomId() == null) {
+            spectateGame(p, target.game(), target.arena());
+        } else {
+            var room = RoomManager.room(target.roomId());
+            if (room == null || !RoomActions.roomRunning(room.game(), room)) {
+                Chat.send(p, "&7你选择的对局已经结束。");
+            } else if (isInLobby(p.getUniqueId())) {
+                spectateRoom(p, target.roomId());
+            }
+        }
     }
 
     /** 场地观战落点：先找该场地，再找整个游戏共用的那个；都没有返回 null。 */
     private Location spectatorSpot(String canonGame, String arena) {
-        Map<String, Location> spots = spectatorSpots.get(canonGame);
+        return spectatorSpot(canonGame, arena, "");
+    }
+
+    private Location spectatorSpot(String canonGame, String arena, String roomId) {
+        Map<String, Map<String, Location>> byGame = roomId.isEmpty() ? spectatorSpots
+                : roomSpectatorSpots.getOrDefault(roomId, Map.of());
+        Map<String, Location> spots = byGame.get(canonGame);
         if (spots == null) {
             return null;
         }
@@ -404,13 +443,16 @@ public class HubManager implements HubService {
         if (loc == null) {
             loc = spots.get("");
         }
+        if (loc == null && !roomId.isEmpty() && spots.size() == 1) {
+            loc = spots.values().iterator().next();
+        }
         return loc == null ? null : loc.clone();
     }
 
     /** 给其它插件读观战落点用（街机派对切局时把观战点指向当前迷你小游戏）。 */
     @Override
     public Location getArenaSpectator(String game, String arena) {
-        return spectatorSpot(plugin.getRegistry().canonicalName(game), arena);
+        return spectatorSpot(plugin.getRegistry().canonicalName(game), arena, currentRoomKey());
     }
 
     /** 右键末影之眼退出观战：回大厅并重新发道具。 */
@@ -422,6 +464,7 @@ public class HubManager implements HubService {
 
     /** 每秒检查观战：对局结束就自动送回大厅，顺便在经验条上方提示退出方法。 */
     public void tickSpectate() {
+        roomSpectatorSpots.keySet().removeIf(id -> RoomManager.room(id) == null);
         if (spectating.isEmpty()) {
             return;
         }
@@ -432,11 +475,9 @@ public class HubManager implements HubService {
                 continue;
             }
             String game = spectating.get(id);
-            if (!isGameRunning(game)) {
-                // 街机派对换局：观战的若是派对当前这一局的小游戏，跟着派对继续看，别送回大厅
-                if (followPartyAfterRound(p, id, game)) {
-                    continue;
-                }
+            String roomId = spectatingRooms.getOrDefault(id, "");
+            boolean running = roomId.isEmpty() ? isGameRunning(game) : RoomManager.room(roomId) != null;
+            if (!running) {
                 stopSpectating(id);
                 if (p.getGameMode() == GameMode.SPECTATOR) {
                     teleportToLobby(p);
@@ -453,7 +494,7 @@ public class HubManager implements HubService {
             }
             // 观战落点变了（典型：街机派对切到下一个迷你小游戏）→ 跟着传过去
             String arena = spectatingArena.getOrDefault(id, "");
-            Location spot = spectatorSpot(game, arena);
+            Location spot = spectatorSpot(game, arena, roomId);
             if (spot != null) {
                 Location last = lastSpectatorSpot.get(id);
                 if (last == null || last.getWorld() != spot.getWorld() || last.distanceSquared(spot) > 1.0) {
@@ -462,59 +503,16 @@ public class HubManager implements HubService {
                     lastSpectatorSpot.put(id, spot.clone());
                 }
             }
-            Chat.actionBar(p, spectateBar(game, arena));
+            Chat.actionBar(p, roomId.isEmpty() ? spectateBar(game, arena)
+                    : "&7观战中：&b" + game + " &7｜ " + roomId + " ｜ &e/hub &7退出");
         }
-    }
-
-    /**
-     * 街机派对换局：观战的正好是派对当前这一局的小游戏时，不结束观战，改跟派对继续看。
-     * <p>派对会通过 ArcadeBridge 暴露"正在跑 / 当前小游戏 / 派对游戏名与场地名"，
-     * 主城只管把人挂到派对的观战点上；下一局开始时派对会更新落点，tickSpectate 会继续跟随。
-     *
-     * @return true = 已改挂到街机派对，这次不要送回大厅
-     */
-    private boolean followPartyAfterRound(Player p, UUID id, String spectatedGame) {
-        String partyName = ArcadeBridge.partyGameName();
-        if (partyName == null || partyName.isBlank() || !ArcadeBridge.isPartyRunning()) {
-            return false;
-        }
-        String partyGame = plugin.getRegistry().canonicalName(partyName);
-        if (spectatedGame.equals(partyGame)) {
-            return false; // 本来就在看派对本身，交给正常的 isGameRunning 判断
-        }
-        String current = ArcadeBridge.currentGameDisplay();
-        if (current == null || !spectatedGame.equals(plugin.getRegistry().canonicalName(current))) {
-            return false; // 结束的不是派对当前这一局
-        }
-        String partyArena = ArcadeBridge.partyArenaName();
-        Location spot = spectatorSpot(partyGame, partyArena);
-        if (spot == null) {
-            // 派对还没上报落点时，退回到它任意一个正在进行的场地落点
-            for (Map.Entry<String, ArenaInfo> e : arenasOf(partyGame).entrySet()) {
-                if (e.getValue() != null && e.getValue().state() == GameState.PLAYING) {
-                    spot = spectatorSpot(partyGame, e.getKey());
-                    if (spot != null) {
-                        break;
-                    }
-                }
-            }
-        }
-        spectating.put(id, partyGame);
-        spectatingArena.put(id, partyArena == null ? "" : partyArena);
-        if (spot != null) {
-            p.teleport(spot);
-            p.setFallDistance(0f);
-            lastSpectatorSpot.put(id, spot.clone());
-        }
-        p.sendMessage(LEGACY.deserialize("&7这一局结束了，继续观战 &b" + partyName + "&7。"));
-        Chat.actionBar(p, "&7观战中：&b" + partyName + " &7｜ 输入 &e/hub &7退出");
-        return true;
     }
 
     /** 清掉一个玩家的观战状态（不含传送）。 */
     private void stopSpectating(UUID id) {
         spectating.remove(id);
         spectatingArena.remove(id);
+        spectatingRooms.remove(id);
         lastSpectatorSpot.remove(id);
     }
 
@@ -572,19 +570,27 @@ public class HubManager implements HubService {
     /** 所有正在进行的一局（末影之眼列表用；多场地游戏每个场地一条）。 */
     public List<SpectateTarget> runningTargets() {
         List<SpectateTarget> out = new ArrayList<>();
+        for (var room : RoomManager.rooms()) {
+            if (room.game() != null && RoomActions.roomRunning(room.game(), room)) {
+                String game = plugin.getRegistry().canonicalName(room.game());
+                String extra = arenasInRoom(game, room.roomId).values().stream()
+                        .map(ArenaInfo::extra).filter(java.util.Objects::nonNull).findFirst().orElse(null);
+                out.add(new SpectateTarget(game, room.arena(), extra, room.roomId));
+            }
+        }
         for (GameInfo info : plugin.getRegistry().getGames()) {
             String game = info.displayName();
             boolean listed = false;
-            for (Map.Entry<String, ArenaInfo> e : arenasOf(game).entrySet()) {
+            for (Map.Entry<String, ArenaInfo> e : arenasInRoom(game, "").entrySet()) {
                 ArenaInfo arena = e.getValue();
-                if (arena != null && arena.state() == GameState.PLAYING) {
-                    out.add(new SpectateTarget(game, e.getKey(), arena.extra()));
+                if (arena.state() == GameState.PLAYING) {
+                    out.add(new SpectateTarget(game, e.getKey(), arena.extra(), null));
                     listed = true;
                 }
             }
-            // 没有上报场地的单场游戏（天坑 / 粒子枪战 等）：只要有人在对局里就列一条
-            if (!listed && hasPlayingPlayer(game)) {
-                out.add(new SpectateTarget(game, "", null));
+            Player runningPlayer = listed ? null : findRunningPlayer(game);
+            if (runningPlayer != null && RoomManager.room(runningPlayer.getWorld().getName()) == null) {
+                out.add(new SpectateTarget(game, "", null, null));
             }
         }
         return out;

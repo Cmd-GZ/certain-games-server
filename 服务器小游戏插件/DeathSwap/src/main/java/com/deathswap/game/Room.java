@@ -9,6 +9,8 @@ import com.deathswap.map.StagedEditor.Edit;
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.api.ArcadeBridge;
+import com.hub.room.RoomContext;
+import com.hub.session.EndReason;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
 import com.hub.util.WaitCountdown;
@@ -82,11 +84,11 @@ public final class Room implements WaitCountdown.Host {
     private final int teamCount;
     private UUID host;
     private final int maxPlayers;
-    private final int regionId;
+    private final World world;
+    private final DeathSwapSession session;
     private final boolean party;
-    private final int centerX;
-    private final int centerZ;
-    private final long createdAt = System.currentTimeMillis();
+    private final int centerX = 0;
+    private final int centerZ = 0;
     private final WaitCountdown countdown;
 
     private final Map<UUID, Participant> participants = new LinkedHashMap<>();
@@ -114,19 +116,17 @@ public final class Room implements WaitCountdown.Host {
     private boolean waitingBuilt;
 
     public Room(DeathSwapPlugin plugin, String id, RoomMode mode, int teamCount,
-                UUID host, int maxPlayers, int regionId, boolean party) {
+                UUID host, int maxPlayers, World world, boolean party) {
         this.plugin = plugin;
         this.id = id;
         this.mode = mode;
         this.teamCount = mode == RoomMode.TEAM ? Math.max(2, Math.min(4, teamCount)) : 0;
         this.host = host;
         this.maxPlayers = maxPlayers;
-        this.regionId = regionId;
+        this.world = java.util.Objects.requireNonNull(world);
         this.party = party;
-        int spacing = plugin.getConfig().getInt("room.region-spacing", 2000);
-        this.centerX = regionId * spacing;
-        this.centerZ = 0;
         this.countdown = new WaitCountdown(plugin, this);
+        this.session = new DeathSwapSession(plugin, this);
     }
 
     // ---------- 基本信息 ----------
@@ -155,8 +155,8 @@ public final class Room implements WaitCountdown.Host {
         return party;
     }
 
-    public long createdAt() {
-        return createdAt;
+    public World world() {
+        return world;
     }
 
     public Map<UUID, Participant> participants() {
@@ -245,7 +245,7 @@ public final class Room implements WaitCountdown.Host {
         }
         Participant existing = participants.get(player.getUniqueId());
         if (existing != null) {
-            return rejoin(player, existing);
+            return (session.has(player.getUniqueId()) || session.join(player)) && rejoin(player, existing);
         }
         if (phase != Phase.WAITING) {
             message(player, "&c这一局已经开始，不能中途加入。");
@@ -253,6 +253,10 @@ public final class Room implements WaitCountdown.Host {
         }
         if (participants.size() >= maxPlayers) {
             message(player, "&c房间已满。");
+            return false;
+        }
+        if (!session.join(player)) {
+            message(player, "&c你正在另一局游戏里，请先退出。");
             return false;
         }
         int team = mode == RoomMode.TEAM ? smallestTeam() : 0;
@@ -348,11 +352,12 @@ public final class Room implements WaitCountdown.Host {
             restore(player);
         }
         HubAPI.clearGame(player.getUniqueId());
+        session.leave(player);
         if (toLobby && player.isOnline()) {
             HubAPI.teleportToLobby(player);
         }
         if (participants.isEmpty()) {
-            destroy();
+            session.end(EndReason.ABORT);
             return;
         }
         if (host.equals(player.getUniqueId())) {
@@ -391,7 +396,7 @@ public final class Room implements WaitCountdown.Host {
         HubAPI.clearGame(player.getUniqueId());
         broadcast("&7" + player.getName() + " 离开了房间。");
         if (participants.isEmpty()) {
-            destroy();
+            session.end(EndReason.ABORT);
             return;
         }
         if (host.equals(player.getUniqueId())) {
@@ -557,9 +562,7 @@ public final class Room implements WaitCountdown.Host {
             return;
         }
         if (!canStart()) {
-            broadcast("&c人数不足，无法开始。");
-            ArcadeBridge.aborted("deathswap");
-            reportedToArcade = true;
+            abort("&c人数不足，无法开始。");
             return;
         }
         countdown.cancel();
@@ -589,7 +592,7 @@ public final class Room implements WaitCountdown.Host {
         }
         phase = Phase.PREPARING;
         updateArena();
-        World world = plugin.gameWorld();
+        World world = world();
         if (world == null) {
             abort("&c找不到游戏世界 " + plugin.getConfig().getString("world", "world_ds")
                     + "，请检查 GameWorlds 配置。");
@@ -622,7 +625,7 @@ public final class Room implements WaitCountdown.Host {
             membersPerIsland.add(1);
         }
         islands.clear();
-        islands.addAll(plugin.islandGenerator().plan(world, regionId, membersPerIsland,
+        islands.addAll(plugin.islandGenerator().plan(world, random.nextInt(), membersPerIsland,
                 participants.size(), centerX, centerZ));
         broadcast("&7正在生成 " + islandCount + " 座浮空岛…");
         editor = new StagedEditor(plugin, world, plugin.getConfig().getInt("map.blocks-per-tick", 12000));
@@ -768,7 +771,7 @@ public final class Room implements WaitCountdown.Host {
             abort("&c人数不足，已取消开局。");
             return;
         }
-        World world = plugin.gameWorld();
+        World world = world();
         if (world == null) {
             abort("&c游戏世界不存在。");
             return;
@@ -778,6 +781,7 @@ public final class Room implements WaitCountdown.Host {
             return;
         }
         phase = Phase.RUNNING;
+        session.start();
         startMillis = System.currentTimeMillis();
         secondsElapsed = 0;
         emptySeconds = 0;
@@ -853,12 +857,12 @@ public final class Room implements WaitCountdown.Host {
         if (island != null) {
             return island.spawn();
         }
-        World world = plugin.gameWorld();
+        World world = world();
         return world == null ? null : new Location(world, centerX + 0.5, plugin.getConfig().getInt("map.surface-y", 96) + 1, centerZ + 0.5);
     }
 
     private Location spectatorPoint() {
-        World world = plugin.gameWorld();
+        World world = world();
         int y = plugin.getConfig().getInt("map.surface-y", 96) + 45;
         return world == null ? null : new Location(world, centerX + 0.5, y, centerZ + 0.5);
     }
@@ -877,7 +881,7 @@ public final class Room implements WaitCountdown.Host {
         if (waitingBuilt) {
             return;
         }
-        World world = plugin.gameWorld();
+        World world = world();
         if (world == null) {
             return;
         }
@@ -908,13 +912,6 @@ public final class Room implements WaitCountdown.Host {
     private void tick() {
         if (phase != Phase.RUNNING) {
             return;
-        }
-        if (party) {
-            String display = ArcadeBridge.currentGameDisplay();
-            if (display == null || !display.equals(GAME_NAME)) {
-                abandonForParty();
-                return;
-            }
         }
         secondsElapsed++;
         if (onlinePlayers().isEmpty()) {
@@ -1025,7 +1022,7 @@ public final class Room implements WaitCountdown.Host {
         }
         // 有人已经在主城/别的世界（例如回大厅的瞬间、重连窗口）：先按离场处理，
         // 绝不能把主城坐标当成交换目标，否则其他人会被一起传回大厅。
-        World gameWorld = plugin.gameWorld();
+        World gameWorld = world();
         for (Participant participant : new ArrayList<>(participants.values())) {
             Player player = Bukkit.getPlayer(participant.uuid());
             if (participant.alive() && participant.online() && player != null && player.isOnline()
@@ -1086,7 +1083,7 @@ public final class Room implements WaitCountdown.Host {
         if (player == null || location == null) {
             return;
         }
-        World world = plugin.gameWorld();
+        World world = world();
         if (world == null || location.getWorld() != world) {
             return;
         }
@@ -1394,7 +1391,10 @@ public final class Room implements WaitCountdown.Host {
         if (ending) {
             return;
         }
-        phase = Phase.ENDED;
+        session.end(EndReason.ROUND_END);
+    }
+
+    private void settle() {
         List<Participant> winners = new ArrayList<>();
         if (mode == RoomMode.SOLO) {
             for (Participant participant : participants.values()) {
@@ -1442,8 +1442,6 @@ public final class Room implements WaitCountdown.Host {
         }
         plugin.stats().save();
         reportToArcade(winners);
-        cleanup();
-        plugin.rooms().removeRoom(this);
     }
 
     /** 记录淘汰顺序，用于街机派对的名次（第二/第三名）。 */
@@ -1506,54 +1504,26 @@ public final class Room implements WaitCountdown.Host {
         }
     }
 
-    private void abort(String reason) {
-        if (ending) {
-            return;
-        }
-        if (party && !reportedToArcade) {
+    private void abort(String message) {
+        broadcast(message);
+        session.end(EndReason.ABORT);
+    }
+
+    public void forceStop(String message) {
+        broadcast(message);
+        session.end(EndReason.ADMIN_STOP);
+    }
+
+    void finish(EndReason reason) {
+        if (reason == EndReason.ROUND_END) {
+            settle();
+        } else if (party && !reportedToArcade) {
             reportedToArcade = true;
             ArcadeBridge.aborted("deathswap");
         }
-        broadcast(reason);
+        phase = Phase.ENDED;
         cleanup();
         plugin.rooms().removeRoom(this);
-    }
-
-    public void forceStop(String reason) {
-        abort(reason);
-    }
-
-    /**
-     * 街机派对已经切到下一局：安静地释放房间，不还原背包、不传送玩家，
-     * 避免把已经被派对拉进下一局的人又传回主城。
-     */
-    private void abandonForParty() {
-        if (ending) {
-            return;
-        }
-        ending = true;
-        countdown.cancel();
-        if (tickTask != null) {
-            tickTask.cancel();
-            tickTask = null;
-        }
-        if (editor != null) {
-            editor.cancel();
-            editor = null;
-        }
-        plugin.sidebar().hide(key());
-        removeSpawnedEntities();
-        for (Player player : onlinePlayers()) {
-            player.resetPlayerTime();
-        }
-        saved.clear();
-        participants.clear();
-        plugin.rooms().removeRoom(this);
-    }
-
-    /** 由 RoomManager 清理过期的派对房间时调用。 */
-    public void abandonQuietly() {
-        abandonForParty();
     }
 
     // ---------- 结算清理 ----------
@@ -1580,10 +1550,10 @@ public final class Room implements WaitCountdown.Host {
             respawnIfDead(player);
             restore(player);
             HubAPI.clearGame(player.getUniqueId());
-            HubAPI.teleportToLobby(player);
+            if (!party && plugin.isEnabled()) {
+                HubAPI.teleportToLobby(player);
+            }
         }
-        updateArena();
-        HubAPI.removeArena(GAME_NAME, id);
     }
 
     private void removeSpawnedEntities() {
@@ -1610,38 +1580,8 @@ public final class Room implements WaitCountdown.Host {
         }
     }
 
-    /** 插件关闭时调用：不传送玩家，只还原状态。 */
     public void shutdown() {
-        if (ending) {
-            return;
-        }
-        ending = true;
-        countdown.cancel();
-        if (tickTask != null) {
-            tickTask.cancel();
-            tickTask = null;
-        }
-        if (editor != null) {
-            editor.cancel();
-            editor = null;
-        }
-        plugin.sidebar().hide(key());
-        for (Player player : onlinePlayers()) {
-            respawnIfDead(player);
-            restore(player);
-            HubAPI.clearGame(player.getUniqueId());
-        }
-    }
-
-    private void destroy() {
-        cleanup();
-        plugin.rooms().removeRoom(this);
-    }
-
-    public void restoreAll() {
-        for (Player player : onlinePlayers()) {
-            restore(player);
-        }
+        session.end(EndReason.ADMIN_STOP);
     }
 
     private void captureGameInventory(Participant participant, Player player) {
@@ -1774,8 +1714,14 @@ public final class Room implements WaitCountdown.Host {
         // 生成地图/开局倒计时期间也对外显示“游戏中”，否则街机派对的空闲守卫会把这一局判成没开始。
         GameState state = (phase == Phase.RUNNING || phase == Phase.PREPARING || phase == Phase.STARTING)
                 ? GameState.PLAYING : GameState.WAITING;
-        HubAPI.setArena(GAME_NAME, id, state, participants.size(),
-                phase == Phase.RUNNING ? "第 " + (secondsElapsed / 60 + 1) + " 分钟" : null);
+        RoomContext.pushRoom(id);
+        try {
+            HubAPI.setArena(GAME_NAME, id, state, participants.size(),
+                    phase == Phase.RUNNING ? "第 " + (secondsElapsed / 60 + 1) + " 分钟" : null);
+            HubAPI.setArenaSpectator(GAME_NAME, id, spectatorLocation());
+        } finally {
+            RoomContext.popRoom();
+        }
     }
 
     // ---------- WaitCountdown.Host ----------

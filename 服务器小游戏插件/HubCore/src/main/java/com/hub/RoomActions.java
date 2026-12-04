@@ -48,7 +48,7 @@ public final class RoomActions {
      * <p>判据：房间的**任意**子游戏/父游戏在 HubCore 上报的状态是 PLAYING。
      * 用上报状态而不是会话状态，是因为"对局进行中"的权威定义在游戏侧（它才知道什么时候开打）。
      */
-    private static boolean roomRunning(String gameKey, RoomManager.Room room) {
+    static boolean roomRunning(String gameKey, RoomManager.Room room) {
         com.hub.HubManager manager = manager();
         if (manager == null) {
             return false;
@@ -69,15 +69,8 @@ public final class RoomActions {
             if (!games.isEmpty() && games.stream().noneMatch(g -> g.equalsIgnoreCase(session.gameKey()))) {
                 continue;
             }
-            for (java.util.UUID id : session.players()) {
-                var player = org.bukkit.Bukkit.getPlayer(id);
-                if (player == null) {
-                    continue;
-                }
-                // 玩家的世界名以房间 id 开头 → 他就在这个房间里
-                if (player.getWorld() != null && player.getWorld().getName().startsWith(room.roomId)) {
-                    return true;
-                }
+            if (room.roomId.equals(session.roomId())) {
+                return true;
             }
         }
         // ② 兜底：游戏上报的场地状态
@@ -105,7 +98,7 @@ public final class RoomActions {
      */
     public static boolean join(Player p, String roomId) {
         RoomManager.Room room = RoomManager.room(roomId);
-        if (room == null || room.world == null) {
+        if (room == null || room.world == null || !room.acceptingPlayers()) {
             // R3：失败要可见 —— 以前这里静默 return false，只有发起的玩家看到提示，
             // 控制台完全没线索（排查"为什么某人没进房间"时抓瞎）。
             if (plugin != null) {
@@ -114,12 +107,20 @@ public final class RoomActions {
             }
             return false;
         }
+        var currentSession = com.hub.session.PlayerSessions.sessionOf(p.getUniqueId());
+        if (currentSession != null) {
+            if (room.roomId.equals(currentSession.roomId())) {
+                return true;
+            }
+            p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，请先退出。"));
+            return false;
+        }
         p.closeInventory();
         // 传送到**房间的入口点**（不是世界默认出生点）：多世界房间只有一个入口，
         // 由地图数据决定；游戏侧 init 还可以再按玩家调整具体出生点。
         org.bukkit.Location entry = room.entry() != null ? room.entry() : room.world.getSpawnLocation();
-        if (entry != null) {
-            p.teleport(entry);
+        if (entry != null && !p.teleport(entry)) {
+            return false;
         }
         String gameKey = room.game() != null && !room.game().isBlank()
                 ? room.game() : room.template.key();

@@ -3,11 +3,7 @@ package com.hub.util;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -52,7 +48,7 @@ public final class StartCountdown {
     private final Map<String, Job> jobs = new HashMap<>();
     /** 刚结束、正在回调里的 key：回调中再次进入 begin 时返回 false。 */
     private final Set<String> finishing = new HashSet<>();
-    private final Set<UUID> frozen = new HashSet<>();
+    private static final Map<UUID, Set<Job>> FREEZES = new HashMap<>();
 
     private static final class Job {
         BukkitTask task;
@@ -72,26 +68,39 @@ public final class StartCountdown {
     public StartCountdown(Plugin plugin) {
         this.plugin = plugin;
         ensureDefaults();
-        Bukkit.getPluginManager().registerEvents(new Listener() {
-            @EventHandler(priority = EventPriority.HIGHEST)
-            public void onMove(PlayerMoveEvent event) {
-                if (frozen.contains(event.getPlayer().getUniqueId()) && event.getTo() != null) {
-                    Location from = event.getFrom();
-                    Location to = event.getTo();
-                    event.setTo(new Location(from.getWorld(), from.getX(), from.getY(), from.getZ(),
-                            to.getYaw(), to.getPitch()));
-                }
-            }
+    }
 
-            @EventHandler
-            public void onQuit(PlayerQuitEvent event) {
-                UUID id = event.getPlayer().getUniqueId();
-                frozen.remove(id);
-                for (Job job : jobs.values()) {
-                    job.players.remove(id);
-                }
+    /** 由框架在移动裁决入口调用，冻结时保留视角变化。 */
+    public static boolean handleMove(PlayerMoveEvent event) {
+        Location to = event.getTo();
+        if (to == null || !FREEZES.containsKey(event.getPlayer().getUniqueId())) {
+            return false;
+        }
+        Location from = event.getFrom();
+        event.setTo(new Location(from.getWorld(), from.getX(), from.getY(), from.getZ(),
+                to.getYaw(), to.getPitch()));
+        return true;
+    }
+
+    public static void playerQuit(UUID player) {
+        Set<Job> jobs = FREEZES.remove(player);
+        if (jobs != null) {
+            for (Job job : jobs) {
+                job.players.remove(player);
             }
-        }, plugin);
+        }
+    }
+
+    private static void unfreeze(Job job) {
+        if (!job.freeze) {
+            return;
+        }
+        for (UUID player : job.players) {
+            FREEZES.computeIfPresent(player, (id, jobs) -> {
+                jobs.remove(job);
+                return jobs.isEmpty() ? null : jobs;
+            });
+        }
     }
 
     private void ensureDefaults() {
@@ -146,7 +155,9 @@ public final class StartCountdown {
         Job job = new Job(new HashSet<>(players), onFinish, freeze, seconds);
         jobs.put(key, job);
         if (freeze) {
-            frozen.addAll(job.players);
+            for (UUID player : job.players) {
+                FREEZES.computeIfAbsent(player, id -> new HashSet<>()).add(job);
+            }
         }
         showTitle(job);
         job.task = Bukkit.getScheduler().runTaskTimer(plugin, () -> tick(key, job), 20L, 20L);
@@ -160,9 +171,7 @@ public final class StartCountdown {
             if (job.task != null) {
                 job.task.cancel();
             }
-            if (job.freeze) {
-                frozen.removeAll(job.players);
-            }
+            unfreeze(job);
             finishing.add(key);
             try {
                 job.onFinish.run();
@@ -198,9 +207,7 @@ public final class StartCountdown {
         if (job.task != null) {
             job.task.cancel();
         }
-        if (job.freeze) {
-            frozen.removeAll(job.players);
-        }
+        unfreeze(job);
     }
 
     /** 取消所有倒计时（插件 disable 时调用）。 */
@@ -208,7 +215,6 @@ public final class StartCountdown {
         for (String key : new ArrayList<>(jobs.keySet())) {
             cancel(key);
         }
-        frozen.clear();
     }
 
     public boolean isRunning(String key) {
@@ -217,6 +223,7 @@ public final class StartCountdown {
 
     /** 该玩家是否正被倒计时锁住（其它监听器可用来做额外限制）。 */
     public boolean isFrozen(UUID id) {
-        return frozen.contains(id);
+        Set<Job> active = FREEZES.get(id);
+        return active != null && active.stream().anyMatch(jobs::containsValue);
     }
 }

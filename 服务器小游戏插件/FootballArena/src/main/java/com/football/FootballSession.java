@@ -20,6 +20,9 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 
 /** 绿茵足球的会话（D22：每个场地一个会话）。 */
 final class FootballSession extends GameSession {
@@ -82,9 +85,11 @@ final class FootballSession extends GameSession {
     /** 掉落：只禁"足球道具"（带 tag 的那几件），并给玩家一句提示（原 listener 里那段 @EventHandler）。 */
     @Override
     protected void onPlayerDropItem(PlayerDropItemEvent event) {
-        if (manager.items().tag(event.getItemDrop().getItemStack()) != null) {
+        ItemStack item = event.getItemDrop().getItemStack();
+        if (manager.items().tag(item) != null) {
             event.setCancelled(true);
-            event.getPlayer().sendMessage("§c足球道具不能丢弃！");
+            event.getPlayer().sendMessage(manager.items().isJerseyItem(item)
+                    ? "§c队服不能丢弃！" : "§c足球道具不能丢弃！");
         }
     }
 
@@ -92,22 +97,31 @@ final class FootballSession extends GameSession {
 
     @Override
     protected void onGameEvent(org.bukkit.event.Event event) {
-        if (event instanceof PlayerAnimationEvent e) {
-        if (e.getAnimationType() != PlayerAnimationType.ARM_SWING) {
-            return; // 副手挥动不算
-        }
-        Player p = e.getPlayer();
-        FootballItems.Tag tag = manager.plugin().getManager().items().tag(p.getInventory().getItemInMainHand());
-        if (tag == null) {
+        if (event instanceof PlayerAnimationEvent swing) {
+            if (swing.getAnimationType() == PlayerAnimationType.ARM_SWING) {
+                Player player = swing.getPlayer();
+                FootballItems.Tag tag = manager.items().tag(player.getInventory().getItemInMainHand());
+                int power = tag != null && tag.kind() == FootballItems.Kind.KICKOFF ? tag.power() : 0;
+                manager.handleKick(player, power);
+            }
             return;
         }
-        switch (tag.kind()) {
-            case KICK_FORWARD, KICK_VERTICAL, KICKOFF ->
-                    manager.plugin().getManager().handleKick(p, tag.kind(), tag.power());
-            default -> {
+        if (event instanceof InventoryClickEvent click && click.getWhoClicked() instanceof Player player) {
+            FootballItems items = manager.items();
+            int slot = click.getHotbarButton();
+            if (items.isJerseyItem(click.getCurrentItem()) || items.isJerseyItem(click.getCursor())
+                    || slot >= 0 && items.isJerseyItem(player.getInventory().getItem(slot))
+                    || click.getClick() == ClickType.SWAP_OFFHAND
+                    && items.isJerseyItem(player.getInventory().getItemInOffHand())) {
+                click.setCancelled(true);
             }
+            return;
         }
-                return;
+        if (event instanceof InventoryDragEvent drag
+                && (manager.items().isJerseyItem(drag.getOldCursor())
+                || drag.getNewItems().values().stream().anyMatch(manager.items()::isJerseyItem))) {
+            drag.setCancelled(true);
+            return;
         }
         if (event instanceof PlayerInteractEvent e) {
         Action action = e.getAction();

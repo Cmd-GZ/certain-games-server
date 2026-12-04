@@ -1,6 +1,8 @@
 package com.murdermystery;
 
+import com.hub.world.Worlds;
 import org.bukkit.Location;
+import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 
@@ -37,11 +39,11 @@ public final class MurderMysteryMechanisms {
 
     private final MurderMysteryPlugin plugin;
     /** 机关类型 -> 场地名 -> 拉杆坐标。 */
-    private final Map<String, Map<String, List<Location>>> levers = new LinkedHashMap<>();
+    private final Map<String, Map<String, List<String>>> levers = new LinkedHashMap<>();
     /** 机关类型 -> 场地名 -> 落点坐标。 */
-    private final Map<String, Map<String, List<Location>>> points = new LinkedHashMap<>();
+    private final Map<String, Map<String, List<String>>> points = new LinkedHashMap<>();
     /** 售货机按钮：场地名 -> 按钮坐标（和拉杆/落点一起放在 mechanisms-data.yml）。 */
-    private final Map<String, List<Location>> vendingMachines = new LinkedHashMap<>();
+    private final Map<String, List<String>> vendingMachines = new LinkedHashMap<>();
 
     private boolean teleporterEnabled = true;
     private int teleporterCostGold = 5;
@@ -164,8 +166,8 @@ public final class MurderMysteryMechanisms {
         ConfigurationSection vendingRoot = yml.getConfigurationSection("vending-machines");
         if (vendingRoot != null) {
             for (String arena : vendingRoot.getKeys(false)) {
-                List<Location> list = vendingMachines.computeIfAbsent(arena, k -> new ArrayList<>());
-                list.addAll(readLocations(yml, "vending-machines." + arena));
+                List<String> list = vendingMachines.computeIfAbsent(arena, k -> new ArrayList<>());
+                list.addAll(readTokens(yml, "vending-machines." + arena));
             }
         }
 
@@ -182,7 +184,7 @@ public final class MurderMysteryMechanisms {
     }
 
     private void readArenaMap(YamlConfiguration yml, String rootPath,
-                              Map<String, Map<String, List<Location>>> target) {
+                              Map<String, Map<String, List<String>>> target) {
         ConfigurationSection root = yml.getConfigurationSection(rootPath);
         if (root == null) {
             return;
@@ -193,16 +195,16 @@ public final class MurderMysteryMechanisms {
                 continue; // 旧格式的列表，交给 migrateLegacyList
             }
             for (String arena : arenaSection.getKeys(false)) {
-                List<Location> list = bucket(target, type, arena);
-                list.addAll(readLocations(yml, rootPath + "." + type + "." + arena));
+                List<String> list = bucket(target, type, arena);
+                list.addAll(readTokens(yml, rootPath + "." + type + "." + arena));
             }
         }
     }
 
     private boolean migrateLegacyList(YamlConfiguration yml, String path,
-                                      Map<String, Map<String, List<Location>>> target,
+                                      Map<String, Map<String, List<String>>> target,
                                       String type, Function<Location, String> arenaResolver) {
-        List<Location> legacy = readLocations(yml, path);
+        List<Location> legacy = resolve(readTokens(yml, path), null);
         if (legacy.isEmpty()) {
             return false;
         }
@@ -213,21 +215,33 @@ public final class MurderMysteryMechanisms {
                 plugin.getLogger().warning("机关旧数据 " + path + " 有坐标不属于任何场地，已丢弃：" + loc);
                 continue;
             }
-            bucket(target, type, arena).add(loc);
+            bucket(target, type, arena).add(Worlds.encode(loc));
             migrated = true;
         }
         return migrated;
     }
 
-    private List<Location> readLocations(YamlConfiguration yml, String path) {
-        List<Location> out = new ArrayList<>();
+    private List<String> readTokens(YamlConfiguration yml, String path) {
+        List<String> out = new ArrayList<>();
         List<?> list = yml.getList(path);
-        if (list == null) {
-            return out;
+        if (list != null) {
+            for (Object value : list) {
+                if (value instanceof String token) {
+                    out.add(token);
+                } else if (value instanceof Location location) {
+                    out.add(Worlds.encode(location));
+                }
+            }
         }
-        for (Object o : list) {
-            if (o instanceof Location loc) {
-                out.add(loc);
+        return out;
+    }
+
+    private static List<Location> resolve(List<String> tokens, World world) {
+        List<Location> out = new ArrayList<>();
+        for (String token : tokens) {
+            Location location = Worlds.parse(token, world);
+            if (location != null) {
+                out.add(location);
             }
         }
         return out;
@@ -239,7 +253,7 @@ public final class MurderMysteryMechanisms {
         writeArenaMap(yml.createSection("levers"), levers);
         writeArenaMap(yml.createSection("points"), points);
         ConfigurationSection vendingRoot = yml.createSection("vending-machines");
-        for (Map.Entry<String, List<Location>> entry : vendingMachines.entrySet()) {
+        for (Map.Entry<String, List<String>> entry : vendingMachines.entrySet()) {
             if (!entry.getValue().isEmpty()) {
                 vendingRoot.set(entry.getKey(), new ArrayList<>(entry.getValue()));
             }
@@ -251,10 +265,10 @@ public final class MurderMysteryMechanisms {
         }
     }
 
-    private void writeArenaMap(ConfigurationSection root, Map<String, Map<String, List<Location>>> source) {
-        for (Map.Entry<String, Map<String, List<Location>>> typeEntry : source.entrySet()) {
+    private void writeArenaMap(ConfigurationSection root, Map<String, Map<String, List<String>>> source) {
+        for (Map.Entry<String, Map<String, List<String>>> typeEntry : source.entrySet()) {
             ConfigurationSection typeSection = root.createSection(typeEntry.getKey());
-            for (Map.Entry<String, List<Location>> arenaEntry : typeEntry.getValue().entrySet()) {
+            for (Map.Entry<String, List<String>> arenaEntry : typeEntry.getValue().entrySet()) {
                 if (!arenaEntry.getValue().isEmpty()) {
                     typeSection.set(arenaEntry.getKey(), new ArrayList<>(arenaEntry.getValue()));
                 }
@@ -267,7 +281,7 @@ public final class MurderMysteryMechanisms {
         points.computeIfAbsent(type, k -> new LinkedHashMap<>());
     }
 
-    private List<Location> bucket(Map<String, Map<String, List<Location>>> target, String type, String arena) {
+    private List<String> bucket(Map<String, Map<String, List<String>>> target, String type, String arena) {
         String key = type.toLowerCase(Locale.ROOT);
         return target.computeIfAbsent(key, k -> new LinkedHashMap<>())
                 .computeIfAbsent(arena, k -> new ArrayList<>());
@@ -355,7 +369,7 @@ public final class MurderMysteryMechanisms {
 
     /** 某个场地的老虎机拉杆；arena 为 null 时返回全部场地的。 */
     public List<Location> slotMachineLevers(String arena) {
-        return flatten(levers.get(SLOT_MACHINE), arena);
+        return flatten(levers.get(SLOT_MACHINE), arena, null);
     }
 
     /** 按权重抽一个老虎机效果；全部关闭/权重为 0 时返回 null。 */
@@ -385,18 +399,22 @@ public final class MurderMysteryMechanisms {
 
     /** 某个场地的传送器拉杆；arena 为 null 时返回所有场地的。 */
     public List<Location> teleporterLevers(String arena) {
-        return flatten(levers.get(TELEPORTER), arena);
+        return flatten(levers.get(TELEPORTER), arena, null);
     }
 
     /** 某个场地的传送落点；arena 为 null 时返回所有场地的。 */
     public List<Location> teleporterPoints(String arena) {
-        return flatten(points.get(TELEPORTER), arena);
+        return teleporterPoints(arena, null);
+    }
+
+    public List<Location> teleporterPoints(String arena, World world) {
+        return flatten(points.get(TELEPORTER), arena, world);
     }
 
     /** 数据里出现过的场地名（按登记顺序）。 */
     public List<String> teleporterArenaNames() {
         List<String> names = new ArrayList<>();
-        for (Map<String, List<Location>> byArena : List.of(
+        for (Map<String, List<String>> byArena : List.of(
                 levers.getOrDefault(TELEPORTER, Map.of()),
                 points.getOrDefault(TELEPORTER, Map.of()))) {
             for (String arena : byArena.keySet()) {
@@ -408,17 +426,17 @@ public final class MurderMysteryMechanisms {
         return names;
     }
 
-    private List<Location> flatten(Map<String, List<Location>> byArena, String arena) {
+    private List<Location> flatten(Map<String, List<String>> byArena, String arena, World world) {
         List<Location> out = new ArrayList<>();
         if (byArena == null) {
             return out;
         }
         if (arena != null) {
-            out.addAll(byArena.getOrDefault(arena, List.of()));
+            out.addAll(resolve(byArena.getOrDefault(arena, List.of()), world));
             return out;
         }
-        for (List<Location> list : byArena.values()) {
-            out.addAll(list);
+        for (List<String> list : byArena.values()) {
+            out.addAll(resolve(list, world));
         }
         return out;
     }
@@ -428,8 +446,8 @@ public final class MurderMysteryMechanisms {
     /** 所有场地的售货机按钮（按场地分组）。 */
     public Map<String, List<Location>> vendingMachinesByArena() {
         Map<String, List<Location>> out = new LinkedHashMap<>();
-        for (Map.Entry<String, List<Location>> entry : vendingMachines.entrySet()) {
-            out.put(entry.getKey(), new ArrayList<>(entry.getValue()));
+        for (Map.Entry<String, List<String>> entry : vendingMachines.entrySet()) {
+            out.put(entry.getKey(), resolve(entry.getValue(), null));
         }
         return out;
     }
@@ -442,8 +460,8 @@ public final class MurderMysteryMechanisms {
         if (loc == null) {
             return null;
         }
-        for (Map.Entry<String, List<Location>> entry : vendingMachines.entrySet()) {
-            for (Location machine : entry.getValue()) {
+        for (Map.Entry<String, List<String>> entry : vendingMachines.entrySet()) {
+            for (String machine : entry.getValue()) {
                 if (sameBlock(machine, loc)) {
                     return entry.getKey();
                 }
@@ -456,14 +474,14 @@ public final class MurderMysteryMechanisms {
         if (arena == null || arena.isBlank() || isVendingMachine(loc)) {
             return false;
         }
-        vendingMachines.computeIfAbsent(arena, k -> new ArrayList<>()).add(loc);
+        vendingMachines.computeIfAbsent(arena, k -> new ArrayList<>()).add(Worlds.encode(loc));
         saveData();
         return true;
     }
 
     public boolean removeVendingMachine(Location loc) {
-        for (List<Location> list : vendingMachines.values()) {
-            for (Location machine : new ArrayList<>(list)) {
+        for (List<String> list : vendingMachines.values()) {
+            for (String machine : new ArrayList<>(list)) {
                 if (sameBlock(machine, loc)) {
                     list.remove(machine);
                     saveData();
@@ -484,7 +502,7 @@ public final class MurderMysteryMechanisms {
                 continue;
             }
             if (!isVendingMachine(loc)) {
-                vendingMachines.computeIfAbsent(arena, k -> new ArrayList<>()).add(loc);
+                vendingMachines.computeIfAbsent(arena, k -> new ArrayList<>()).add(Worlds.encode(loc));
                 moved++;
             }
         }
@@ -496,9 +514,9 @@ public final class MurderMysteryMechanisms {
 
     /** 这个拉杆属于哪种机关（teleporter / 以后新增的类型）；没登记返回 null。 */
     public String leverTypeAt(Location loc) {
-        for (Map.Entry<String, Map<String, List<Location>>> typeEntry : levers.entrySet()) {
-            for (List<Location> list : typeEntry.getValue().values()) {
-                for (Location lever : list) {
+        for (Map.Entry<String, Map<String, List<String>>> typeEntry : levers.entrySet()) {
+            for (List<String> list : typeEntry.getValue().values()) {
+                for (String lever : list) {
                     if (sameBlock(lever, loc)) {
                         return typeEntry.getKey();
                     }
@@ -514,9 +532,9 @@ public final class MurderMysteryMechanisms {
 
     /** 这个拉杆登记在哪个场地；没登记返回 null。 */
     public String leverArenaAt(Location loc) {
-        for (Map<String, List<Location>> byArena : levers.values()) {
-            for (Map.Entry<String, List<Location>> entry : byArena.entrySet()) {
-                for (Location lever : entry.getValue()) {
+        for (Map<String, List<String>> byArena : levers.values()) {
+            for (Map.Entry<String, List<String>> entry : byArena.entrySet()) {
+                for (String lever : entry.getValue()) {
                     if (sameBlock(lever, loc)) {
                         return entry.getKey();
                     }
@@ -535,15 +553,15 @@ public final class MurderMysteryMechanisms {
             return false; // 一根拉杆只能绑定一种机关
         }
         ensureType(type.toLowerCase(Locale.ROOT));
-        bucket(levers, type, arena).add(loc);
+        bucket(levers, type, arena).add(Worlds.encode(loc));
         saveData();
         return true;
     }
 
     /** 注销拉杆（不管它属于哪种机关、哪个场地）。 */
     public boolean removeLever(Location loc) {
-        for (Map<String, List<Location>> byArena : levers.values()) {
-            for (List<Location> list : byArena.values()) {
+        for (Map<String, List<String>> byArena : levers.values()) {
+            for (List<String> list : byArena.values()) {
                 for (int i = 0; i < list.size(); i++) {
                     if (sameBlock(list.get(i), loc)) {
                         list.remove(i);
@@ -561,17 +579,17 @@ public final class MurderMysteryMechanisms {
             return;
         }
         ensureType(type.toLowerCase(Locale.ROOT));
-        bucket(points, type, arena).add(loc);
+        bucket(points, type, arena).add(Worlds.encode(loc));
         saveData();
     }
 
     /** 按 1 开始的序号删除某场地的传送点；越界返回 false。 */
     public boolean removePoint(String type, String arena, int indexOneBased) {
-        Map<String, List<Location>> byArena = points.get(type.toLowerCase(Locale.ROOT));
+        Map<String, List<String>> byArena = points.get(type.toLowerCase(Locale.ROOT));
         if (byArena == null || arena == null) {
             return false;
         }
-        List<Location> list = byArena.get(arena);
+        List<String> list = byArena.get(arena);
         int i = indexOneBased - 1;
         if (list == null || i < 0 || i >= list.size()) {
             return false;
@@ -581,9 +599,12 @@ public final class MurderMysteryMechanisms {
         return true;
     }
 
-    private static boolean sameBlock(Location a, Location b) {
-        return a != null && b != null && a.getWorld() != null && b.getWorld() != null
-                && a.getWorld().equals(b.getWorld())
+    private static boolean sameBlock(String token, Location b) {
+        if (b == null || b.getWorld() == null) {
+            return false;
+        }
+        Location a = Worlds.parse(token, b.getWorld());
+        return a != null
                 && a.getBlockX() == b.getBlockX()
                 && a.getBlockY() == b.getBlockY()
                 && a.getBlockZ() == b.getBlockZ();

@@ -64,12 +64,12 @@ final class Party {
     int guardIdleTicks;
     final List<BukkitTask> fireworkTasks = new ArrayList<>();
 
+    org.bukkit.scoreboard.Scoreboard sidebar;
+    org.bukkit.scoreboard.Objective sidebarObjective;
     final Map<UUID, String> sidebarEntries = new HashMap<>();
     /** 颁奖时逐个揭晓的名次行，全部揭晓后一起发到聊天栏。 */
     final List<String> podiumLines = new ArrayList<>();
     /** 颁奖台上还没被揭晓的玩家：在揭晓前锁住移动。 */
     final Set<UUID> podiumFrozen = new LinkedHashSet<>();
 
-    /** 第二名的站位（颁奖用）；属于这一场派对的场地状态。 */
-    org.bukkit.Location secondSpot;
 }

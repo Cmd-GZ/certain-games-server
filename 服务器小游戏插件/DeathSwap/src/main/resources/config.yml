@@ -1,19 +1,15 @@
 # ================= 死亡交换 DeathSwap =================
-# 游戏世界：由 GameWorlds 托管的虚空世界（type: VOID）。
-# 岛屿、屏障、矿物等全部由本插件在房间开始时程序化生成。
-world: world_ds
+# 世界模板与入口由 MiniGameLib 的 templates.yml / maps.yml 管理。
+# 岛屿、屏障、矿物等在各自房间中生成。
 
 room:
   # 单人模式最少玩家数 / 团队模式最少非空队伍数
   min-players: 2
   max-players: 16
-  max-rooms: 8
   # 全员掉线超过多少秒后关闭房间
   empty-grace-seconds: 90
   # 对局中单人掉线超过多少秒后按淘汰处理（重连窗口）
   offline-eliminate-seconds: 120
-  # 每个房间在地图上的区域间隔（格）。房间之间互不干扰。
-  region-spacing: 2000
   # 开局倒计时（秒）
   start-countdown-seconds: 3
 

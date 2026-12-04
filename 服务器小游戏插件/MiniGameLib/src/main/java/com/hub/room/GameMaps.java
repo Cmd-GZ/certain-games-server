@@ -124,7 +124,34 @@ public final class GameMaps {
             }
             worlds.add(new GameMap.WorldPlan(wp.templateKey(), wp.rules(), tagged));
         }
-        return new GameMap("arcadeparty", src.game() + ":" + src.name(), worlds, src.entry());
+        GameMap.Entry entry = src.entry();
+        GameMap partyMap = BY_GAME.getOrDefault("arcadeparty", Map.of()).values().stream().findFirst().orElse(null);
+        if (partyMap != null && partyMap.entry() != null) {
+            String lobbyTemplate = partyMap.entry().templateKey();
+            var lobbyPlan = partyMap.worlds().stream().filter(plan -> lobbyTemplate.equals(plan.templateKey()))
+                    .findFirst().orElse(null);
+            if (lobbyPlan != null) {
+                var lobbyRegions = lobbyPlan.regions().stream()
+                        .filter(region -> "arcadeparty".equals(region.game())).toList();
+                int index = -1;
+                for (int i = 0; i < worlds.size(); i++) {
+                    if (lobbyTemplate.equals(worlds.get(i).templateKey())) {
+                        index = i;
+                        break;
+                    }
+                }
+                if (index >= 0) {
+                    var plan = worlds.get(index);
+                    var regions = new ArrayList<>(plan.regions());
+                    regions.addAll(lobbyRegions);
+                    worlds.set(index, new GameMap.WorldPlan(plan.templateKey(), plan.rules(), regions));
+                } else {
+                    worlds.add(new GameMap.WorldPlan(lobbyTemplate, lobbyPlan.rules(), lobbyRegions));
+                }
+                entry = partyMap.entry();
+            }
+        }
+        return new GameMap("arcadeparty", src.game() + ":" + src.name(), worlds, entry, src.policy());
     }
 
     /** 某张地图的定义；没有返回 null。 */

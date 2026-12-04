@@ -559,7 +559,7 @@ public abstract class GameSession {
         // 让真正的问题被淹掉）。这里留一行 INFO 足够定位。
         // **父级委派**：子游戏被派对叫起来时，先把自己的会话挂到派对会话下，
         // 这样归属链是"派对 ⊃ 子游戏"（I1 允许嵌套），下面的并列检查才不会误杀。
-        com.hub.room.GameDelegation.Task task = com.hub.room.GameDelegation.current();
+        com.hub.room.GameDelegation.Task task = com.hub.room.GameDelegation.forPlayer(p.getUniqueId());
         if (task != null && gameKey.equals(task.game()) && task.parentSession() != null) {
             boolean adopted = adoptUnder(task.parentSession());
             // R3 失败可见：委派链没能挂上时，玩家会被下面的并列检查拒绝，
@@ -600,9 +600,14 @@ public abstract class GameSession {
             return;
         }
         PlayerSessions.detach(id, EndReason.PLAYER_QUIT);
-        if (players.isEmpty() && !state.isClosed()) {
+        if (players.isEmpty() && !state.isClosed() && endWhenEmpty()) {
             end(EndReason.ABORT);
         }
+    }
+
+    /** 保留掉线席位的对局可以自行管理空房间超时。 */
+    protected boolean endWhenEmpty() {
+        return true;
     }
 
     /** 参与者是否在本局（含等待室阶段）里。 */

@@ -97,6 +97,12 @@ public final class RoomManager {
         public World world;
         public final long createdAt = System.currentTimeMillis();
         public long lastActiveAt = System.currentTimeMillis();
+        private boolean deleting;
+        private boolean closing;
+
+        public boolean acceptingPlayers() {
+            return !closing && !deleting;
+        }
 
         /**
          * 这个房间服务的是哪个游戏 / 哪张地图。**对游戏只读**（同 {@link #entry}：
@@ -241,7 +247,7 @@ public final class RoomManager {
 
         /** 世界里的人（含旁观）。 */
         public int playerCount() {
-            return world == null ? 0 : world.getPlayers().size();
+            return allWorlds().stream().mapToInt(instance -> instance.getPlayers().size()).sum();
         }
 
         public long ageSeconds() {
@@ -270,8 +276,8 @@ public final class RoomManager {
     private static JavaPlugin plugin;
     private static BukkitTask reaper;
 
-    private static int maxRooms = 10;
-    private static int maxPerGame = 3;
+    private static int maxRooms;
+    private static int maxPerGame = 8;
     private static long idleSeconds = 300;
     private static boolean ready;
 
@@ -304,7 +310,7 @@ public final class RoomManager {
             ConfigurationSection limits = cfg.getConfigurationSection("limits");
             if (limits != null) {
                 maxRooms = limits.getInt("max-rooms", 0);   // <= 0 表示不限制
-                maxPerGame = Math.max(1, limits.getInt("max-per-game", 3));
+                maxPerGame = Math.max(1, limits.getInt("max-per-game", 8));
                 idleSeconds = Math.max(60, limits.getLong("idle-seconds", 300));
             }
 
@@ -428,12 +434,19 @@ public final class RoomManager {
         if (templateKey == null) {
             return null;
         }
+        World match = null;
         for (Room room : ROOMS.values()) {
-            if (room.world != null && room.template.key().equals(templateKey)) {
-                return room.world;
+            var instance = room.instanceOf(templateKey);
+            World candidate = instance != null ? instance.world
+                    : room.template != null && room.template.key().equals(templateKey) ? room.world : null;
+            if (candidate != null) {
+                if (match != null) {
+                    return null;
+                }
+                match = candidate;
             }
         }
-        return null;
+        return match;
     }
 
     /**
@@ -479,7 +492,15 @@ public final class RoomManager {
             return null;
         }
         Room room = room(worldName);
-        return room == null ? null : room.template.key();
+        if (room == null) {
+            return null;
+        }
+        for (WorldInstance instance : room.instances()) {
+            if (instance.world != null && worldName.equals(instance.world.getName())) {
+                return instance.templateKey;
+            }
+        }
+        return room.template.key();
     }
 
     private static File worldDimDir() {
@@ -596,7 +617,8 @@ public final class RoomManager {
             }
             for (GameMap.RegionPlan region : plan.regions()) {
                 try {
-                    RegionRegistry.register(new ArenaRegion(map.game(), region.name(), roomId,
+                    RegionRegistry.register(new ArenaRegion(region.game() == null || region.game().isBlank()
+                                    ? map.game() : region.game(), region.name(), worldName,
                             region.x1(), region.y1(), region.z1(), region.x2(), region.y2(), region.z2()));
                 } catch (RuntimeException ex) {
                     Failures.recordAndWarn("RoomManager.region/" + roomId, ex);
@@ -832,42 +854,65 @@ public final class RoomManager {
     /** 删一个房间：卸载 → 删目录 → 撤销区域 → 记账。 */
     public static synchronized boolean delete(String roomId) {
         Room room = ROOMS.get(roomId);
-        if (room == null) {
+        if (room == null || room.deleting) {
             return false;
         }
-        Room gone = ROOMS.remove(roomId);
-        if (gone != null) {
-            for (WorldInstance wi : gone.instances()) {
-                if (wi.world != null) {
-                    WORLD_INDEX.remove(wi.world.getName());
+        room.deleting = true;
+        try {
+            return deleteInstances(room);
+        } finally {
+            room.deleting = false;
+        }
+    }
+
+    private static boolean deleteInstances(Room room) {
+        String roomId = room.roomId;
+        // 先疏散所有实例，再逐个卸载。任一卸载失败时保留磁盘数据，允许后续重试。
+        java.util.List<World> worlds = new java.util.ArrayList<>(room.allWorlds());
+        for (World world : worlds) {
+            if (Bukkit.getWorld(world.getUID()) != world) {
+                continue;
+            }
+            for (Player player : new ArrayList<>(world.getPlayers())) {
+                try {
+                    com.hub.api.HubAPI.teleportToLobby(player);
+                } catch (RuntimeException ex) {
+                    Failures.recordAndWarn("RoomManager.evacuate/" + roomId, ex);
                 }
+                if (player.getWorld() == world) {
+                    player.teleport(Bukkit.getWorlds().getFirst().getSpawnLocation());
+                }
+            }
+            if (!world.getPlayers().isEmpty()) {
+                return false;
+            }
+        }
+        for (World world : worlds) {
+            try {
+                if (Bukkit.getWorld(world.getUID()) == world && !Bukkit.unloadWorld(world, false)) {
+                    Failures.recordAndWarn("RoomManager.unload/" + roomId,
+                            new IllegalStateException("无法卸载 " + world.getName()));
+                    return false;
+                }
+            } catch (RuntimeException ex) {
+                Failures.recordAndWarn("RoomManager.unload/" + roomId, ex);
+                return false;
             }
         }
 
-        if (room.world != null) {
-            // 世界里还有人：先送回主城，否则 unload 会失败
-            for (Player p : new ArrayList<>(room.world.getPlayers())) {
-                try {
-                    com.hub.api.HubAPI.teleportToLobby(p);
-                } catch (RuntimeException ignored) {
-                    p.teleport(Bukkit.getWorlds().get(0).getSpawnLocation());
-                }
-            }
-            try {
-                Bukkit.unloadWorld(room.world, false);
-            } catch (RuntimeException ex) {
-                Failures.recordAndWarn("RoomManager.unload/" + roomId, ex);
-            }
+        ROOMS.remove(roomId);
+        RoomContext.unbind(roomId);
+        for (World world : worlds) {
+            WORLD_INDEX.remove(world.getName());
+            deleteDir(new File(worldDimDir(), world.getName()));
         }
-        deleteDir(new File(worldDimDir(), roomId));
-        // 只撤这个房间声明的区域（别用 unregisterGame，那会把该游戏的所有区域都清掉）
-        // 按**房间自己的世界实例**里记录的 plan 撤销区域（模板不再携带区域信息）
         for (WorldInstance wi : room.instances()) {
             if (wi.plan == null) {
                 continue;
             }
             for (GameMap.RegionPlan rp : wi.plan.regions()) {
-                RegionRegistry.unregister(room.game(), rp.name(), roomId);
+                String owner = rp.game() == null || rp.game().isBlank() ? room.game() : rp.game();
+                RegionRegistry.unregister(owner, rp.name(), wi.world.getName());
             }
         }
         log("已删除房间 " + roomId);
@@ -1033,6 +1078,11 @@ public final class RoomManager {
         }
         if (room.game() == null || !room.game().equalsIgnoreCase(owner)) {
             return false;   // 不是自己的房间（例如派对房间归父级）
+        }
+        room.closing = true;
+        if (Bukkit.isTickingWorlds() && plugin != null && plugin.isEnabled()) {
+            Bukkit.getScheduler().runTask(plugin, () -> deleteOwnedBy(roomId, gameKey));
+            return true;
         }
         boolean ok = delete(roomId);
         org.bukkit.Bukkit.getLogger().info("[房间] 对局结束，销毁房间 " + roomId

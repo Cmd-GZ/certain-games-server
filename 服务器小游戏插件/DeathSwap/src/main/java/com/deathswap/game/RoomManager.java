@@ -3,17 +3,17 @@ package com.deathswap.game;
 import com.deathswap.DeathSwapPlugin;
 import com.hub.api.HubAPI;
 import org.bukkit.Bukkit;
-import org.bukkit.configuration.file.YamlConfiguration;
+import com.hub.room.GameDelegation;
+import com.hub.room.GameMaps;
+import com.hub.room.RoomContext;
+import com.hub.session.PlayerSessions;
 import org.bukkit.entity.Player;
 
-import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 
@@ -25,50 +25,66 @@ public final class RoomManager {
     private final Map<UUID, Room> byPlayer = new HashMap<>();
     /** 登录后还留着对局席位、等待自动送回房间的玩家。 */
     private final java.util.Set<UUID> rejoiningSoon = new java.util.HashSet<>();
-    private final File regionsFile;
-    private final YamlConfiguration regions;
-
     public RoomManager(DeathSwapPlugin plugin) {
         this.plugin = plugin;
-        this.regionsFile = new File(plugin.getDataFolder(), "regions.yml");
-        this.regions = regionsFile.isFile()
-                ? YamlConfiguration.loadConfiguration(regionsFile)
-                : new YamlConfiguration();
     }
 
     public Room create(RoomMode mode, int teamCount, Player host) {
-        return create(mode, teamCount, host, false);
+        if (!PlayerSessions.isInLobby(host.getUniqueId()) || byPlayer.containsKey(host.getUniqueId())) {
+            throw new IllegalStateException("请先退出当前对局。");
+        }
+        String name = mode == RoomMode.SOLO ? "单人" : "团队" + teamCount + "队";
+        var map = GameMaps.get("deathswap", name);
+        if (map == null) {
+            throw new IllegalStateException("未配置死亡交换地图 " + name + "。");
+        }
+        var instance = com.hub.room.RoomManager.createForMap(map, null);
+        if (instance == null) {
+            throw new IllegalStateException("创建死亡交换房间失败，请查看 /hub doctor。");
+        }
+        return register(instance, mode, teamCount, host, null);
     }
 
-    public Room create(RoomMode mode, int teamCount, Player host, boolean party) {
-        int maxRooms = Math.max(1, plugin.getConfig().getInt("room.max-rooms", 8));
-        if (rooms.size() >= maxRooms) {
-            throw new IllegalStateException("房间数已达上限（" + maxRooms + "）。");
+    public boolean joinCurrent(Player player, boolean party) {
+        String roomId = RoomContext.currentRoomId();
+        var instance = com.hub.room.RoomManager.room(roomId);
+        var task = GameDelegation.forPlayer(player.getUniqueId());
+        boolean delegated = task != null && "deathswap".equals(task.game());
+        if (instance == null || party != delegated
+                || !delegated && !"deathswap".equals(instance.game())) {
+            return false;
         }
-        if (byPlayer.containsKey(host.getUniqueId())) {
-            throw new IllegalStateException("你已经在其他房间里了。");
+        Room room = byId(roomId);
+        if (room == null) {
+            String configured = instance.policy("deathswap-teams", "0");
+            int teams = switch (configured) {
+                case "2" -> 2;
+                case "3" -> 3;
+                case "4" -> 4;
+                default -> 0;
+            };
+            room = register(instance, teams == 0 ? RoomMode.SOLO : RoomMode.TEAM, teams,
+                    player, delegated ? task : null);
         }
-        String id = newId();
+        return join(room.id(), player);
+    }
+
+    private Room register(com.hub.room.RoomManager.Room instance, RoomMode mode, int teamCount,
+                          Player host, GameDelegation.Task task) {
         int maxPlayers = Math.max(2, plugin.getConfig().getInt("room.max-players", 16));
-        Room room = new Room(plugin, id, mode, teamCount, host.getUniqueId(), maxPlayers,
-                allocateRegion(), party);
-        rooms.put(id, room);
-        byPlayer.put(host.getUniqueId(), room);
+        Room room = new Room(plugin, instance.roomId, mode, teamCount, host.getUniqueId(),
+                maxPlayers, task == null ? instance.world : task.world(), task != null);
+        rooms.put(instance.roomId, room);
         return room;
     }
 
-    /** 正在等待开局的街机派对房间（没有返回 null）。 */
     public Room partyRoom() {
-        for (Room room : rooms.values()) {
-            if (room.isParty() && room.phase() == Room.Phase.WAITING) {
-                return room;
-            }
-        }
-        return null;
+        Room room = byId(RoomContext.currentRoomId());
+        return room != null && room.isParty() ? room : null;
     }
 
     public Room byId(String id) {
-        return id == null ? null : rooms.get(id.toUpperCase(Locale.ROOT));
+        return id == null ? null : rooms.get(id.toLowerCase(java.util.Locale.ROOT));
     }
 
     public Room roomOf(Player player) {
@@ -88,9 +104,11 @@ public final class RoomManager {
         if (current != null && current != room) {
             return false;
         }
-        if (!room.addParticipant(player)) {
+        var instance = com.hub.room.RoomManager.room(room.id());
+        if (instance == null || !room.addParticipant(player)) {
             return false;
         }
+        RoomContext.bindPlayer(player.getUniqueId(), instance);
         byPlayer.put(player.getUniqueId(), room);
         return true;
     }
@@ -106,7 +124,7 @@ public final class RoomManager {
 
     /** 玩家回主城（/hub 或回主城道具）时调用。 */
     public void leaveToLobby(Player player) {
-        leave(player, true);
+        leave(player, false);
     }
 
     public void quit(Player player) {
@@ -147,7 +165,7 @@ public final class RoomManager {
             }
             Room current = byPlayer.get(player.getUniqueId());
             if (current != null) {
-                current.addParticipant(player);
+                join(current.id(), player);
             }
         }, 5L);
         return true;
@@ -159,7 +177,12 @@ public final class RoomManager {
         }
         rooms.remove(room.id());
         byPlayer.entrySet().removeIf(entry -> entry.getValue() == room);
-        HubAPI.removeArena(Room.GAME_NAME, room.id());
+        RoomContext.pushRoom(room.id());
+        try {
+            HubAPI.removeArena(Room.GAME_NAME, room.id());
+        } finally {
+            RoomContext.popRoom();
+        }
     }
 
     public Collection<Room> all() {
@@ -179,31 +202,4 @@ public final class RoomManager {
         rejoiningSoon.clear();
     }
 
-    private String newId() {
-        String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        for (int attempt = 0; attempt < 200; attempt++) {
-            StringBuilder builder = new StringBuilder(4);
-            for (int i = 0; i < 4; i++) {
-                builder.append(alphabet.charAt(java.util.concurrent.ThreadLocalRandom.current()
-                        .nextInt(alphabet.length())));
-            }
-            String id = builder.toString();
-            if (!rooms.containsKey(id)) {
-                return id;
-            }
-        }
-        return "R" + (System.currentTimeMillis() % 1000);
-    }
-
-    /** 每个房间使用一块全新的远端区域，避免清理旧地图的开销。编号持久化到 regions.yml。 */
-    private int allocateRegion() {
-        int next = regions.getInt("next-region", 0);
-        regions.set("next-region", next + 1);
-        try {
-            regions.save(regionsFile);
-        } catch (IOException ex) {
-            plugin.getLogger().warning("保存 regions.yml 失败：" + ex.getMessage());
-        }
-        return next;
-    }
 }

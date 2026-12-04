@@ -82,6 +82,7 @@ public final class SessionEvents implements Listener {
         Player p = event.getPlayer();
         UUID id = p.getUniqueId();
         com.hub.util.ReadyItems.playerQuit(id);
+        com.hub.util.StartCountdown.playerQuit(id);
         int depth = PlayerSessions.chainOf(id).size();
         if (depth == 0) {
             return;
