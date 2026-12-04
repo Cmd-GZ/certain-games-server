@@ -9,6 +9,7 @@ import com.hub.menu.MenuLayout;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.GameRule;
+import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -16,11 +17,14 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * 主城插件：大厅、中央菜单、统一 tab、小游戏插件发现。
@@ -54,6 +58,7 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
             com.hub.diagnostics.Failures.recordAndWarn("HubCore.games.yml 启动合并", ex);
         }
         saveDefaultConfig();
+        ensureTabDefaults();
         manager = new HubManager(this);
         registry = new GameRegistry(this);
         registry.rescan();
@@ -111,6 +116,8 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
         menuLayout.ensureSpectateMenuEntry();
         // 把三个小游戏收进「迷你小游戏」子菜单（只迁移一次）
         menuLayout.ensureMiniGameList();
+        // 主城小玩具存在时，在第一个空槽放「小玩具」入口（cmd:lobbytoys menu）
+        menuLayout.ensureToysMenuEntry();
         // 把小游戏插件要用的能力交给公共库（HubManager 实现 HubService）
         HubAPI.register(manager);
 
@@ -136,15 +143,60 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
             hub.setExecutor(this);
             hub.setTabCompleter(this);
         }
+        PluginCommand tppos = getCommand("tppos");
+        if (tppos != null) {
+            tppos.setExecutor(this::handleTpPos);
+        }
 
         // 每秒刷新 tab
         getServer().getScheduler().runTaskTimer(this, manager::refreshTab, 20L, 20L);
+        // 头部/底部动画：每 tick 推进一帧，帧变了才重发（见 TabLayout/HeaderFooter 的 animations）
+        getServer().getScheduler().runTaskTimer(this, manager::tickTabAnimations, 1L, 1L);
         // 每秒刷新观战提示；被观战的对局一结束就把观众送回大厅
         getServer().getScheduler().runTaskTimer(this, manager::tickSpectate, 20L, 20L);
 
         com.hub.gui.RoomGui.init(this);
         com.hub.RoomActions.init(this);
         getLogger().info("HubCore 已启用。大厅：" + manager.getLobby());
+    }
+
+    /** 旧配置没有 tab.layout 段时补默认值（写回 config.yml，方便面板上直接改）。 */
+    private void ensureTabDefaults() {
+        boolean changed = false;
+        if (!getConfig().isSet("tab.footer")) {
+            getConfig().set("tab.footer", java.util.List.of(
+                    "&7时间 &f{time} &8| &7在线 &f{online}&8/&f{max} &8| &7延迟 &f{ping}ms",
+                    "&7内存 &f{mem-used}&8/&f{mem-max} MB"));
+            changed = true;
+        }
+        if (!getConfig().isSet("tab.show-ping")) {
+            getConfig().set("tab.show-ping", true);
+            changed = true;
+        }
+        if (!getConfig().isSet("tab.header-title")) {
+            getConfig().set("tab.header-title", "{anim:title}");
+            changed = true;
+        }
+        if (!getConfig().isSet("tab.animations.title.frames")) {
+            getConfig().set("tab.animations.title.interval", 12);
+            getConfig().set("tab.animations.title.frames", java.util.List.of(
+                    "&6&l========== 小游戏服 ==========",
+                    "&e&l========== 小游戏服 ==========",
+                    "&f&l========== 小游戏服 ==========",
+                    "&e&l========== 小游戏服 =========="));
+            changed = true;
+        }
+        if (!getConfig().isSet("tab.layout.enabled")) {
+            getConfig().set("tab.layout.enabled", false);
+            getConfig().set("tab.layout.columns", 4);
+            getConfig().set("tab.layout.rows", 20);
+            getConfig().set("tab.layout.empty-slot-text", "");
+            getConfig().set("tab.layout.empty-slot-ping", 0);
+            changed = true;
+        }
+        if (changed) {
+            saveConfig();
+        }
     }
 
     @Override
@@ -205,6 +257,58 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
         }
     }
 
+    /**
+     * 普通玩家可用的坐标传送：只允许在各自当前所在的大厅世界内传，
+     * 不能跨世界，也进不了小游戏世界（那些世界不叫大厅世界名）。
+     */
+    private boolean handleTpPos(CommandSender sender, Command command, String label, String[] args) {
+        if (!(sender instanceof Player p)) {
+            sender.sendMessage("只有玩家可以执行。");
+            return true;
+        }
+        if (!p.hasPermission("hub.tppos")) {
+            p.sendMessage(LEGACY.deserialize("&c你没有使用 /tppos 的权限。"));
+            return true;
+        }
+        if (args.length != 3) {
+            p.sendMessage(LEGACY.deserialize("&c用法：/tppos <x> <y> <z>"));
+            return true;
+        }
+        Location lobby = manager.getLobby();
+        World world = p.getWorld();
+        if (lobby == null || !world.equals(lobby.getWorld())) {
+            p.sendMessage(LEGACY.deserialize("&c/tppos 只能在大厅世界里使用。"));
+            return true;
+        }
+        double x;
+        double y;
+        double z;
+        try {
+            x = Double.parseDouble(args[0]);
+            y = Double.parseDouble(args[1]);
+            z = Double.parseDouble(args[2]);
+        } catch (NumberFormatException e) {
+            p.sendMessage(LEGACY.deserialize("&c坐标必须是数字，例如 /tppos 100 64 -200"));
+            return true;
+        }
+        if (!Double.isFinite(x) || !Double.isFinite(y) || !Double.isFinite(z)) {
+            p.sendMessage(LEGACY.deserialize("&c坐标必须是数字，例如 /tppos 100 64 -200"));
+            return true;
+        }
+        if (y < world.getMinHeight() || y > world.getMaxHeight()) {
+            p.sendMessage(LEGACY.deserialize("&cY 必须在 " + world.getMinHeight()
+                    + " ~ " + world.getMaxHeight() + " 之间。"));
+            return true;
+        }
+        p.teleport(new Location(world, x, y, z, p.getLocation().getYaw(), p.getLocation().getPitch()));
+        p.sendMessage(LEGACY.deserialize("&a已传送到 &f" + coord(x) + " " + coord(y) + " " + coord(z) + "&a。"));
+        return true;
+    }
+
+    private static String coord(double v) {
+        return String.valueOf(Math.round(v * 10) / 10.0);
+    }
+
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
         if (args.length == 0) {
@@ -249,6 +353,8 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                 }
                 reloadConfig();
                 registry.rescan();
+                manager.getTabLayout().reload();
+                manager.reloadTabAnimations();
                 manager.refreshTab();
                 sender.sendMessage(LEGACY.deserialize("&a已重载配置并重新扫描小游戏插件。"));
             }
@@ -293,6 +399,7 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                     sender.sendMessage(LEGACY.deserialize(" &7- &f" + g.displayName() + " &7(" + g.id() + "&7)"));
                 }
             }
+            case "players" -> playersCommand(sender, args);
             case "arena" -> arenaCommand(sender, args);
             case "doctor" -> doctor(sender);
             case "room" -> roomCommand(sender, args);
@@ -304,6 +411,65 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                     "&c用法：/hub [menu|set|reload|lock|item|games|arena|doctor|room|start|stop] &7，菜单编辑见 &f/hub menu help"));
         }
         return true;
+    }
+
+    // ---------- /hub players [页码]：列出所有进过服的玩家 ----------
+
+    /** 聊天一页放多少行，留出表头和翻页提示的空间。 */
+    private static final int PLAYERS_PER_PAGE = 15;
+
+    private void playersCommand(CommandSender sender, String[] args) {
+        if (!isAdmin(sender)) {
+            sender.sendMessage(LEGACY.deserialize("&c只有 OP 或拥有 hub.admin 权限的玩家可以查看玩家名单。"));
+            return;
+        }
+        int page = 1;
+        if (args.length > 1) {
+            if (!isNumber(args[1])) {
+                sender.sendMessage(LEGACY.deserialize("&c用法：/hub players [页码]"));
+                return;
+            }
+            page = Math.max(1, Integer.parseInt(args[1]));
+        }
+        // getOfflinePlayers = 主世界 playerdata 里的所有存档（进过服的人）+ 在线玩家；
+        // getName() 在 usercache 找不到时会读存档里的 lastKnownName。
+        // 同一个名字可能对应多个 UUID（正版/离线记录并存），按名字去重后只显示一条。
+        Map<String, OfflinePlayer> byName = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (OfflinePlayer offline : Bukkit.getOfflinePlayers()) {
+            String name = playerName(offline);
+            OfflinePlayer old = byName.get(name);
+            if (old == null || (!old.isOnline() && offline.isOnline())) {
+                byName.put(name, offline);
+            }
+        }
+        List<OfflinePlayer> players = new ArrayList<>(byName.values());
+        if (players.isEmpty()) {
+            sender.sendMessage(LEGACY.deserialize("&7还没有玩家进过服务器。"));
+            return;
+        }
+        int pages = (players.size() + PLAYERS_PER_PAGE - 1) / PLAYERS_PER_PAGE;
+        page = Math.min(page, pages);
+        sender.sendMessage(LEGACY.deserialize("&6===== 进过服的玩家 &7(" + players.size() + " 人) &6===== &7第 &f"
+                + page + "&7/&f" + pages + " &7页"));
+        int start = (page - 1) * PLAYERS_PER_PAGE;
+        for (int i = start; i < Math.min(start + PLAYERS_PER_PAGE, players.size()); i++) {
+            OfflinePlayer offline = players.get(i);
+            sender.sendMessage(LEGACY.deserialize(" &7- &f" + playerName(offline)
+                    + (offline.isOnline() ? " &a(在线)" : "")));
+        }
+        if (page > 1) {
+            sender.sendMessage(LEGACY.deserialize("&7上一页：&f/hub players " + (page - 1)));
+        }
+        if (page < pages) {
+            sender.sendMessage(LEGACY.deserialize("&7下一页：&f/hub players " + (page + 1)));
+        }
+    }
+
+    private static String playerName(OfflinePlayer offline) {
+        String name = offline.getName();
+        return (name == null || name.isBlank())
+                ? "未知玩家(" + offline.getUniqueId().toString().substring(0, 8) + ")"
+                : name;
     }
 
     // ---------- /hub arena：场地介绍（选场地菜单里那块羊毛的 lore） ----------

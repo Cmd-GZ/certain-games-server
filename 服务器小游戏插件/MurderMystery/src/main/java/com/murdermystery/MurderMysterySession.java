@@ -3,6 +3,7 @@ package com.murdermystery;
 import com.hub.session.EndReason;
 import com.hub.session.GameSession;
 import org.bukkit.entity.AbstractArrow;
+import org.bukkit.entity.Chicken;
 import org.bukkit.entity.ItemFrame;
 import org.bukkit.entity.Projectile;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
@@ -294,6 +295,7 @@ final class MurderMysterySession extends GameSession {
             // 杀手飞剑（由铁剑投出）
             if (m.isThrownProjectile(proj)) {
                 if (arena.isMurderer(shooter.getUniqueId()) && !arena.isMurderer(victim.getUniqueId())) {
+                    arena.getKnifeUsers().add(shooter.getUniqueId()); // 飞剑也算"用刀"
                     m.handleMurdererKill(arena, shooter, victim);
                 }
                 return;
@@ -318,34 +320,31 @@ final class MurderMysterySession extends GameSession {
                 e.setCancelled(true);
                 return;
             }
+            // 烫手山芋：拿着它攻击别人 = 把山芋和剩余倒计时一起转手（不重置倒计时）
+            if (m.isHotPotato(attacker.getInventory().getItemInMainHand())) {
+                e.setCancelled(true);
+                m.handleHotPotatoAttack(arena, attacker, victim);
+                return;
+            }
+            // 迈达斯之手：下一次近战攻击（空手也算）直接杀死对方，并把尸体换成金锭
+            if (m.hasMidas(attacker.getUniqueId())) {
+                e.setCancelled(true);
+                m.handleMidasAttack(arena, attacker, victim);
+                return;
+            }
             // 真理之石：左键探测身份（杀手→红石，无辜者→钻石），不造成伤害
             if (m.isTruthStone(attacker.getInventory().getItemInMainHand())) {
                 e.setCancelled(true);
                 m.handleTruthStone(arena, attacker, victim);
                 return;
             }
-            // 商店石剑
-            if (m.isSwordItem(attacker.getInventory().getItemInMainHand())) {
-                e.setCancelled(true);
-                if (arena.isMurderer(attacker.getUniqueId())) {
-                    if (!arena.isMurderer(victim.getUniqueId())
-                            && m.startKnifeCooldown(arena, attacker)) { // 近战刀 2 秒冷却
-                        m.handleMurdererKill(arena, attacker, victim);
-                    }
-                } else if (arena.isMurderer(victim.getUniqueId())) {
-                    m.handleInnocentKill(arena, attacker, victim);
-                } else {
-                    m.handleMutualDeath(arena, attacker, victim, "石剑");
-                }
-                return;
-            }
-            // 杀手：**只有手持铁剑**命中才一击必杀；其他武器（弓/石剑/徒手/捡到的东西）一律不生效
+            // 杀手：**只有手持铁剑**命中才一击必杀；其他武器（弓/留人剑/徒手/捡到的东西）一律不生效
             // （不能放普通伤害过去：onDeath 会把被打死的好人满血传送回去，变成"打死了又复活"）
             if (arena.isMurderer(attacker.getUniqueId())) {
                 e.setCancelled(true);
                 if (attacker.getInventory().getItemInMainHand().getType() == Material.IRON_SWORD
-                        && !arena.isMurderer(victim.getUniqueId())
-                        && m.startKnifeCooldown(arena, attacker)) { // 近战刀 2 秒冷却
+                        && !arena.isMurderer(victim.getUniqueId())) {
+                    arena.getKnifeUsers().add(attacker.getUniqueId());
                     m.handleMurdererKill(arena, attacker, victim);
                 }
                 return;

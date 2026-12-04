@@ -746,11 +746,6 @@ public final class JumpFillManager {
             if (online == null || !online.isOnline()) {
                 return;
             }
-            if (!arena.starts().isEmpty()) {
-                int next = Math.floorMod(startIndex.getOrDefault(id, 0) + 1, arena.starts().size());
-                startIndex.put(id, next);
-                startY.put(id, arena.starts().get(next).getY());
-            }
             Location start = startFor(id);
             if (start != null) {
                 online.teleport(start);
@@ -954,6 +949,7 @@ public final class JumpFillManager {
             player.teleport(wait);
         }
         prepare(player);
+        countdown.giveReadyItem(player);
         if (player.hasPermission("jumpfill.admin")) {
             giveStartItem(player);
         }

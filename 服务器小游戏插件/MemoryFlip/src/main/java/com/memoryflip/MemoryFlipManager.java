@@ -15,8 +15,11 @@ import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Rotation;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.BlockFace;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -52,6 +55,8 @@ public final class MemoryFlipManager {
 
     public static final String GAME = "记忆翻牌";
     public static final String ARENA = "主场地";
+    /** HubAPI 里街机派对的显示名：结算时靠它认出「这局是派对拉进来的」。 */
+    private static final String ARCADE_PARTY_GAME = "街机派对";
 
     public enum State {
         WAITING, RUNNING
@@ -216,6 +221,24 @@ public final class MemoryFlipManager {
         return Math.max(5, Math.min(100, cfgInt("review-delay-ticks", 20)));
     }
 
+    /** 对局中允许点展示框的距离（格）。默认 3 格太近，4×4 的墙边角经常点不到。 */
+    private double touchDistance() {
+        double value = plugin.getConfig().getDouble("board.touch-distance", 8.0);
+        return Math.max(3.0, Math.min(32.0, value));
+    }
+
+    /** 对局中放宽/还原玩家点实体（展示框）的距离。 */
+    private void applyReach(Player player, boolean extended) {
+        if (player == null) {
+            return;
+        }
+        AttributeInstance attribute = player.getAttribute(Attribute.ENTITY_INTERACTION_RANGE);
+        if (attribute == null) {
+            return;
+        }
+        attribute.setBaseValue(extended ? touchDistance() : attribute.getDefaultValue());
+    }
+
     private StartCountdown startCountdown() {
         if (startCountdown == null) {
             startCountdown = new StartCountdown(plugin);
@@ -273,6 +296,7 @@ public final class MemoryFlipManager {
         changed |= setDefault("board.rows", 4);
         changed |= setDefault("board.cols", 4);
         changed |= setDefault("board.spacing", 6);
+        changed |= setDefault("board.touch-distance", 8.0);
         changed |= setDefault("board.wall-material", "SMOOTH_STONE");
         changed |= setDefault("board.floor-material", "SMOOTH_STONE");
         changed |= setDefault("board.items", List.of("DIAMOND", "EMERALD", "GOLD_INGOT", "IRON_INGOT",
@@ -325,6 +349,11 @@ public final class MemoryFlipManager {
 
     public boolean isInGame(Player player) {
         return isWaiting(player) || isPlaying(player);
+    }
+
+    /** 翻牌场地的方块/展示框位（不依赖是否在对局中）。 */
+    public boolean isProtected(Location loc) {
+        return arena().isProtected(loc);
     }
 
     public boolean isAdmin(Player player) {
@@ -511,6 +540,7 @@ public final class MemoryFlipManager {
         if (st != null) {
             resetBoard(st);
         }
+        applyReach(player, false);
         showNameTag(player);
         HubAPI.clearGame(id);
         if (game().state == State.RUNNING && wasPlaying && (game().playing.isEmpty() || allFinished())) {
@@ -610,6 +640,7 @@ public final class MemoryFlipManager {
             p.setFoodLevel(20);
             p.teleport(board.stand);
             hideNameTag(p);
+            applyReach(p, true);
             HubAPI.setPlaying(id, GAME);
             Chat.title(p, "&b&l" + GAME, "&f翻开两张相同的物品！", 2);
         }
@@ -641,34 +672,28 @@ public final class MemoryFlipManager {
             plugin.getLogger().warning("翻牌墙 " + boardIndex
                     + " 的存档位置有重复，请重新 /memory build 建场。");
         }
-        Set<UUID> used = new HashSet<>();
-        int repaired = 0;
         for (Location loc : board.frames) {
-            ItemFrame frame = null;
-            for (ItemFrame candidate : arena().framesAt(loc)) {
-                if (used.add(candidate.getUniqueId())) {
-                    frame = candidate;
-                    break;
-                }
+            // 每个牌位开局都重建：先删掉这一格里的所有旧框（历史遗留 / 上次补出来的重复框），
+            // 再按存档位置和站位方向生成唯一的框。这样不会出现"两个框叠在一起、
+            // 玩家点到没被登记的那个"——表现就是地图不显示、点了没反应、贴图还像被拉伸。
+            for (ItemFrame old : arena().framesAt(loc)) {
+                old.setItem(new ItemStack(Material.AIR));
+                old.remove();
             }
-            if (frame == null) {
-                frame = spawnFrame(loc, board.stand);
-                if (frame != null) {
-                    used.add(frame.getUniqueId());
-                    repaired++;
-                }
-            }
+            ItemFrame frame = spawnFrame(loc, board.stand);
             if (frame == null) {
                 plugin.getLogger().warning("翻牌墙缺少展示框且无法补齐：" + loc);
                 continue;
             }
-            frame.setFixed(false);
+            frame.setFixed(true);
             frame.setInvulnerable(true);
             frame.setItemDropChance(0f);
+            frame.setRotation(Rotation.NONE);
             st.frames.add(frame);
+            repaired++;
         }
         if (repaired > 0) {
-            plugin.getLogger().info("翻牌墙 " + boardIndex + " 补齐了 " + repaired + " 个展示框。");
+            plugin.getLogger().info("翻牌墙 " + boardIndex + " 重建了 " + repaired + " 个展示框。");
         }
         if (st.frames.size() < total) {
             plugin.getLogger().warning("翻牌墙牌位不足（" + st.frames.size() + "/" + total
@@ -720,6 +745,10 @@ public final class MemoryFlipManager {
         }
         ItemFrame frame = world.spawn(loc.clone().add(0.5, 0.5, 0.5), ItemFrame.class);
         frame.setFacingDirection(facingToward(loc, stand));
+        // 朝向定完之后把实体对齐回方块中心：没对齐的框在客户端里地图会显示成歪的/被拉伸
+        frame.teleport(loc.clone().add(0.5, 0.5, 0.5));
+        frame.setRotation(Rotation.NONE);
+        frame.setFixed(true);
         frame.setInvulnerable(true);
         frame.setItemDropChance(0f);
         frame.setItem(new ItemStack(Material.AIR));
@@ -939,15 +968,23 @@ public final class MemoryFlipManager {
             if (st != null) {
                 resetBoard(st);
             }
+            // 街机派对拉进来的：回城 / 清背包 / 清 tab 都由派对负责。这里调
+            // teleportToLobby 会向所有插件广播「回大厅」，把刚排进下一局的人踢出派对。
+            boolean arcade = com.hub.room.GameDelegation.includesPlayer(id);
             Player p = Bukkit.getPlayer(id);
             if (p != null && p.isOnline()) {
                 showNameTag(p);
+                applyReach(p, false);
                 p.setGameMode(GameMode.SURVIVAL);
                 p.setHealth(20);
                 p.setFoodLevel(20);
-                HubAPI.teleportToLobby(p);
+                if (!arcade) {
+                    HubAPI.teleportToLobby(p);
+                }
             }
-            HubAPI.clearGame(id);
+            if (!arcade) {
+                HubAPI.clearGame(id);
+            }
         }
         game().playing.clear();
         game().states.clear();
@@ -1004,13 +1041,16 @@ public final class MemoryFlipManager {
     // ---------- 道具 / 状态 ----------
 
     private void giveWaitItems(Player player) {
-        ItemStack bed = new ItemStack(Material.RED_BED);
-        ItemMeta bedMeta = bed.getItemMeta();
-        if (bedMeta != null) {
-            bedMeta.displayName(Chat.noItalic(Chat.color("&c退出游戏 &7(右键)")));
-            bed.setItemMeta(bedMeta);
+        if (!com.hub.room.GameDelegation.includesPlayer(player.getUniqueId())) {
+            ItemStack bed = new ItemStack(Material.RED_BED);
+            ItemMeta bedMeta = bed.getItemMeta();
+            if (bedMeta != null) {
+                bedMeta.displayName(Chat.noItalic(Chat.color("&c退出游戏 &7(右键)")));
+                bed.setItemMeta(bedMeta);
+            }
+            player.getInventory().setItem(8, bed);
         }
-        player.getInventory().setItem(8, bed);
+        game().countdown.giveReadyItem(player);
         if (isAdmin(player)) {
             ItemStack paper = new ItemStack(Material.PAPER);
             ItemMeta paperMeta = paper.getItemMeta();
@@ -1071,6 +1111,7 @@ public final class MemoryFlipManager {
         player.setGameMode(GameMode.SURVIVAL);
         player.setAllowFlight(false);
         player.setFlying(false);
+        applyReach(player, false);
     }
 
     // ---------- 任务 ----------

@@ -152,6 +152,16 @@ public class TntRunManager {
         this.setup = new SetupMode(plugin, "tr-setup-tool");
     }
 
+    /** 有没有玩家在场（等待室也算）—— /tr reload 的判定。 */
+    public boolean hasPlayers() {
+        return !playerArena.isEmpty();
+    }
+
+    /** reload：重读 config.yml 的数值项；场地 / 告示牌等结构仍以启动时载入的为准。 */
+    public void reload() {
+        plugin.reloadConfig();
+    }
+
     public void load() {
         startCountdown();
         ConfigurationSection sec = plugin.getConfig().getConfigurationSection("arenas");
@@ -543,6 +553,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         p.teleport(lobby);
         HubAPI.setGame(id, GAME);
         giveLeaveBed(p);
+        wait(a).giveReadyItem(p);
         if (p.isOp()) {
             giveStartPaper(p);
         }
@@ -590,8 +601,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             reportArena(a);
         }
         p.setGameMode(GameMode.SURVIVAL);
-        HubAPI.teleportToLobby(p); // 回主城并拿菜单道具
-        msg(p, "&7你已离开。");
+        if (!silent) {
+            HubAPI.teleportToLobby(p); // 回主城并拿菜单道具
+            msg(p, "&7你已离开。");
+        }
         if (a != null && a.getState() == TntRunArena.State.WAITING) {
             updateWaitCountdown(a);
         }
@@ -637,6 +650,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             }
         }
         a.nextRound(); // 新局次：上一局残留的"延迟消失"任务由此失效，不会再改已经重置的地图
+        // 开局保护期：派对过渡的「游戏即将开始」字幕会持续到开局后约 1 秒，
+        // 这段时间里脚下的雪先不消失，避免"倒计时还没结束人就掉下去"。
+        int graceTicks = Math.max(0, plugin.getConfig().getInt("start-grace-ticks", 40));
+        a.setFadeGraceUntil(System.currentTimeMillis() + graceTicks * 50L);
         wait(a).cancel();
         reportArena(a);
         a.getEliminated().clear();
@@ -696,6 +713,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 退出床。 */
     public void giveLeaveBed(Player p) {
+        if (com.hub.room.GameDelegation.includesPlayer(p.getUniqueId())) {
+            return;
+        }
         org.bukkit.inventory.ItemStack bed = new org.bukkit.inventory.ItemStack(Material.RED_BED);
         var meta = bed.getItemMeta();
         if (meta != null) {
@@ -940,6 +960,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             eliminate(a, p);
             return;
         }
+        // 开局保护期内不塌雪（倒计时字幕还没淡出）
+        if (System.currentTimeMillis() < a.getFadeGraceUntil()) {
+            return;
+        }
         // 踩雪检测：脚底中心 + 四角 5 个采样点。
         // 只检测中心点时，人站在洞口边缘会因中心格已是空气而漏检支撑方块，导致卡在边缘不掉下去。
         Location feet = p.getLocation().subtract(0, 1, 0);
@@ -1045,6 +1069,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         UUID winner = pendingWinner.remove(arenaName);
         liveSidebar.hide("tntrun:" + a.getName());
         a.setState(TntRunArena.State.WAITING);
+        a.setFadeGraceUntil(0);
         reportArena(a);
         broadcast(a, "&b&l========== 雪塔大作战 结束 ==========");
         List<UUID> firsts = new ArrayList<>();

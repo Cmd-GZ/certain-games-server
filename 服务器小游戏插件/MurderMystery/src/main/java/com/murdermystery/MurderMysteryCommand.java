@@ -252,6 +252,140 @@ public class MurderMysteryCommand implements CommandExecutor, TabCompleter {
                 }
                 return true;
             }
+            case "vending" -> {
+                if (!admin) { noPerm(sender); return true; }
+                if (!(sender instanceof Player p)) {
+                    Chat.send(sender, "&c该命令需要玩家执行（要对着按钮使用）。");
+                    return true;
+                }
+                String action = args.length >= 2 ? args[1].toLowerCase() : "list";
+                switch (action) {
+                    case "add" -> m.addVendingMachine(p);
+                    case "remove", "del" -> m.removeVendingMachine(p);
+                    case "list" -> {
+                        Map<String, List<Location>> byArena = m.vendingMachinesByArena();
+                        int total = byArena.values().stream().mapToInt(List::size).sum();
+                        if (total == 0) {
+                            Chat.send(sender, "&7还没有登记任何售货机。对准钻石块上的按钮执行 &e/mm vending add&7。");
+                            return true;
+                        }
+                        Chat.send(sender, "&6已登记的售货机按钮（共 " + total + " 个，按场地）：");
+                        for (Map.Entry<String, List<Location>> entry : byArena.entrySet()) {
+                            Chat.send(sender, "&e场地「" + entry.getKey() + "」&f（" + entry.getValue().size() + " 个）：");
+                            for (Location l : entry.getValue()) {
+                                Chat.send(sender, "&7  " + l.getWorld().getName() + " "
+                                        + l.getBlockX() + " " + l.getBlockY() + " " + l.getBlockZ());
+                            }
+                        }
+                    }
+                    default -> Chat.send(sender, "&c用法：/mm vending add|remove|list");
+                }
+                return true;
+            }
+            case "teleporter" -> {
+                if (!admin) { noPerm(sender); return true; }
+                if (!(sender instanceof Player p)) {
+                    Chat.send(sender, "&c该命令需要玩家执行（要对着拉杆或站在落点使用）。");
+                    return true;
+                }
+                String action = args.length >= 2 ? args[1].toLowerCase() : "list";
+                switch (action) {
+                    case "add" -> m.addTeleporterLever(p);
+                    case "remove", "del" -> m.removeTeleporterLever(p);
+                    case "point" -> {
+                        if (args.length >= 3 && (args[2].equalsIgnoreCase("remove") || args[2].equalsIgnoreCase("del"))) {
+                            if (args.length < 4) {
+                                Chat.send(sender, "&c用法：/mm teleporter point remove <编号>");
+                                return true;
+                            }
+                            try {
+                                m.removeTeleporterPoint(p, Integer.parseInt(args[3]));
+                            } catch (NumberFormatException ex) {
+                                Chat.send(sender, "&c编号必须是数字。");
+                            }
+                        } else {
+                            m.addTeleporterPoint(p);
+                        }
+                    }
+                    case "list" -> {
+                        String currentArena = m.arenaAt(p.getLocation());
+                        if (currentArena == null) {
+                            currentArena = m.arenaOf(p.getUniqueId());
+                        }
+                        List<Location> levers = m.teleporterLevers(currentArena);
+                        List<Location> points = m.teleporterPoints(currentArena);
+                        String arenaLabel = currentArena == null ? "全部场地" : "场地「" + currentArena + "」";
+                        Chat.send(sender, "&6" + arenaLabel + "的传送器拉杆（" + levers.size() + " 个）：");
+                        for (int i = 0; i < levers.size(); i++) {
+                            Location l = levers.get(i);
+                            Chat.send(sender, "&e#" + (i + 1) + " &f" + l.getWorld().getName() + " "
+                                    + l.getBlockX() + " " + l.getBlockY() + " " + l.getBlockZ());
+                        }
+                        Chat.send(sender, "&6" + label + "的传送点（" + points.size() + " 个）：");
+                        for (int i = 0; i < points.size(); i++) {
+                            Location l = points.get(i);
+                            Chat.send(sender, "&e#" + (i + 1) + " &f" + l.getWorld().getName() + " "
+                                    + l.getBlockX() + " " + l.getBlockY() + " " + l.getBlockZ());
+                        }
+                        if (currentArena == null) {
+                            Chat.send(sender, "&7提示：站在某个场地里执行可以只看该场地的机关。");
+                        }
+                        if (levers.isEmpty() || points.isEmpty()) {
+                            Chat.send(sender, "&7提示：&e/mm teleporter add&7 对准拉杆登记；"
+                                    + "&e/mm teleporter point&7 把脚下位置加为落点。");
+                        }
+                    }
+                    default -> Chat.send(sender, "&c用法：/mm teleporter add|remove|list|point [remove <编号>]");
+                }
+                return true;
+            }
+            case "slot" -> {
+                if (!admin) { noPerm(sender); return true; }
+                if (!(sender instanceof Player p)) {
+                    Chat.send(sender, "&c该命令需要玩家执行（要对着拉杆使用）。");
+                    return true;
+                }
+                String action = args.length >= 2 ? args[1].toLowerCase() : "list";
+                switch (action) {
+                    case "add" -> m.addSlotMachineLever(p);
+                    case "remove", "del" -> m.removeSlotMachineLever(p);
+                    case "list" -> {
+                        String arena = m.arenaAt(p.getLocation());
+                        if (arena == null) {
+                            arena = m.arenaOf(p.getUniqueId());
+                        }
+                        List<Location> levers = m.slotMachineLevers(arena);
+                        String arenaLabel = arena == null ? "全部场地" : "场地「" + arena + "」";
+                        Chat.send(sender, "&6" + arenaLabel + "的老虎机拉杆（" + levers.size()
+                                + " 个，启动花费 &e" + m.slotCostGold() + "&6 金锭）：");
+                        for (int i = 0; i < levers.size(); i++) {
+                            Location l = levers.get(i);
+                            Chat.send(sender, "&e#" + (i + 1) + " &f" + l.getWorld().getName() + " "
+                                    + l.getBlockX() + " " + l.getBlockY() + " " + l.getBlockZ());
+                        }
+                        Chat.send(sender, "&7效果与权重在 mechanisms.yml 的 slot-machine.effects。");
+                    }
+                    default -> Chat.send(sender, "&c用法：/mm slot add|remove|list");
+                }
+                return true;
+            }
+            case "rooms" -> {
+                if (!admin) { noPerm(sender); return true; }
+                if (m.getArenas().isEmpty()) {
+                    Chat.send(sender, "&7暂无场。");
+                    return true;
+                }
+                Chat.send(sender, "&6====== 房间配置（rooms.yml）======");
+                for (MurderMysteryArena a : m.getArenas().values()) {
+                    Chat.send(sender, "&e" + a.getName() + "&f：补货 "
+                            + (m.goldSpawnEnabled(a) ? "&a开" : "&c关")
+                            + " &7｜间隔 &f" + m.goldSpawnInterval(a) + "s"
+                            + " &7｜每次 &f" + m.goldSpawnAmount(a) + " 个金块"
+                            + " &7｜死亡掉 &f" + m.goldPerDeath(a) + " 金锭");
+                }
+                Chat.send(sender, "&7改 server/plugins/MurderMystery/rooms.yml 后 /mm reload 生效。");
+                return true;
+            }
             case "reload" -> {
                 if (!admin) { noPerm(sender); return true; }
                 int count = m.reloadConfigAndRescanGold();
@@ -293,9 +427,10 @@ public class MurderMysteryCommand implements CommandExecutor, TabCompleter {
         Chat.send(sender, "&e/mm watch&f 观战：打开「存活玩家」菜单，点玩家头像传送到 TA 那里（被打死变旁观者后可用）");
         MurderMysteryManager m = plugin.getManager();
         Chat.send(sender, "&7玩法：杀手持铁剑行凶（不隐身）。开局人人有商店道具，右键开金锭商店："
-                + m.swordCost() + " 金锭=一击必杀石剑，" + m.crossbowCost() + " 金锭=弩，" + m.arrowCost() + " 金锭=1 支箭，"
+                + m.crossbowCost() + " 金锭=一击必杀弩，" + m.arrowCost() + " 金锭=1 支箭，"
+                + m.swordCost() + " 金锭=留人剑（命中任意玩家定身 " + m.detainSeconds() + " 秒，用一次就消失），"
                 + m.deathNoteCost() + " 金锭=死亡名单，" + m.steakCost() + " 金锭=断头饭（牛排）×" + m.steakAmount()
-                + "。石剑/弩误伤无辜者都是两人同归于尽。");
+                + "。弩误伤无辜者两人同归于尽。");
         if (admin) {
             Chat.send(sender, "&6-- OP --");
             Chat.send(sender, "&e/mm create <名>&f 创建  &e/mm remove <名>&f 删除  &e/mm rename <旧> <新>&f 改名");
@@ -303,6 +438,10 @@ public class MurderMysteryCommand implements CommandExecutor, TabCompleter {
             Chat.send(sender, "&e/mm edit <名>&f 命令编辑  &e/mm pos1 / pos2 / center&f 圈范围与中心点  &e/mm lobby&f 等待点");
             Chat.send(sender, "&e/mm joinsign <名>&f 放加入告示牌  &e/mm save&f 保存  &e/mm start&f 开始");
             Chat.send(sender, "&e/mm goldblocks <名>&f 列出该场所有金块坐标  &e/mm reload&f 重载配置并重新扫描金块");
+            Chat.send(sender, "&e/mm vending add|remove|list&f 对准「钻石块+按钮」登记/取消售货机（货物权重在 items.yml）");
+            Chat.send(sender, "&e/mm teleporter add|remove|list&f 对准拉杆登记传送器；&e/mm teleporter point&f 把脚下位置加为落点（机关参数在 mechanisms.yml）");
+            Chat.send(sender, "&e/mm slot add|remove|list&f 对准拉杆登记老虎机（效果权重在 mechanisms.yml）");
+            Chat.send(sender, "&e/mm rooms&f 查看每个房间的金锭刷新设置（在 rooms.yml 改，/mm reload 生效）");
             Chat.send(sender, "&e/mm stats reset&f 清空全部战绩");
         }
     }
@@ -320,14 +459,27 @@ public class MurderMysteryCommand implements CommandExecutor, TabCompleter {
             if (admin) {
                 subs.addAll(List.of("create", "remove", "edit", "rename", "setup", "setup-exit",
                         "pos1", "pos2", "center", "lobby", "save", "start", "joinsign",
-                        "goldblocks", "reload"));
+                        "goldblocks", "vending", "teleporter", "slot", "rooms", "reload"));
             }
             subs.stream().filter(s -> s.startsWith(args[0].toLowerCase())).forEach(out::add);
         } else if (args.length == 2) {
+            if (args[0].equalsIgnoreCase("vending")) {
+                out.addAll(List.of("add", "remove", "list"));
+            }
+            if (args[0].equalsIgnoreCase("teleporter")) {
+                out.addAll(List.of("add", "remove", "point", "list"));
+            }
+            if (args[0].equalsIgnoreCase("slot")) {
+                out.addAll(List.of("add", "remove", "list"));
+            }
             if (List.of("join", "edit", "rename", "setup", "remove", "joinsign", "goldblocks")
                     .contains(args[0].toLowerCase())) {
                 out.addAll(plugin.getManager().getArenas().keySet().stream()
                         .filter(n -> n.toLowerCase().startsWith(args[1].toLowerCase())).collect(Collectors.toList()));
+            }
+        } else if (args.length == 3) {
+            if (args[0].equalsIgnoreCase("teleporter") && args[1].equalsIgnoreCase("point")) {
+                out.add("remove");
             }
         }
         return out;

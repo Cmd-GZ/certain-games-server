@@ -1,0 +1,26 @@
+name: DeathSwap
+version: '0.1.0'
+main: com.deathswap.DeathSwapPlugin
+api-version: '1.21'
+description: 死亡交换：生存模式定时随机交换位置的小游戏
+depend: [MiniGameLib, HubCore]
+softdepend: [GameWorlds]
+
+# ===== 给主城插件（HubCore）的标记：登记到 tab / 播报 =====
+minigame-game: true
+minigame:
+  name: 死亡交换
+  icon: ENDER_PEARL
+  color: 'd'
+
+commands:
+  deathswap:
+    description: 死亡交换
+    usage: /deathswap help
+    aliases: [ds]
+
+permissions:
+  deathswap.use:
+    default: true
+  deathswap.admin:
+    default: op

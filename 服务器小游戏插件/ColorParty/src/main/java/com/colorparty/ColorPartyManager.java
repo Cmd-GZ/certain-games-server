@@ -168,6 +168,16 @@ public class ColorPartyManager {
         this.setup = new SetupMode(plugin, "cp-setup-tool");
     }
 
+    /** 有没有玩家在场（等待室也算）—— /cp reload 的判定。 */
+    public boolean hasPlayers() {
+        return !playerArena.isEmpty();
+    }
+
+    /** reload：重读 config.yml 的数值项；场地 / 告示牌等结构仍以启动时载入的为准。 */
+    public void reload() {
+        plugin.reloadConfig();
+    }
+
     public void load() {
         startCountdown();
         ConfigurationSection sec = plugin.getConfig().getConfigurationSection("arenas");
@@ -476,6 +486,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         p.teleport(lobby);
         HubAPI.setGame(id, GAME);
         giveLeaveBed(p);
+        wait(a).giveReadyItem(p);
         if (p.isOp()) {
             giveStartPaper(p);
         }
@@ -523,8 +534,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             reportArena(a);
         }
         p.setGameMode(GameMode.SURVIVAL);
-        HubAPI.teleportToLobby(p);
-        msg(p, "&7你已离开。");
+        if (!silent) {
+            HubAPI.teleportToLobby(p);
+            msg(p, "&7你已离开。");
+        }
         if (a != null && a.getState() == ColorPartyArena.State.WAITING) {
             updateWaitCountdown(a);
         }
@@ -665,6 +678,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             Player p = Bukkit.getPlayer(id);
             if (p != null && p.isOnline()) {
                 Chat.title(p, target.tag(), "&f站到对应的混凝土上！", 2);
+                showRoundColor(p, target);
             }
         }
         long[] left = {seconds};
@@ -687,6 +701,18 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             updateLiveBoard(a);
         }, 20L, 20L);
         a.setRoundTask(task);
+    }
+
+    /** 在快捷栏最后一格显示本轮指定颜色，低头看背包也能确认。 */
+    private void showRoundColor(Player p, ColorSpec target) {
+        ItemStack item = new ItemStack(target.concrete());
+        ItemMeta meta = item.getItemMeta();
+        if (meta != null) {
+            meta.displayName(Chat.noItalic(Chat.color("&f&l本轮颜色：" + target.tag())));
+            meta.lore(List.of(Chat.noItalic(Chat.color("&7站到 &f" + target.cn() + "&7 的混凝土上"))));
+            item.setItemMeta(meta);
+        }
+        p.getInventory().setItem(8, item);
     }
 
     /** 地板按「网格色块 + 叠加形状」铺候选池颜色（见 ColorPartyFloor，物理更新关闭），面板整块刷指定颜色。 */
@@ -757,6 +783,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         a.getPlayers().remove(id);
         a.getEliminated().add(id);
         a.getElimOrder().add(id);
+        p.getInventory().setItem(8, null); // 摘掉本轮颜色道具
         p.setGameMode(GameMode.SPECTATOR);
         // 传到中心出生点上方旁观，别让旁观者卡在地板下面的地里
         Location spawn = a.getSpawn();
@@ -833,6 +860,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             for (UUID id : new ArrayList<>(group)) {
                 Player pp = Bukkit.getPlayer(id);
                 if (pp != null && pp.isOnline()) {
+                    pp.getInventory().setItem(8, null); // 摘掉本轮颜色道具
                     pp.setGameMode(GameMode.SURVIVAL);
                     HubAPI.teleportToLobby(pp);
                 } else {
@@ -849,6 +877,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 退出床。 */
     public void giveLeaveBed(Player p) {
+        if (com.hub.room.GameDelegation.includesPlayer(p.getUniqueId())) {
+            return;
+        }
         ItemStack bed = new ItemStack(Material.RED_BED);
         ItemMeta meta = bed.getItemMeta();
         if (meta != null) {

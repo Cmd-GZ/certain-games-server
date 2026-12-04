@@ -1,0 +1,61 @@
+# ========== 超级牛马 配置 ==========
+# 改完执行 /sn reload 即可生效（对局中的房间沿用开局时的数值）。
+
+room:
+  min-players: 2           # 至少几人才能开局
+  default-max-players: 8   # 默认房间人数上限
+  default-win-score: 10    # 默认获胜分数
+  default-max-rounds: 8    # 默认最高回合数
+  default-team-count: 2    # 团队模式默认队伍数
+  empty-grace-seconds: 120 # 全员掉线后保留房间等待重连的秒数，超时关房
+
+# 每个房间会把地图蓝本（pos1/pos2 圈出的区域）复制到下面这个世界里，
+# 各自占一个互不重叠的网格位置；房间结束时自动清空。
+copy:
+  world: world_sn_rooms    # 副本世界；不存在时自动创建虚空世界（需与蓝图世界不同）
+  gap: 256                 # 副本之间的间隔（格），要大于服务器视距，避免隔空看见隔壁房间
+  columns: 4               # 每行排几个副本
+  max-blocks: 500000       # 单张蓝本最大体积，超过则拒绝开房
+
+selection:
+  duration-seconds: 20     # 选择机关环节时长
+  auto-close-seconds: 2    # 所有人都选好后，再过几秒自动关闭界面并进入摆放
+  min-options: 4           # 机关选择界面至少提供多少个机关（取玩家人数与该值的较大者）
+
+countdown:
+  enabled: true            # 开局前是否播放 3 秒倒计时
+  seconds: 3
+  freeze: true             # 倒计时期间锁住移动（仍可转头）
+  title: '&e游戏即将开始：{time}'
+  subtitle: '&7准备好'
+
+placement:
+  duration-seconds: 90     # 摆放机关环节时长
+  start-distance: 3        # 半透明预览与玩家的初始距离（格）
+  max-distance: 12         # 滚轮能推到的最大距离（格）
+  reach-distance: 40       # 摆放阶段临时扩大的方块交互距离，供中键对准星定位
+
+observation:
+  seconds: 10              # 摆放结束后以观察者视角查看最终场景的时长，0 表示直接进入跑酷倒计时
+
+protection:
+  spawn-radius: 2          # 起点保护：以跑酷起点方块为中心的 (2r+1) 立方体内不能摆机关，箭进入即消失
+
+running:
+  duration-seconds: 180    # 跑酷环节最长时长，超时未到终点算失败
+  countdown-seconds: 3     # 传送到起点后的跑酷倒计时
+  countdown-title: '&e跑酷即将开始：{time}'
+  countdown-subtitle: '&7准备出发'
+
+scoring:
+  display-seconds: 5       # 记分结果展示时长
+  team:
+    pass-points: 1.0       # 多方通关时每队得分
+    only-pass-points: 1.5  # 只有一队通关时的得分
+    fastest-bonus: 0.5     # 最快通关队伍额外分
+    most-finishers-bonus: 0.5 # 通关人数最多队伍额外分
+  solo:
+    pass-points: 1.0       # 多人通关时每人得分
+    only-pass-points: 1.5  # 只有一人通关时的得分
+    fastest-bonus: 0.5     # 最快通关玩家额外分
+    trap-bonus: 0.5        # 自己的机关害最多人失败的额外分

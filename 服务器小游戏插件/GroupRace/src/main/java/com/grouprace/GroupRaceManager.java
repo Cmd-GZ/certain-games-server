@@ -42,6 +42,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
 
@@ -133,6 +134,7 @@ public final class GroupRaceManager {
     private int secondsLeft;
     private int finishCounter;
     private boolean shortened;
+    private final Random random = new Random();
 
     private YamlConfiguration data;
 
@@ -293,6 +295,7 @@ public final class GroupRaceManager {
     }
 
     public void reload() {
+        arena.clearRuntime();
         arena.load();
         rebuildRings();
     }
@@ -304,6 +307,8 @@ public final class GroupRaceManager {
             lobbyTask.cancel();
             lobbyTask = null;
         }
+        // 随机生成的赛道不写进配置，关服时把它的方块清掉，避免留在世界里
+        arena.clearRuntime();
         state = State.WAITING;
         removeAllPigs();
         removeAllLobbyPigs();
@@ -398,6 +403,23 @@ public final class GroupRaceManager {
 
     private Material finishMaterial() {
         return material("ring.finish-material", Material.REDSTONE_BLOCK);
+    }
+
+    /** 自动生成赛道：出生点 + 终点环固定，中间环每局随机摆放。 */
+    private boolean autoRings() {
+        return plugin.getConfig().getBoolean("ring.auto.enabled", true);
+    }
+
+    private int autoRingCount() {
+        return Math.max(2, Math.min(64, cfgInt("ring.auto.count", 10)));
+    }
+
+    private double autoRingSpacing() {
+        return Math.max(4.0, Math.min(128.0, cfgDouble("ring.auto.spacing", 15.0)));
+    }
+
+    private double autoRingJitter() {
+        return Math.max(0.0, Math.min(64.0, cfgDouble("ring.auto.jitter", 6.0)));
     }
 
     private boolean invisibleGlowing() {
@@ -630,15 +652,18 @@ public final class GroupRaceManager {
 
     public void startGame(boolean force) {
         if (state != State.WAITING) {
+            plugin.getLogger().info("收到开始请求，但当前不是等待状态，已忽略。");
             return;
         }
         if (!arena.isReady()) {
+            plugin.getLogger().warning("无法开始：" + GAME_NAME + "赛场未配置完整（缺 " + arena.missing() + "）");
             for (UUID id : waiting) {
                 Player p = Bukkit.getPlayer(id);
                 if (p != null) {
                     Chat.send(p, "&c赛道未配置完整（缺 " + arena.missing() + "），无法开始。");
                 }
             }
+            updateCountdown();
             return;
         }
         List<UUID> ready = new ArrayList<>();
@@ -653,12 +678,61 @@ public final class GroupRaceManager {
                 return;
             }
         }
+        if (autoRings()) {
+            int generated;
+            try {
+                generated = arena.generateAutoCourse(autoRingCount(), autoRingSpacing(),
+                        autoRingJitter(), ringRadius(), random);
+            } catch (RuntimeException exception) {
+                plugin.getLogger().warning("自动生成赛道时出错：" + exception);
+                generated = 0;
+            }
+            if (generated < 2) {
+                String reason = arena.lastAutoError();
+                if (reason == null || reason.isBlank()) {
+                    reason = "未知原因，检查 /race list 与 /race listrings";
+                }
+                if (!arena.hasConfiguredCourse()) {
+                    plugin.getLogger().warning("自动生成赛道失败：" + reason);
+                    for (UUID id : ready) {
+                        Player p = Bukkit.getPlayer(id);
+                        if (p != null) {
+                            Chat.send(p, "&c自动生成赛道失败：" + reason + "。");
+                            Chat.send(p, "&7等待室已保留，修好后可再开一局。");
+                        }
+                    }
+                    waiting.addAll(ready);
+                    // 等待倒计时在归零时已经把自己停掉了；不重新拉起来的话等待室会一直卡住
+                    updateCountdown();
+                    return;
+                }
+                // 自动生成不成立（例如起跑点和终点环几乎重合），但配置里有完整的手摆赛道：直接用它开局
+                plugin.getLogger().warning("自动生成赛道失败（" + reason + "），改用配置里手摆的 "
+                        + arena.configuredRings().size() + " 个环开局。");
+                arena.clearRuntime();
+                for (UUID id : ready) {
+                    Player p = Bukkit.getPlayer(id);
+                    if (p != null) {
+                        Chat.send(p, "&e自动生成赛道失败（" + reason + "），本局使用配置里手摆的赛道。");
+                    }
+                }
+            }
+            rebuildRings();
+        }
         waiting.clear();
         if (ready.isEmpty()) {
+            plugin.getLogger().warning("收到开始请求，但等待队列里没有在线玩家。");
+            updateCountdown();
             return;
         }
         if (ready.size() < minPlayers() && !force) {
             waiting.addAll(ready);
+            for (UUID id : ready) {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null) {
+                    Chat.send(p, "&e人数不足（至少 " + minPlayers() + " 人），继续等待。");
+                }
+            }
             updateCountdown();
             return;
         }
@@ -722,6 +796,13 @@ public final class GroupRaceManager {
             }
             Vector initial = location.getDirection().setY(0.0);
             if (initial.lengthSquared() < 0.001) {
+                // 视角朝正上/正下时水平分量为 0，改成朝向第一个圆环，避免开局往固定方向乱飞
+                GroupRaceRing first = arena.firstRing();
+                if (first != null) {
+                    initial = first.center().toVector().subtract(location.toVector()).setY(0.0);
+                }
+            }
+            if (initial.lengthSquared() < 0.001) {
                 initial = new Vector(0.0, 0.0, 1.0);
             }
             flightVelocity.put(player.getUniqueId(), initial.normalize().multiply(pigSpeed()));
@@ -729,7 +810,10 @@ public final class GroupRaceManager {
     }
 
     private void giveWaitItems(Player player) {
-        player.getInventory().setItem(returnSlot(), waitReturnItem());
+        if (!com.hub.room.GameDelegation.includesPlayer(player.getUniqueId())) {
+            player.getInventory().setItem(returnSlot(), waitReturnItem());
+        }
+        countdown.giveReadyItem(player);
         if (isAdmin(player)) {
             player.getInventory().setItem(startSlot(), waitStartItem());
         }
@@ -1364,29 +1448,33 @@ public final class GroupRaceManager {
             Chat.send(player, "&c比赛中不能修改赛道。");
             return false;
         }
-        if (!finish && !arena.rings().isEmpty() && arena.lastRing() != null && arena.lastRing().finish()) {
+        List<GroupRaceRing> configured = arena.configuredRings();
+        GroupRaceRing lastConfigured = configured.isEmpty() ? null : configured.get(configured.size() - 1);
+        if (!finish && lastConfigured != null && lastConfigured.finish()) {
             Chat.send(player, "&c已经有终点环了，先 /race clearrings 再重新生成。");
             return false;
         }
-        if (finish && arena.lastRing() != null && arena.lastRing().finish()) {
+        if (finish && lastConfigured != null && lastConfigured.finish()) {
             Chat.send(player, "&c终点环已经存在。");
             return false;
         }
+        arena.clearRuntime(); // 手动改配置时丢掉上一局随机生成的环
         Location center = ringCenter(player, ringRadius());
         Vector normal;
-        if (arena.rings().isEmpty()) {
+        if (arena.configuredRings().isEmpty()) {
             normal = player.getLocation().getDirection().setY(0.0);
             if (normal.lengthSquared() < 0.001) {
                 normal = new Vector(0.0, 0.0, 1.0);
             }
         } else {
             // 第一个环决定整条赛道的轴，后面的环全部和它同方向
-            normal = arena.rings().get(0).normal();
+            normal = arena.configuredRings().get(0).normal();
         }
-        GroupRaceRing ring = new GroupRaceRing(arena.rings().size(), center, normal, ringRadius(), finish);
+        GroupRaceRing ring = new GroupRaceRing(arena.configuredRings().size(), center, normal, ringRadius(), finish);
         ring.build(finish ? finishMaterial() : ringMaterial());
-        arena.rings().add(ring);
+        arena.configuredRings().add(ring);
         arena.save();
+        rebuildRings();
         Chat.send(player, "&a已生成" + (finish ? "终点" : "普通") + "圆环 #"
                 + (ring.index() + 1) + "（半径 " + ringRadius() + "），已保存。");
         return true;

@@ -12,12 +12,16 @@ import com.hub.util.StartCountdown;
 import com.hub.util.Top3;
 import com.hub.util.WaitCountdown;
 import org.bukkit.Bukkit;
+import org.bukkit.Color;
 import org.bukkit.GameMode;
 import org.bukkit.Input;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
+import org.bukkit.Particle;
+import org.bukkit.Sound;
 import org.bukkit.World;
+import org.bukkit.WorldBorder;
 import org.bukkit.block.Block;
 import org.bukkit.block.data.BlockData;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -113,6 +117,22 @@ public final class SnakePartyManager {
     private BukkitTask moveTask;
     private BukkitTask plateTask;
     private BukkitTask gameTask;
+    /** 缩圈：当前允许的半边长（开场 = arena.radius，按配置收缩到 shrink.min-radius）。 */
+    private double shrinkHalf;
+    private boolean shrinkStarted;
+    private BukkitTask borderTask;
+    /** 缩圈的可视边界：直接收缩场地所在世界的世界边界；开局保存原值，结束/停服时还原。 */
+    private WorldBorder border;
+    private boolean borderApplied;
+    private Location borderOldCenter;
+    private double borderOldSize;
+    private int borderOldWarningDistance;
+    private int borderOldWarningTime;
+    private double borderOldDamageAmount;
+    private double borderOldDamageBuffer;
+    /** 临时诊断：本局前几次玻璃板放置/跳过的原因，只打前几条，排"玻璃板不出现"用。 */
+    private int plateDebugCount;
+    private boolean plateWarned;
     private int secondsLeft;
     private int readySeconds;
     private YamlConfiguration stats;
@@ -364,6 +384,7 @@ public final class SnakePartyManager {
     // ---------- 生命周期 ----------
 
     public void load() {
+        restoreBorderBackupOnLoad();
         ensureDefaults();
         arena.load();
         stats = PlayerStats.load("snakeparty", new File(plugin.getDataFolder(), "data.yml"));
@@ -424,6 +445,13 @@ public final class SnakePartyManager {
         changed |= setDefault("plate.lifetime-growth-ms-per-second", 150);
         changed |= setDefault("plate.max-lifetime-seconds", 45.0);
         changed |= setDefault("plate.place-distance", 1.2);
+        changed |= setDefault("shrink.enabled", true);
+        changed |= setDefault("shrink.start-seconds", 45);
+        changed |= setDefault("shrink.duration-seconds", 60);
+        changed |= setDefault("shrink.min-radius", 3.0);
+        changed |= setDefault("shrink.world-border", true);
+        changed |= setDefault("shrink.border-margin", 1.0);
+        changed |= setDefault("shrink.particles", false);
         changed |= setDefault("plate.colors", List.of("RED", "ORANGE", "YELLOW", "LIME",
                 "LIGHT_BLUE", "BLUE", "PURPLE", "MAGENTA", "PINK", "CYAN",
                 "WHITE", "GRAY", "BROWN", "GREEN", "BLACK", "LIGHT_GRAY"));
@@ -691,6 +719,8 @@ public final class SnakePartyManager {
         secondsLeft = gameSeconds();
         readySeconds = countdownSeconds();
         assignColors();
+        plateDebugCount = 0;
+        plateWarned = false;
 
         List<Location> spawnOrder = new ArrayList<>(arena.getSpawns());
         Collections.shuffle(spawnOrder, random);
@@ -721,7 +751,7 @@ public final class SnakePartyManager {
         broadcast("&6&l========== " + GAME + " 开始 ==========");
         broadcast("&f倒计时结束后所有人会沿视线自动前进，脚下会留下自己的玻璃板。");
         broadcast("&7撞到玻璃板（自己的也算）或掉出场地就淘汰，活到最后获胜。");
-        if (StartCountdown.isSuppressed()) {
+        if (com.hub.room.GameDelegation.includesPlayers(playing)) {
             // 街机派对已经用休息阶段计时，别再播一遍开局倒计时
             beginRunning();
         } else {
@@ -772,6 +802,18 @@ public final class SnakePartyManager {
             }
         }
         broadcast("&a&l开始！&f时间 &e" + gameSeconds() + " &f秒。");
+        smokeLog("开局");
+        shrinkHalf = arena.getRadius();
+        shrinkStarted = false;
+        if (shrinkEnabled()) {
+            if (worldBorderEnabled()) {
+                applyWorldBorder();
+            }
+            broadcast("&c&l缩圈：&f开局 &e" + shrinkStartSeconds() + " &f秒后场地开始向中心收缩，越过边界直接淘汰！");
+            if (shrinkParticlesEnabled()) {
+                borderTask = Bukkit.getScheduler().runTaskTimer(plugin, this::renderShrinkBorder, 10L, 10L);
+            }
+        }
         updateActionBar();
         reportArena();
         moveTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tickMovement, 1L, 1L);
@@ -914,8 +956,14 @@ public final class SnakePartyManager {
                 continue;
             }
             Location loc = p.getLocation();
-            if (!arena.containsXZ(loc) || loc.getY() < arena.floorY() - 6) {
-                eliminate(p, "掉出了场地");
+            double half = shrinkEnabled() ? shrinkHalf : arena.getRadius();
+            if (half < 1.0) {
+                // 防御：缩圈值还没初始化/异常时按场地原半径判定，避免开局全员被判出界
+                half = arena.getRadius();
+            }
+            if (!arena.containsXZ(loc, half) || loc.getY() < arena.floorY() - 6) {
+                eliminate(p, shrinkEnabled() && shrinkStarted && !arena.containsXZ(loc, half)
+                        ? "越过了收缩边界" : "掉出了场地");
                 if (state != State.RUNNING) {
                     return;
                 }
@@ -1028,12 +1076,248 @@ public final class SnakePartyManager {
             endGame(new LinkedHashSet<>(playing), "&6&l时间到！&f仍存活的玩家共同获胜。");
             return;
         }
+        updateShrink();
+        if (state != State.RUNNING) {
+            return;
+        }
+        if (!plateWarned && plates.isEmpty() && gameSeconds() - secondsLeft >= 6) {
+            plateWarned = true;
+            smokeLog("开局 6 秒仍没有玻璃板");
+            for (UUID id : playing) {
+                Player p = Bukkit.getPlayer(id);
+                if (p == null) {
+                    continue;
+                }
+                Location l = p.getLocation();
+                Block under = l.clone().subtract(0, 1, 0).getBlock();
+                plugin.getLogger().info("[蛇行诊断] 玩家 " + p.getName() + " 位置="
+                        + l.getBlockX() + "," + l.getBlockY() + "," + l.getBlockZ()
+                        + " 脚下=" + under.getType()
+                        + " 在场内=" + arena.containsXZ(l)
+                        + " lastFloor=" + lastFloor.get(id));
+            }
+        }
         if (secondsLeft == 30 || secondsLeft == 10) {
             broadcast("&e剩余 &f" + secondsLeft + " &e秒！");
         }
         updateActionBar();
         updateLiveBoard();
         reportArena();
+    }
+
+    // ---------- 缩圈 ----------
+
+    /** 一次性诊断：把场地/缩圈/玩家状态写到控制台，排查"玻璃板不生成"。 */
+    private void smokeLog(String where) {
+        Location c = arena.center();
+        String center = c == null ? "null"
+                : (c.getWorld() == null ? "无世界" : c.getWorld().getName()
+                + " " + c.getBlockX() + "," + c.getBlockY() + "," + c.getBlockZ());
+        plugin.getLogger().info("[蛇行诊断] " + where + "：center=" + center
+                + " floorY=" + arena.floorY() + " radius=" + arena.getRadius()
+                + " spawns=" + arena.getSpawns().size()
+                + " shrink=" + (shrinkEnabled()
+                ? shrinkStartSeconds() + "s后收/" + shrinkDurationSeconds() + "s" : "关")
+                + " 玩家=" + playing.size() + " 现有玻璃板=" + plates.size());
+    }
+
+    private boolean shrinkEnabled() {
+        return plugin.getConfig().getBoolean("shrink.enabled", true);
+    }
+
+    private int shrinkStartSeconds() {
+        return Math.max(0, plugin.getConfig().getInt("shrink.start-seconds", 45));
+    }
+
+    private int shrinkDurationSeconds() {
+        return Math.max(1, plugin.getConfig().getInt("shrink.duration-seconds", 60));
+    }
+
+    private double shrinkMinRadius() {
+        return Math.max(1.0, plugin.getConfig().getDouble("shrink.min-radius", 3.0));
+    }
+
+    /** 用世界边界做可见的收缩墙（默认开）；关掉后仍按缩圈半径判定淘汰，只是看不到墙。 */
+    private boolean worldBorderEnabled() {
+        return plugin.getConfig().getBoolean("shrink.world-border", true);
+    }
+
+    /** 世界边界比淘汰半径再外扩多少格：留一点空间让玩家能"越过边界"才被淘汰。 */
+    private double worldBorderMargin() {
+        return Math.max(0.0, Math.min(8.0, plugin.getConfig().getDouble("shrink.border-margin", 1.0)));
+    }
+
+    /** 旧的红色粉尘边界（默认关，世界边界已经足够明显）。 */
+    private boolean shrinkParticlesEnabled() {
+        return plugin.getConfig().getBoolean("shrink.particles", false);
+    }
+
+    /** 把场地世界的世界边界设成当前场地大小，并保存原值供还原。 */
+    private void applyWorldBorder() {
+        Location center = arena.center();
+        if (center == null || center.getWorld() == null) {
+            return;
+        }
+        border = center.getWorld().getWorldBorder();
+        if (!borderApplied) {
+            borderOldCenter = border.getCenter();
+            borderOldSize = border.getSize();
+            borderOldWarningDistance = border.getWarningDistance();
+            borderOldWarningTime = border.getWarningTime();
+            borderOldDamageAmount = border.getDamageAmount();
+            borderOldDamageBuffer = border.getDamageBuffer();
+            borderApplied = true;
+        }
+        border.setCenter(center.getBlockX() + 0.5, center.getBlockZ() + 0.5);
+        // 伤害由本局自己的"越界淘汰"处理，避免世界边界额外扣血/误伤候场玩家
+        border.setDamageAmount(0.0);
+        border.setDamageBuffer(0.0);
+        border.setWarningDistance(2); // 贴近边界时才泛红，别整局红光
+        border.setWarningTime(0);
+        border.setSize(borderSize(shrinkHalf), 1L);
+        persistBorderBackup();
+    }
+
+    private File borderBackupFile() {
+        return new File(plugin.getDataFolder(), "worldborder-backup.yml");
+    }
+
+    /** 开局改世界边界前，把原值写到磁盘：崩服时下次启动能还原，不会把整个世界卡在缩小状态。 */
+    private void persistBorderBackup() {
+        if (borderOldCenter == null || borderOldCenter.getWorld() == null) {
+            return;
+        }
+        YamlConfiguration yml = new YamlConfiguration();
+        yml.set("world", borderOldCenter.getWorld().getName());
+        yml.set("x", borderOldCenter.getX());
+        yml.set("z", borderOldCenter.getZ());
+        yml.set("size", borderOldSize);
+        yml.set("warning-distance", borderOldWarningDistance);
+        yml.set("warning-time", borderOldWarningTime);
+        yml.set("damage-amount", borderOldDamageAmount);
+        yml.set("damage-buffer", borderOldDamageBuffer);
+        try {
+            yml.save(borderBackupFile());
+        } catch (IOException exception) {
+            plugin.getLogger().warning("保存世界边界原值失败：" + exception.getMessage());
+        }
+    }
+
+    /** 启动时若发现上次没正常收尾，先把世界边界还原成缩小前的值。 */
+    private void restoreBorderBackupOnLoad() {
+        File file = borderBackupFile();
+        if (!file.isFile()) {
+            return;
+        }
+        YamlConfiguration yml = YamlConfiguration.loadConfiguration(file);
+        World world = Bukkit.getWorld(yml.getString("world", ""));
+        if (world != null) {
+            WorldBorder worldBorder = world.getWorldBorder();
+            worldBorder.setCenter(yml.getDouble("x"), yml.getDouble("z"));
+            worldBorder.setSize(yml.getDouble("size", worldBorder.getSize()));
+            worldBorder.setWarningDistance(yml.getInt("warning-distance", worldBorder.getWarningDistance()));
+            worldBorder.setWarningTime(yml.getInt("warning-time", worldBorder.getWarningTime()));
+            worldBorder.setDamageAmount(yml.getDouble("damage-amount", worldBorder.getDamageAmount()));
+            worldBorder.setDamageBuffer(yml.getDouble("damage-buffer", worldBorder.getDamageBuffer()));
+            plugin.getLogger().info("已还原上次未正常结束的蛇行派对世界边界（" + world.getName() + "）。");
+        }
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
+    }
+
+    private double borderSize(double half) {
+        return Math.max(2.0, (half + worldBorderMargin()) * 2.0);
+    }
+
+    /** 边界每秒跟着缩圈一起收；客户端会平滑动画。 */
+    private void updateWorldBorder() {
+        if (!borderApplied || border == null) {
+            return;
+        }
+        border.setSize(borderSize(shrinkHalf), 1L);
+    }
+
+    /** 结束/停服：世界边界还原成开局前的值（多面共用同一个世界时也不会留下缩小的边界）。 */
+    private void restoreWorldBorder() {
+        if (!borderApplied || border == null) {
+            return;
+        }
+        borderApplied = false;
+        if (borderOldCenter != null && borderOldCenter.getWorld() != null) {
+            border.setCenter(borderOldCenter);
+        }
+        border.setSize(borderOldSize);
+        border.setWarningDistance(borderOldWarningDistance);
+        border.setWarningTime(borderOldWarningTime);
+        border.setDamageAmount(borderOldDamageAmount);
+        border.setDamageBuffer(borderOldDamageBuffer);
+        border = null;
+        File backup = borderBackupFile();
+        if (backup.isFile()) {
+            //noinspection ResultOfMethodCallIgnored
+            backup.delete();
+        }
+    }
+
+    /** 每秒推进一次边界：开局 shrink.start-seconds 秒后开始，用 shrink.duration-seconds 秒线性收到最小半径。 */
+    private void updateShrink() {
+        if (!shrinkEnabled() || state != State.RUNNING) {
+            return;
+        }
+        int elapsed = gameSeconds() - secondsLeft;
+        int start = shrinkStartSeconds();
+        if (elapsed < start) {
+            return;
+        }
+        if (!shrinkStarted) {
+            shrinkStarted = true;
+            broadcast("&c&l场地开始收缩！&7站到红色边界内，越过边界直接淘汰！");
+            for (UUID id : playing) {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null) {
+                    Chat.title(p, "&c&l缩圈开始", "&f留在红色边界内", 2);
+                    p.playSound(p.getLocation(), Sound.BLOCK_BEACON_ACTIVATE, 0.8f, 0.8f);
+                }
+            }
+        }
+        double full = arena.getRadius();
+        double min = Math.min(full, shrinkMinRadius());
+        double progress = Math.min(1.0, (elapsed - start) / (double) shrinkDurationSeconds());
+        double target = full - (full - min) * progress;
+        if (target < shrinkHalf) {
+            shrinkHalf = target;
+        }
+        updateWorldBorder();
+    }
+
+    /** 沿当前边界画一圈红色粉尘（每 10 tick 一次）。 */
+    private void renderShrinkBorder() {
+        if (state != State.RUNNING || !shrinkEnabled() || arena.center() == null) {
+            return;
+        }
+        Location center = arena.center();
+        World world = center.getWorld();
+        if (world == null) {
+            return;
+        }
+        double half = shrinkHalf;
+        double cx = center.getBlockX() + 0.5;
+        double cz = center.getBlockZ() + 0.5;
+        double y = arena.floorY() + 1.1;
+        double step = Math.max(0.5, Math.min(2.0, half / 12.0));
+        Particle.DustOptions red = new Particle.DustOptions(Color.RED, 1.2f);
+        for (UUID id : playing) {
+            Player p = Bukkit.getPlayer(id);
+            if (p == null || !p.isOnline()) {
+                continue;
+            }
+            for (double d = -half; d <= half; d += step) {
+                p.spawnParticle(Particle.DUST, cx + d, y, cz - half, 1, 0.02, 0.02, 0.02, 0, red);
+                p.spawnParticle(Particle.DUST, cx + d, y, cz + half, 1, 0.02, 0.02, 0.02, 0, red);
+                p.spawnParticle(Particle.DUST, cx - half, y, cz + d, 1, 0.02, 0.02, 0.02, 0, red);
+                p.spawnParticle(Particle.DUST, cx + half, y, cz + d, 1, 0.02, 0.02, 0.02, 0, red);
+            }
+        }
     }
 
     private void updateLiveBoard() {
@@ -1072,8 +1356,17 @@ public final class SnakePartyManager {
         for (UUID id : playing) {
             Player p = Bukkit.getPlayer(id);
             if (p != null) {
+                String shrink = "";
+                if (shrinkEnabled()) {
+                    if (shrinkStarted) {
+                        shrink = " &8| &c边界 &f" + Math.round(shrinkHalf * 2 + 1);
+                    } else {
+                        int left = Math.max(0, shrinkStartSeconds() - (gameSeconds() - secondsLeft));
+                        shrink = " &8| &c缩圈 &f" + left + "s";
+                    }
+                }
                 Chat.actionBar(p, "&7" + GAME + " &8| &f剩余 &e" + secondsLeft + "s"
-                        + " &8| &f存活 &e" + playing.size());
+                        + " &8| &f存活 &e" + playing.size() + shrink);
             }
         }
     }
@@ -1184,6 +1477,11 @@ public final class SnakePartyManager {
         }
         Block pane = world.getBlockAt(q.x, q.y, q.z);
         if (!arena.contains(pane) || !pane.getType().isAir()) {
+            if (plateDebugCount < 5) {
+                plateDebugCount++;
+                plugin.getLogger().info("[蛇行诊断] 玻璃板跳过 " + q.x + "," + q.y + "," + q.z
+                        + "：在场内=" + arena.contains(pane) + " 当前方块=" + pane.getType());
+            }
             return;
         }
         String paneKey = key(q.x, q.y, q.z);
@@ -1195,6 +1493,9 @@ public final class SnakePartyManager {
                 System.currentTimeMillis() + plateLifetimeMs(), q.x, q.y, q.z, id);
         plates.put(paneKey, plate);
         pane.setBlockData(color.createBlockData(), true);
+        if (plates.size() == 1) {
+            plugin.getLogger().info("[蛇行诊断] 第一块玻璃板：" + paneKey + " " + color);
+        }
     }
 
     private Block blockFromKey(String key) {
@@ -1336,13 +1637,16 @@ public final class SnakePartyManager {
     // ---------- 道具 / 状态 ----------
 
     private void giveWaitItems(Player player) {
-        ItemStack bed = new ItemStack(Material.RED_BED);
-        ItemMeta bedMeta = bed.getItemMeta();
-        if (bedMeta != null) {
-            bedMeta.displayName(Chat.noItalic(Chat.color("&c退出游戏 &7(右键)")));
-            bed.setItemMeta(bedMeta);
+        if (!com.hub.room.GameDelegation.includesPlayer(player.getUniqueId())) {
+            ItemStack bed = new ItemStack(Material.RED_BED);
+            ItemMeta bedMeta = bed.getItemMeta();
+            if (bedMeta != null) {
+                bedMeta.displayName(Chat.noItalic(Chat.color("&c退出游戏 &7(右键)")));
+                bed.setItemMeta(bedMeta);
+            }
+            player.getInventory().setItem(8, bed);
         }
-        player.getInventory().setItem(8, bed);
+        countdown.giveReadyItem(player);
 
         if (isAdmin(player)) {
             ItemStack paper = new ItemStack(Material.PAPER);
@@ -1457,6 +1761,10 @@ public final class SnakePartyManager {
         if (plateTask != null) {
             plateTask.cancel();
             plateTask = null;
+        }
+        if (borderTask != null) {
+            borderTask.cancel();
+            borderTask = null;
         }
     }
 

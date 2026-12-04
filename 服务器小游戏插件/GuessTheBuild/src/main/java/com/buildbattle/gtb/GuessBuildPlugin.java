@@ -7,6 +7,7 @@ import com.buildbattle.gtb.command.GTBCommand;
 import com.buildbattle.gtb.game.GTBRooms;
 import com.buildbattle.gtb.game.GameManager;
 import com.buildbattle.gtb.util.Chat;
+import com.buildbattle.gtb.voice.VoiceChatBridge;
 import com.buildbattle.gtb.words.WordManager;
 import com.hub.util.SetupMode;
 import org.bukkit.Bukkit;
@@ -46,6 +47,9 @@ public final class GuessBuildPlugin extends JavaPlugin {
     /** 公共库建场模式（MiniGameLib）：备份背包 → 发放工具 → 保存/退出时还原。 */
     private SetupMode setupMode;
 
+    /** 语音频道桥接（Simple Voice Chat 可选依赖；未安装时为 NOOP）。 */
+    private VoiceChatBridge voice;
+
     /** 建场工具：木棍=选区（左右键），纸=保存，屏障=退出（退出与背包还原由公共库处理）。 */
     private static final List<SetupMode.Tool> SETUP_TOOLS = List.of(
             SetupMode.Tool.both(Material.STICK, "pos", "&e场地选区木棒",
@@ -84,6 +88,9 @@ public final class GuessBuildPlugin extends JavaPlugin {
     public void onEnable() {
         instance = this;
         saveDefaultConfig();
+        // 语音频道（Simple Voice Chat）：没装 SVC 时返回空实现，其余功能不受影响
+        voice = VoiceChatBridge.create(this);
+        voice.load(VoiceChatBridge.readSettings(this));
         setupMode = new SetupMode(this, "gtb-setup-tool");
 
         // 倒计时先建：房间实例回收（shutdown）时会取消自己那把 key
@@ -153,12 +160,16 @@ public final class GuessBuildPlugin extends JavaPlugin {
         } else if (game != null) {
             game.restoreAllOnDisable();
         }
+        if (voice != null) {
+            voice.disband();
+        }
         getLogger().info("建筑猜猜乐 已禁用。");
     }
 
     /** 重载配置、词库和场地（游戏进行中时词库/场地改动下一轮生效）。 */
     public void reloadAll() {
         reloadConfig();
+        voice.load(VoiceChatBridge.readSettings(this));
         wordManager.reload();
         arenas.loadAll();
         rooms.reloadAll();   // D22：默认实例 + 各房间实例的场地都按新配置重建
@@ -168,6 +179,10 @@ public final class GuessBuildPlugin extends JavaPlugin {
 
     public static GuessBuildPlugin getInstance() {
         return instance;
+    }
+
+    public VoiceChatBridge getVoice() {
+        return voice;
     }
 
     public GameManager getGame() {

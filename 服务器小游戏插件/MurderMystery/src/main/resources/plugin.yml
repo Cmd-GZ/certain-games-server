@@ -4,7 +4,9 @@ main: com.murdermystery.MurderMysteryPlugin
 api-version: '1.21'
 description: 密室杀手：杀手持铁剑行凶，全体玩家用金锭商店购买一击必杀武器讨伐杀手
 depend: [MiniGameLib, HubCore]
-softdepend: [GameWorlds]
+# PlayerTitles：启用时给玩家发头衔（GameTitles）；放在 softdepend 保证它先启用、Services 已注册
+# voicechat：Simple Voice Chat 可选集成（局内自动退语音组 + 禁建组，保持距离麦）；没装时插件照常启用
+softdepend: [GameWorlds, PlayerTitles, voicechat]
 
 # 小游戏自动发现标记（扫描 plugins 目录 jar 的 plugin.yml）
 minigame:

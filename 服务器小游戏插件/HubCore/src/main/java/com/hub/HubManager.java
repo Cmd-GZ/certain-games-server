@@ -1,13 +1,16 @@
 package com.hub;
 
 import com.hub.api.ArenaStatus;
+import com.hub.api.ArcadeBridge;
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.api.HubService;
 import com.hub.game.GameInfo;
 import com.hub.menu.MenuLayout;
 import com.hub.util.Chat;
+import com.hub.util.ReadyItems;
 import com.hub.util.Titles;
+import com.hub.voice.VoiceChat;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
@@ -36,9 +39,42 @@ public class HubManager implements HubService {
     private final Map<UUID, PlayerGame> gameMap = new LinkedHashMap<>();
     /** 玩家 -> tab 名字颜色覆盖（legacy 色号，如 "c"/"9"），小游戏插件按队伍染色用。 */
     private final Map<UUID, String> tabNameColor = new LinkedHashMap<>();
+    /** TAB 式固定格子（4 列 × 20 行 + 假条目）。 */
+    private final TabLayout tabLayout;
+    /** 头部/底部动画（`tab.animations`），键是名字，文本里用 {anim:名字} 引用。 */
+    private final Map<String, Animation> animations = new LinkedHashMap<>();
+    /** 最近一次 refreshTab 生成的头部文字（动画任务只重发它）。 */
+    private String headerBase;
+
+    private static final class Animation {
+        final int interval;
+        final List<String> frames;
+        int tick;
+        int frame;
+
+        Animation(int interval, List<String> frames) {
+            this.interval = interval;
+            this.frames = frames;
+        }
+
+        String current() {
+            return frames.get(frame % frames.size());
+        }
+    }
 
     public HubManager(HubCorePlugin plugin) {
         this.plugin = plugin;
+        this.tabLayout = new TabLayout(plugin);
+        reloadTabAnimations();
+    }
+
+    public TabLayout getTabLayout() {
+        return tabLayout;
+    }
+
+    /** 玩家进服后把 tab 格子补给他。 */
+    public void sendTabLayout(Player player) {
+        tabLayout.sendTo(player);
     }
 
     /** 运行时登记一个游戏（一般不需要：启动时会自动扫描带接入标记的插件）。 */
@@ -82,7 +118,7 @@ public class HubManager implements HubService {
 
     /** 传送大厅并给菜单道具。传回主城即视为回到大厅，同时清除游戏状态（保证与游戏分区分开）。 */
     public void teleportToLobby(Player p) {
-        spectating.remove(p.getUniqueId()); // 回大厅 = 结束观战
+        stopSpectating(p.getUniqueId()); // 回大厅 = 结束观战
         HubAPI.notifyLobbyHandlers(p); // 先让各游戏插件把玩家踢出自身游戏状态（有防递归保护）
         // **兜底**：不管各游戏有没有在 leave() 里摘会话，回主城必须把玩家从归属链上摘干净。
         // 真实 bug：LuckPillar 之类只接了 session.join 没接 session.leave，
@@ -99,6 +135,12 @@ public class HubManager implements HubService {
         p.setHealth(20);
         p.setFoodLevel(20);
         p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
+        // 隐身/发光是写进玩家数据的实体标志：小游戏里 setInvisible(true) 后玩家掉线，
+        // 重连会原样恢复，光清药水效果摘不掉。回大厅时一律清掉。
+        p.setInvisible(false);
+        p.setGlowing(false);
+        // 回到主城：重新接入公共语音组（玩家可以自己退组，之后不会强制拉回）
+        VoiceChat.joinHub(p.getUniqueId());
     }
 
     public Material getMenuItemMaterial() {
@@ -199,6 +241,10 @@ public class HubManager implements HubService {
 
     /** 正在观战的玩家 -> 被观战的游戏显示名。 */
     private final Map<UUID, String> spectating = new LinkedHashMap<>();
+    /** 正在观战的玩家 -> 场地名（空串 = 不分场地）。 */
+    private final Map<UUID, String> spectatingArena = new LinkedHashMap<>();
+    /** 正在观战的玩家 -> 上一次把他们传送过去的落点（落点变了才重新传）。 */
+    private final Map<UUID, Location> lastSpectatorSpot = new LinkedHashMap<>();
     /** 游戏 -> 场地 -> 观战落点（由各游戏通过 HubAPI.setArenaSpectator 上报）；场地名为空串 = 整个游戏共用。 */
     private final Map<String, Map<String, Location>> spectatorSpots = new LinkedHashMap<>();
 
@@ -218,6 +264,7 @@ public class HubManager implements HubService {
         spots.put(key, location.clone());
     }
 
+    @Override
     public boolean isSpectating(UUID id) {
         return spectating.containsKey(id);
     }
@@ -279,10 +326,14 @@ public class HubManager implements HubService {
         }
         p.closeInventory();
         spectating.put(p.getUniqueId(), canon);
+        spectatingArena.put(p.getUniqueId(), arena == null ? "" : arena);
         if (spot != null) {
             p.teleport(spot);
+            lastSpectatorSpot.put(p.getUniqueId(), spot.clone());
         } else {
-            p.teleport(follow.getLocation().clone().add(0.0, 3.0, 0.0));
+            Location target = follow.getLocation().clone().add(0.0, 3.0, 0.0);
+            p.teleport(target);
+            lastSpectatorSpot.put(p.getUniqueId(), target);
         }
         p.setFallDistance(0f);
         p.setGameMode(GameMode.SPECTATOR);
@@ -356,9 +407,15 @@ public class HubManager implements HubService {
         return loc == null ? null : loc.clone();
     }
 
+    /** 给其它插件读观战落点用（街机派对切局时把观战点指向当前迷你小游戏）。 */
+    @Override
+    public Location getArenaSpectator(String game, String arena) {
+        return spectatorSpot(plugin.getRegistry().canonicalName(game), arena);
+    }
+
     /** 右键末影之眼退出观战：回大厅并重新发道具。 */
     public void exitSpectate(Player p) {
-        spectating.remove(p.getUniqueId());
+        stopSpectating(p.getUniqueId());
         teleportToLobby(p);
         p.sendMessage(LEGACY.deserialize("&7已退出观战，回到大厅。"));
     }
@@ -371,12 +428,16 @@ public class HubManager implements HubService {
         for (UUID id : new ArrayList<>(spectating.keySet())) {
             Player p = Bukkit.getPlayer(id);
             if (p == null || !p.isOnline()) {
-                spectating.remove(id);
+                stopSpectating(id);
                 continue;
             }
             String game = spectating.get(id);
             if (!isGameRunning(game)) {
-                spectating.remove(id);
+                // 街机派对换局：观战的若是派对当前这一局的小游戏，跟着派对继续看，别送回大厅
+                if (followPartyAfterRound(p, id, game)) {
+                    continue;
+                }
+                stopSpectating(id);
                 if (p.getGameMode() == GameMode.SPECTATOR) {
                     teleportToLobby(p);
                 }
@@ -385,13 +446,117 @@ public class HubManager implements HubService {
             }
             if (p.getGameMode() != GameMode.SPECTATOR) {
                 // 被别的插件改了游戏模式：观战没法继续了，直接送回大厅，别把人晾在游戏世界里
-                spectating.remove(id);
+                stopSpectating(id);
                 teleportToLobby(p);
                 p.sendMessage(LEGACY.deserialize("&7观战已结束（游戏模式被改动），已送回大厅。"));
                 continue;
             }
-            Chat.actionBar(p, "&7观战中：&b" + game + " &7｜ 输入 &e/hub &7退出（聊天栏有按钮）");
+            // 观战落点变了（典型：街机派对切到下一个迷你小游戏）→ 跟着传过去
+            String arena = spectatingArena.getOrDefault(id, "");
+            Location spot = spectatorSpot(game, arena);
+            if (spot != null) {
+                Location last = lastSpectatorSpot.get(id);
+                if (last == null || last.getWorld() != spot.getWorld() || last.distanceSquared(spot) > 1.0) {
+                    p.teleport(spot);
+                    p.setFallDistance(0f);
+                    lastSpectatorSpot.put(id, spot.clone());
+                }
+            }
+            Chat.actionBar(p, spectateBar(game, arena));
         }
+    }
+
+    /**
+     * 街机派对换局：观战的正好是派对当前这一局的小游戏时，不结束观战，改跟派对继续看。
+     * <p>派对会通过 ArcadeBridge 暴露"正在跑 / 当前小游戏 / 派对游戏名与场地名"，
+     * 主城只管把人挂到派对的观战点上；下一局开始时派对会更新落点，tickSpectate 会继续跟随。
+     *
+     * @return true = 已改挂到街机派对，这次不要送回大厅
+     */
+    private boolean followPartyAfterRound(Player p, UUID id, String spectatedGame) {
+        String partyName = ArcadeBridge.partyGameName();
+        if (partyName == null || partyName.isBlank() || !ArcadeBridge.isPartyRunning()) {
+            return false;
+        }
+        String partyGame = plugin.getRegistry().canonicalName(partyName);
+        if (spectatedGame.equals(partyGame)) {
+            return false; // 本来就在看派对本身，交给正常的 isGameRunning 判断
+        }
+        String current = ArcadeBridge.currentGameDisplay();
+        if (current == null || !spectatedGame.equals(plugin.getRegistry().canonicalName(current))) {
+            return false; // 结束的不是派对当前这一局
+        }
+        String partyArena = ArcadeBridge.partyArenaName();
+        Location spot = spectatorSpot(partyGame, partyArena);
+        if (spot == null) {
+            // 派对还没上报落点时，退回到它任意一个正在进行的场地落点
+            for (Map.Entry<String, ArenaInfo> e : arenasOf(partyGame).entrySet()) {
+                if (e.getValue() != null && e.getValue().state() == GameState.PLAYING) {
+                    spot = spectatorSpot(partyGame, e.getKey());
+                    if (spot != null) {
+                        break;
+                    }
+                }
+            }
+        }
+        spectating.put(id, partyGame);
+        spectatingArena.put(id, partyArena == null ? "" : partyArena);
+        if (spot != null) {
+            p.teleport(spot);
+            p.setFallDistance(0f);
+            lastSpectatorSpot.put(id, spot.clone());
+        }
+        p.sendMessage(LEGACY.deserialize("&7这一局结束了，继续观战 &b" + partyName + "&7。"));
+        Chat.actionBar(p, "&7观战中：&b" + partyName + " &7｜ 输入 &e/hub &7退出");
+        return true;
+    }
+
+    /** 清掉一个玩家的观战状态（不含传送）。 */
+    private void stopSpectating(UUID id) {
+        spectating.remove(id);
+        spectatingArena.remove(id);
+        lastSpectatorSpot.remove(id);
+    }
+
+    /** 观战动作栏：游戏·场地 + 该场地最新上报的阶段信息 + 场内人数 + 退出提示。 */
+    private String spectateBar(String game, String arena) {
+        StringBuilder sb = new StringBuilder("&7观战：&b").append(game);
+        if (arena != null && !arena.isEmpty()) {
+            sb.append("&7·&f").append(arena);
+        }
+        ArenaInfo info = arena == null || arena.isEmpty() ? null : arenasOf(game).get(arena);
+        if (info != null) {
+            if (info.extra() != null && !info.extra().isEmpty()) {
+                sb.append(" &7｜ &e").append(info.extra());
+            }
+            sb.append(" &7｜ 场内 &f").append(info.players()).append(" 人");
+        } else {
+            int count = playingCount(game);
+            if (count > 0) {
+                sb.append(" &7｜ 场内 &f").append(count).append(" 人");
+            }
+        }
+        sb.append(" &7｜ 输入 &e/hub &7退出");
+        return sb.toString();
+    }
+
+    /** 该游戏处于「已加入对局」状态的在线玩家数（场地没上报时用）。 */
+    private int playingCount(String game) {
+        int count = 0;
+        for (Map.Entry<UUID, PlayerGame> e : gameMap.entrySet()) {
+            PlayerGame pg = e.getValue();
+            if (pg == null || pg.state() != GameState.PLAYING) {
+                continue;
+            }
+            if (!game.equals(plugin.getRegistry().canonicalName(pg.game()))) {
+                continue;
+            }
+            Player p = Bukkit.getPlayer(e.getKey());
+            if (p != null && p.isOnline()) {
+                count++;
+            }
+        }
+        return count;
     }
 
     /** 该游戏当前有没有正在进行的对局（菜单红色羊毛的判定口径；没有场地信息的单场游戏看玩家状态）。 */
@@ -554,6 +719,12 @@ public class HubManager implements HubService {
      */
     @Override
     public void announceJoin(String gameIdOrName, String playerName, String arenaName) {
+        // 街机派对拉人进迷你小游戏时不播"某某加入了游戏"：那不是玩家自己选的游戏，
+        // 一局派对会连着刷 3~5 条没有意义的全服播报。
+        Player joined = Bukkit.getPlayerExact(playerName);
+        if (joined != null && ArcadeBridge.isInRound(joined.getUniqueId())) {
+            return;
+        }
         GameInfo info = plugin.getRegistry().get(gameIdOrName);
         String name = info == null ? String.valueOf(gameIdOrName) : info.displayName();
         char color = info != null && info.hasColor() ? info.color() : '6';
@@ -1145,7 +1316,14 @@ public class HubManager implements HubService {
     public void clearGame(UUID player) {
         gameMap.remove(player);
         tabNameColor.remove(player);
-        spectating.remove(player);
+        stopSpectating(player);
+    }
+
+    /** 玩家当前上报的游戏显示名；不在任何游戏中返回 null。 */
+    @Override
+    public String gameOf(UUID player) {
+        PlayerGame pg = gameMap.get(player);
+        return pg == null ? null : pg.game();
     }
 
     /** 小游戏插件覆盖玩家 tab 名字颜色（如绿茵足球红/蓝队）；null/空串恢复默认。 */
@@ -1176,7 +1354,7 @@ public class HubManager implements HubService {
         return gameMap.get(id) == null;
     }
 
-    /** 每秒刷新 tab：头部按游戏分区，玩家名前缀标注等待中 / 已加入。 */
+    /** 每秒刷新 tab：头部按游戏分区、名单四列排布，玩家列表按游戏排序。 */
     public void refreshTab() {
         // 按游戏与状态收集在线玩家
         List<Player> lobby = new ArrayList<>();
@@ -1209,44 +1387,233 @@ public class HubManager implements HubService {
             }
         }
 
+        // 玩家列表里的排序号：同游戏的人挨在一起。listOrder 越大越靠前，
+        // 所以大厅给最大号，游戏按分区顺序递减（与头部展示顺序一致）。
+        Map<String, Integer> orderByGame = new LinkedHashMap<>();
+        for (int i = 0; i < keys.size(); i++) {
+            orderByGame.put(keys.get(i), (keys.size() - i) * 100);
+        }
+        int lobbyOrder = (keys.size() + 1) * 100;
+
         StringBuilder hb = new StringBuilder();
-        hb.append("&6&l========== 小游戏服 ==========\n");
-        if (!lobby.isEmpty()) {
-            hb.append("&7&l■ 大厅 &7(").append(lobby.size()).append(")\n");
-            hb.append("&7").append(lobby.stream().map(Player::getName).collect(Collectors.joining("&7, "))).append("\n");
+        String title = plugin.getConfig().getString("tab.header-title", "&6&l========== 小游戏服 ==========");
+        if (title != null && !title.isEmpty()) {
+            hb.append(title).append('\n');
         }
-        // 默认始终显示所有已登记游戏分区（每个游戏一个分区），空分区也显示（0）
-        boolean showEmpty = plugin.getConfig().getBoolean("tab.show-empty-games", true);
-        for (String game : keys) {
-            List<Player> ws = waiting.get(game);
-            List<Player> ps = playing.get(game);
-            int count = (ws == null ? 0 : ws.size()) + (ps == null ? 0 : ps.size());
-            if (count == 0 && !showEmpty) {
-                continue;
+        // 头部里的「大厅 / 游戏分区 + 玩家名」整块开关（tab.show-player-sections，默认关）
+        if (plugin.getConfig().getBoolean("tab.show-player-sections", false)) {
+            if (!lobby.isEmpty()) {
+                hb.append("&7&l■ 大厅 &7(").append(lobby.size()).append(")\n");
+                hb.append("&7").append(lobby.stream().map(Player::getName).collect(Collectors.joining("&7, "))).append("\n");
             }
-            char color = colorFor(game);
-            hb.append("&").append(color).append("&l■ ").append(game).append(" &7(").append(count).append(")\n");
-            if (ws != null && !ws.isEmpty()) {
-                hb.append("  &e[等待中] ").append(ws.stream().map(p -> nameIn(p, 'e')).collect(Collectors.joining("&7, "))).append("\n");
-            }
-            if (ps != null && !ps.isEmpty()) {
-                hb.append("  &a[已加入] ").append(ps.stream().map(p -> nameIn(p, 'a')).collect(Collectors.joining("&7, "))).append("\n");
+            // 默认始终显示所有已登记游戏分区（每个游戏一个分区），空分区也显示（0）
+            boolean showEmpty = plugin.getConfig().getBoolean("tab.show-empty-games", true);
+            for (String game : keys) {
+                List<Player> ws = waiting.get(game);
+                List<Player> ps = playing.get(game);
+                int count = (ws == null ? 0 : ws.size()) + (ps == null ? 0 : ps.size());
+                if (count == 0 && !showEmpty) {
+                    continue;
+                }
+                char color = colorFor(game);
+                hb.append("&").append(color).append("&l■ ").append(game).append(" &7(").append(count).append(")\n");
+                if (ws != null && !ws.isEmpty()) {
+                    hb.append("  &e[等待中] ").append(ws.stream().map(p -> nameIn(p, 'e')).collect(Collectors.joining("&7, "))).append("\n");
+                }
+                if (ps != null && !ps.isEmpty()) {
+                    hb.append("  &a[已加入] ").append(ps.stream().map(p -> nameIn(p, 'a')).collect(Collectors.joining("&7, "))).append("\n");
+                }
             }
         }
-        Component header = LEGACY.deserialize(hb.toString());
+        // 头部文字先缓存下来：动画任务只重发头部/底部，不重建整份名单
+        // 去掉最后一行的换行，否则 tab 会多渲染一行空白
+        if (hb.length() > 0 && hb.charAt(hb.length() - 1) == '\n') {
+            hb.setLength(hb.length() - 1);
+        }
+        headerBase = hb.toString();
+
+        // 固定格子布局：把玩家按 大厅 → 各游戏 的顺序填进槽位（其余槽位由假条目占满）
+        boolean layoutOn = tabLayout.isEnabled();
+        if (layoutOn) {
+            List<Player> ordered = new ArrayList<>(lobby);
+            for (String game : keys) {
+                List<Player> ws = waiting.get(game);
+                if (ws != null) {
+                    ordered.addAll(ws);
+                }
+                List<Player> ps = playing.get(game);
+                if (ps != null) {
+                    ordered.addAll(ps);
+                }
+            }
+            tabLayout.apply(ordered);
+        }
 
         for (Player p : Bukkit.getOnlinePlayers()) {
             PlayerGame pg = gameMap.get(p.getUniqueId());
             String name = p.getName();
+            int order = lobbyOrder;
+            String ping = pingTag(p);
             if (pg == null) {
-                p.playerListName(LEGACY.deserialize("&7" + name));
-            } else if (pg.state() == GameState.WAITING) {
-                p.playerListName(LEGACY.deserialize("&e[等待中·" + pg.game() + "] " + coloredName(p)));
+                p.playerListName(LEGACY.deserialize("&7" + name + ping));
             } else {
-                p.playerListName(LEGACY.deserialize("&a[已加入·" + pg.game() + "] " + coloredName(p)));
+                Integer gameOrder = orderByGame.get(pg.game());
+                if (gameOrder != null) {
+                    order = gameOrder;
+                }
+                if (pg.state() == GameState.WAITING) {
+                    boolean ready = ReadyItems.isReady(p.getUniqueId());
+                    String stateColor = ready ? "&b" : "&e";
+                    p.playerListName(LEGACY.deserialize(stateColor + "[" + (ready ? "已准备" : "未准备")
+                            + "·&" + colorFor(pg.game()) + pg.game() + stateColor + "] " + coloredName(p) + ping));
+                } else if (ArcadeBridge.isInRound(p.getUniqueId())) {
+                    p.playerListName(LEGACY.deserialize("&6[游玩中·&e街机派对&6] " + coloredName(p) + ping));
+                } else {
+                    p.playerListName(LEGACY.deserialize("&a[已加入·&" + colorFor(pg.game()) + pg.game()
+                            + "&a] " + coloredName(p) + ping));
+                }
             }
-            p.sendPlayerListHeaderAndFooter(header, Component.empty());
+            if (!layoutOn) {
+                p.setPlayerListOrder(order);
+            }
         }
+        sendHeaderFooter(headerBase);
+    }
+
+    /** 玩家名字后面的延迟数字（`tab.show-ping`）。 */
+    private String pingTag(Player p) {
+        if (!plugin.getConfig().getBoolean("tab.show-ping", true)) {
+            return "";
+        }
+        int ping = Math.max(0, p.getPing());
+        char color = ping < 100 ? 'a' : ping < 200 ? 'e' : ping < 400 ? '6' : 'c';
+        return " &8[&" + color + ping + "ms&8]";
+    }
+
+    /** 只重发头部/底部（动画任务用，不重建玩家列表）。 */
+    private void sendHeaderFooter(String base) {
+        TabStats stats = tabStats();
+        List<String> headerExtra = configLines("tab.header-extra");
+        List<String> footerLines = configLines("tab.footer");
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            String head = (headerExtra.isEmpty() ? "" : fillLines(headerExtra, p, stats) + '\n') + fill(base, p, stats);
+            Component header = LEGACY.deserialize(head);
+            Component footer = footerLines.isEmpty()
+                    ? Component.empty()
+                    : LEGACY.deserialize(fillLines(footerLines, p, stats));
+            p.sendPlayerListHeaderAndFooter(header, footer);
+        }
+    }
+
+    /** 每秒推进动画帧；任何一帧变化就重发头部/底部。 */
+    public void tickTabAnimations() {
+        if (animations.isEmpty() || headerBase == null) {
+            return;
+        }
+        boolean changed = false;
+        for (Animation animation : animations.values()) {
+            if (++animation.tick >= animation.interval) {
+                animation.tick = 0;
+                animation.frame++;
+                changed = true;
+            }
+        }
+        if (changed) {
+            sendHeaderFooter(headerBase);
+        }
+    }
+
+    /** 从配置读 `tab.animations`（启动与 /hub reload 时调用）。 */
+    public void reloadTabAnimations() {
+        animations.clear();
+        var section = plugin.getConfig().getConfigurationSection("tab.animations");
+        if (section == null) {
+            return;
+        }
+        for (String name : section.getKeys(false)) {
+            var one = section.getConfigurationSection(name);
+            if (one == null) {
+                continue;
+            }
+            List<String> frames = new ArrayList<>(one.getStringList("frames"));
+            if (frames.isEmpty()) {
+                continue;
+            }
+            animations.put(name, new Animation(Math.max(1, one.getInt("interval", 10)), frames));
+        }
+    }
+
+    /** tab 头部/底部用到的实时数据（每秒刷新一次）。 */
+    private record TabStats(String time, String date, int online, int max,
+                            long usedMb, long maxMb, String tps) {
+    }
+
+    private TabStats tabStats() {
+        Runtime rt = Runtime.getRuntime();
+        long used = (rt.totalMemory() - rt.freeMemory()) / 1048576L;
+        long max = rt.maxMemory() / 1048576L;
+        double tps = 20.0;
+        double[] recent = Bukkit.getTPS();
+        if (recent.length > 0) {
+            tps = Math.min(20.0, recent[0]);
+        }
+        return new TabStats(
+                java.time.LocalTime.now().format(java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss")),
+                java.time.LocalDate.now().format(java.time.format.DateTimeFormatter.ofPattern("MM-dd")),
+                Bukkit.getOnlinePlayers().size(),
+                Bukkit.getMaxPlayers(),
+                used, max,
+                String.format(java.util.Locale.ROOT, "%.1f", tps));
+    }
+
+    private String fillLines(List<String> lines, Player player, TabStats stats) {
+        StringBuilder sb = new StringBuilder();
+        for (String line : lines) {
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            sb.append(fill(line, player, stats));
+        }
+        return sb.toString();
+    }
+
+    private String fill(String line, Player player, TabStats stats) {
+        String out = line
+                .replace("{time}", stats.time())
+                .replace("{date}", stats.date())
+                .replace("{online}", String.valueOf(stats.online()))
+                .replace("{max}", String.valueOf(stats.max()))
+                .replace("{mem-used}", String.valueOf(stats.usedMb()))
+                .replace("{mem-max}", String.valueOf(stats.maxMb()))
+                .replace("{tps}", stats.tps());
+        if (out.contains("{ping}")) {
+            out = out.replace("{ping}", String.valueOf(player == null ? 0 : player.getPing()));
+        }
+        for (Map.Entry<String, Animation> entry : animations.entrySet()) {
+            if (out.contains("{anim:")) {
+                out = out.replace("{anim:" + entry.getKey() + "}", entry.getValue().current());
+            }
+        }
+        return out;
+    }
+
+    /** 读一组文本行（YAML 字符串或字符串列表都认；空值 = 没有）。 */
+    private List<String> configLines(String path) {
+        Object raw = plugin.getConfig().get(path);
+        List<String> out = new ArrayList<>();
+        if (raw instanceof List<?> list) {
+            for (Object o : list) {
+                if (o != null) {
+                    out.add(String.valueOf(o));
+                }
+            }
+        } else if (raw != null) {
+            String s = String.valueOf(raw);
+            if (!s.isEmpty()) {
+                out.addAll(List.of(s.split("\n", -1)));
+            }
+        }
+        return out;
     }
 
     /** 分区名单里的名字：有 tab 颜色覆盖用覆盖色，否则用分区默认色。 */

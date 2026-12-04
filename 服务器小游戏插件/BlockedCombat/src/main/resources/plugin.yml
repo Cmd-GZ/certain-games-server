@@ -1,0 +1,25 @@
+name: BlockedCombat
+version: '1.0.0'
+main: com.blockedcombat.BlockedCombatPlugin
+api-version: '1.21'
+description: 惊天矿工团：随机方块竞技场里挖矿、发育、混战
+depend: [MiniGameLib, HubCore]
+softdepend: [GameWorlds]
+
+# ===== 给主城插件（HubCore）的标记：自动登记到 tab / 播报 =====
+minigame-game: true
+minigame:
+  name: 惊天矿工团
+  icon: IRON_PICKAXE
+  color: '6'
+
+commands:
+  blockedcombat:
+    description: 惊天矿工团小游戏
+    usage: /bc help
+    aliases: [bc, kbg]
+permissions:
+  bc.use:
+    default: true
+  bc.admin:
+    default: op

@@ -5,6 +5,7 @@ import com.example.playertitles.command.TitlesCommand;
 import com.example.playertitles.gui.MenuListener;
 import com.example.playertitles.input.ChatInput;
 import com.example.playertitles.listener.ChatListener;
+import com.example.playertitles.listener.DonorAnvilListener;
 import com.example.playertitles.listener.MenuItemListener;
 import com.example.playertitles.listener.PlayerConnectionListener;
 import java.util.UUID;
@@ -32,6 +33,7 @@ public final class PlayerTitlesPlugin extends JavaPlugin implements TitleProvide
         getServer().getServicesManager().register(TitleProvider.class, this, this, ServicePriority.Normal);
 
         getServer().getPluginManager().registerEvents(new ChatListener(this), this);
+        getServer().getPluginManager().registerEvents(new DonorAnvilListener(this), this);
         getServer().getPluginManager().registerEvents(new MenuItemListener(this), this);
         getServer().getPluginManager().registerEvents(new PlayerConnectionListener(this), this);
         getServer().getPluginManager().registerEvents(new MenuListener(this), this);
@@ -68,7 +70,8 @@ public final class PlayerTitlesPlugin extends JavaPlugin implements TitleProvide
     @Override
     public @Nullable Component getTitleComponent(UUID playerId) {
         Title title = titleManager.getTitle(playerId);
-        return title == null ? null : title.bracketedComponent();
+        return title == null ? null
+                : title.bracketedComponent(titleManager.ownsPlated(playerId, title.id()));
     }
 
     @Override
@@ -77,5 +80,65 @@ public final class PlayerTitlesPlugin extends JavaPlugin implements TitleProvide
         if (player != null && player.isOnline()) {
             titleManager.applyNametag(player);
         }
+    }
+
+    @Override
+    public boolean grant(UUID playerId, String titleId) {
+        return titleManager.grant(playerId, titleId);
+    }
+
+    @Override
+    public boolean grantOrCreate(UUID playerId, String titleId,
+                                 String name, String color, String description) {
+        return titleManager.grantOrCreate(playerId, titleId, name, color, description);
+    }
+
+    @Override
+    public boolean grantOrCreate(UUID playerId, String titleId, String name, String color,
+                                 String description, boolean visible) {
+        return titleManager.grantOrCreate(playerId, titleId, name, color, description, visible);
+    }
+
+    @Override
+    public boolean owns(UUID playerId, String titleId) {
+        return titleManager.owns(playerId, titleId);
+    }
+
+    @Override
+    public boolean ownsPlated(UUID playerId, String titleId) {
+        return titleManager.ownsPlated(playerId, titleId);
+    }
+
+    @Override
+    public boolean plate(UUID playerId, String titleId) {
+        return titleManager.plate(playerId, titleId);
+    }
+
+    @Override
+    public boolean grantOrCreatePlated(UUID playerId, String titleId,
+                                       String name, String color, String description,
+                                       String platedName, String platedDescription) {
+        return titleManager.grantOrCreatePlated(playerId, titleId, name, color, description,
+                platedName, platedDescription);
+    }
+
+    @Override
+    public boolean revoke(UUID playerId, String titleId) {
+        if (playerId == null || titleId == null || titleManager.getTitle(titleId) == null) {
+            return false;
+        }
+        titleManager.revoke(playerId, titleId);
+        return true;
+    }
+
+    @Override
+    public boolean ensureTitle(String titleId, String name, String color, String description) {
+        return titleManager.ensureTitle(titleId, name, color, description);
+    }
+
+    @Override
+    public boolean ensureTitle(String titleId, String name, String color, String description,
+                               boolean visible) {
+        return titleManager.ensureTitle(titleId, name, color, description, visible);
     }
 }

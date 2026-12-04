@@ -27,6 +27,8 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.scoreboard.Scoreboard;
+import org.bukkit.scoreboard.Team;
 import org.bukkit.util.Vector;
 
 import java.io.File;
@@ -65,6 +67,7 @@ public final class ArrowRainManager {
 
     public static final String GAME = "万箭齐发";
     public static final String ARENA = "主场地";
+    private static final String NO_COLLIDE_TEAM = "arrowrain_nocollide";
 
     public enum State {
         WAITING, RUNNING, ENDING
@@ -113,6 +116,8 @@ public final class ArrowRainManager {
     private int phaseTicks;
     private int lastPhaseSecond = -1;
     private boolean soloTest;
+    private int arrowsSpawned;
+    private int arrowHits;
 
     public ArrowRainManager(ArrowRainPlugin plugin) {
         this(plugin, ARENA);
@@ -664,6 +669,8 @@ public final class ArrowRainManager {
         phase = Phase.RAIN;
         phaseTicks = rainSeconds() * 20;
         lastPhaseSecond = -1;
+        arrowsSpawned = 0;
+        arrowHits = 0;
         broadcastGame("&c&l箭雨来了！&f快躲到半砖下面！");
         World world = arena.world();
         if (world != null) {
@@ -673,6 +680,10 @@ public final class ArrowRainManager {
 
     private void endRain() {
         removeArrows();
+        if (plugin.getConfig().getBoolean("debug-rain", false)) {
+            plugin.getLogger().info("[万箭齐发] 第 " + round + " 回合箭雨：发射 " + arrowsSpawned
+                    + " 支，自检命中 " + arrowHits + " 次，存活 " + playing.size());
+        }
         phase = Phase.GAP;
         phaseTicks = gapSeconds() * 20;
         lastPhaseSecond = -1;
@@ -763,66 +774,15 @@ public final class ArrowRainManager {
         double speed = Math.max(0.3, cfgDouble("rain.arrow-speed", 1.2));
         Location from = new Location(world, x, arena.groundY() + height, z);
         Arrow arrow = world.spawn(from, Arrow.class, entity -> {
-            entity.setShooter(null);
-            entity.setDamage(0);
-            entity.setKnockbackStrength(0);
-            entity.setCritical(false);
             entity.setPickupStatus(AbstractArrow.PickupStatus.DISALLOWED);
             entity.setPersistent(false);
             entity.setSilent(true);
         });
         arrow.setVelocity(new Vector(0, -speed, 0));
         rainArrows.add(arrow.getUniqueId());
+        arrowsSpawned++;
     }
 
-
-    // ---------- 玩家之间的挤压（上游 1.0.3） ----------
-
-    /** `setCollidable(false)` 管不到客户端侧的玩家挤压，必须靠计分板队伍的 COLLISION_RULE。 */
-    private static final String NO_COLLIDE_TEAM = "arrowrain_nocollide";
-
-    private void applyNoCollision(Player player) {
-        if (player == null || !player.isOnline()) {
-            return;
-        }
-        var main = Bukkit.getScoreboardManager().getMainScoreboard();
-        noCollisionTeam(main, player);
-        var current = player.getScoreboard();
-        if (current != null && current != main) {
-            noCollisionTeam(current, player);
-        }
-    }
-
-    private void noCollisionTeam(org.bukkit.scoreboard.Scoreboard board, Player player) {
-        if (board == null) {
-            return;
-        }
-        var team = board.getTeam(NO_COLLIDE_TEAM);
-        if (team == null) {
-            team = board.registerNewTeam(NO_COLLIDE_TEAM);
-        }
-        team.setOption(org.bukkit.scoreboard.Team.Option.COLLISION_RULE,
-                org.bukkit.scoreboard.Team.OptionStatus.NEVER);
-        team.addEntry(player.getName());
-    }
-
-    private void clearNoCollision(Player player) {
-        if (player == null) {
-            return;
-        }
-        var main = Bukkit.getScoreboardManager().getMainScoreboard();
-        var team = main.getTeam(NO_COLLIDE_TEAM);
-        if (team != null) {
-            team.removeEntry(player.getName());
-        }
-        var current = player.getScoreboard();
-        if (current != null && current != main) {
-            var t2 = current.getTeam(NO_COLLIDE_TEAM);
-            if (t2 != null) {
-                t2.removeEntry(player.getName());
-            }
-        }
-    }
 
     // ---------- 掩体 ----------
 
@@ -1011,7 +971,17 @@ public final class ArrowRainManager {
                 for (UUID id : winners) {
                     recordFirst(id);
                 }
-                ArcadeBridge.report("arrowrain", new ArrayList<>(winners), List.of(), List.of());
+                // 淘汰顺序（LinkedHashSet）：最后被淘汰的算第二、倒数第二算第三，和 TntRun / 色盲派对一致
+                List<UUID> seconds = new ArrayList<>();
+                List<UUID> thirds = new ArrayList<>();
+                List<UUID> order = new ArrayList<>(eliminated);
+                if (order.size() >= 1) {
+                    seconds.add(order.get(order.size() - 1));
+                }
+                if (order.size() >= 2) {
+                    thirds.add(order.get(order.size() - 2));
+                }
+                ArcadeBridge.report("arrowrain", new ArrayList<>(winners), seconds, thirds);
             }
         }
         updateSidebar();
@@ -1094,8 +1064,50 @@ public final class ArrowRainManager {
 
     // ---------- 玩家状态 / 道具 ----------
 
-    private void clearPlayer(Player player) {
-        player.getInventory().clear();
+    /** 玩家之间的挤压由计分板队伍的 COLLISION_RULE 控制（客户端生效），setCollidable 管不到。 */
+    private void applyNoCollision(Player player) {
+        if (player == null || !player.isOnline()) {
+            return;
+        }
+        Scoreboard main = Bukkit.getScoreboardManager().getMainScoreboard();
+        noCollisionTeam(main, player);
+        Scoreboard current = player.getScoreboard();
+        if (current != null && current != main) {
+            noCollisionTeam(current, player);
+        }
+    }
+
+    private void noCollisionTeam(Scoreboard board, Player player) {
+        Team team = board.getTeam(NO_COLLIDE_TEAM);
+        if (team == null) {
+            team = board.registerNewTeam(NO_COLLIDE_TEAM);
+        }
+        team.setOption(Team.Option.COLLISION_RULE, Team.OptionStatus.NEVER);
+        if (!team.hasEntry(player.getName())) {
+            team.addEntry(player.getName());
+        }
+    }
+
+    private void clearNoCollision(Player player) {
+        if (player == null) {
+            return;
+        }
+        Scoreboard main = Bukkit.getScoreboardManager().getMainScoreboard();
+        removeFromNoCollision(main, player.getName());
+        Scoreboard current = player.getScoreboard();
+        if (current != null && current != main) {
+            removeFromNoCollision(current, player.getName());
+        }
+    }
+
+    private void removeFromNoCollision(Scoreboard board, String name) {
+        Team team = board.getTeam(NO_COLLIDE_TEAM);
+        if (team != null) {
+            team.removeEntry(name);
+        }
+    }
+
+    private void clearPlayer(Player player) {        player.getInventory().clear();
         player.getInventory().setArmorContents(new ItemStack[4]);
         player.getActivePotionEffects().forEach(effect -> player.removePotionEffect(effect.getType()));
         player.setGlowing(false);
@@ -1111,7 +1123,10 @@ public final class ArrowRainManager {
     }
 
     private void giveWaitItems(Player player) {
-        player.getInventory().setItem(waitSlot("return", 8), waitItem(returnKey, "return", Material.RED_BED));
+        if (!com.hub.room.GameDelegation.includesPlayer(player.getUniqueId())) {
+            player.getInventory().setItem(waitSlot("return", 8), waitItem(returnKey, "return", Material.RED_BED));
+        }
+        countdown.giveReadyItem(player);
         if (player.hasPermission("arrowrain.admin")) {
             player.getInventory().setItem(waitSlot("start", 4), waitItem(startKey, "start", Material.PAPER));
         }
@@ -1266,6 +1281,13 @@ public final class ArrowRainManager {
         liveSidebar.update(sidebarKey,
                 plugin.getConfig().getString("sidebar.title", "&e&l万箭齐发 · 存活"),
                 new ArrayList<>(viewers), lines);
+        // LiveSidebar 会给玩家换计分板；换完再挂一次无碰撞队伍，否则客户端又恢复挤压
+        for (UUID id : playing) {
+            Player player = Bukkit.getPlayer(id);
+            if (player != null) {
+                applyNoCollision(player);
+            }
+        }
     }
 
     private void reportArena() {

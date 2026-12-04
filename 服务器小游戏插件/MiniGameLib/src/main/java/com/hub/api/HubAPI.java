@@ -1,10 +1,15 @@
 package com.hub.api;
 
 import com.hub.diagnostics.Failures;
+import com.hub.voice.VoiceChat;
+import org.bukkit.Bukkit;
+import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -60,6 +65,8 @@ public final class HubAPI {
         if (s != null) {
             s.setGame(player, gameName);
         }
+        // 所有等待室统一接入主城公共语音组；真正开局时由 setPlaying 移出
+        VoiceChat.joinHub(player);
     }
 
     /** 游戏正式开始，玩家已加入对局（tab 显示 [已加入·游戏名]）。 */
@@ -68,6 +75,8 @@ public final class HubAPI {
         if (s != null) {
             s.setPlaying(player, gameName);
         }
+        // 真正开局：离开主城公共组；整局共享公共组的游戏会在 setPlaying 之后自己 joinHub
+        VoiceChat.leaveHub(player);
     }
 
     /** 设置玩家在某游戏中的状态：WAITING = 等待中，PLAYING = 已加入。 */
@@ -84,6 +93,59 @@ public final class HubAPI {
         if (s != null) {
             s.clearGame(player);
         }
+    }
+
+    /** 玩家当前上报的游戏名；不在任何游戏中返回 null（主城缺席时同样返回 null）。 */
+    public static String gameOf(UUID player) {
+        HubService s = service;
+        return s == null ? null : s.gameOf(player);
+    }
+
+    /** 玩家是否正在主城观战（旧版主城没有观战功能时返回 false）。 */
+    public static boolean isSpectating(UUID player) {
+        HubService s = service;
+        return s != null && s.isSpectating(player);
+    }
+
+    /**
+     * 参赛者附近正在观战的主城玩家（旁观模式、与任一参赛者同世界且距离不超过 radius 格）。
+     * <p>
+     * 游戏把这些玩家一并加进自己 HUD 的观众名单，观战者就能看到和局内玩家一样的对局信息。
+     */
+    public static List<UUID> spectatorsNear(Collection<UUID> participants, double radius) {
+        if (participants == null || participants.isEmpty()) {
+            return List.of();
+        }
+        List<Player> anchors = new ArrayList<>();
+        for (UUID id : participants) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline()) {
+                anchors.add(p);
+            }
+        }
+        if (anchors.isEmpty()) {
+            return List.of();
+        }
+        double limit = Math.max(0, radius);
+        double limitSq = limit * limit;
+        List<UUID> out = new ArrayList<>();
+        for (Player p : Bukkit.getOnlinePlayers()) {
+            UUID id = p.getUniqueId();
+            if (participants.contains(id) || p.getGameMode() != GameMode.SPECTATOR
+                    || !isSpectating(id)) {
+                continue;
+            }
+            for (Player anchor : anchors) {
+                if (anchor.getWorld() != p.getWorld()) {
+                    continue;
+                }
+                if (p.getLocation().distanceSquared(anchor.getLocation()) <= limitSq) {
+                    out.add(id);
+                    break;
+                }
+            }
+        }
+        return out;
     }
 
     /**
@@ -161,6 +223,12 @@ public final class HubAPI {
         if (s != null) {
             s.setArenaSpectator(gameName, arenaName, location);
         }
+    }
+
+    /** 读某场地的观战落点；没上报过返回 null。 */
+    public static Location getArenaSpectator(String gameName, String arenaName) {
+        HubService s = service;
+        return s == null ? null : s.getArenaSpectator(gameName, arenaName);
     }
 
     /** 场地被删除时通知主城移除其菜单状态。 */

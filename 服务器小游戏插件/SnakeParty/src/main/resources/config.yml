@@ -62,6 +62,25 @@ plate:
     - BLACK
     - LIGHT_GRAY
 
+# ---------- 缩圈 ----------
+# 开局一段时间后，场地边界向地图中心收缩；越过红色边界直接淘汰
+shrink:
+  # false = 不缩圈（老玩法）
+  enabled: true
+  # 开局后多少秒开始收缩
+  start-seconds: 45
+  # 从初始半径收缩到 min-radius 用多少秒
+  duration-seconds: 60
+  # 最小半径（半边长，格）：不会缩到比这个更小
+  min-radius: 3.0
+  # true = 用场地所在世界的世界边界做收缩墙（客户端自带的红/蓝边界，最明显）
+  # 注意：世界边界是整个世界的；开局会保存原大小，本局结束/停服自动还原
+  world-border: true
+  # 世界边界比淘汰半径再外扩多少格（留空间让玩家“越过边界”才被淘汰）
+  border-margin: 1.0
+  # 旧的红色粉尘边界（world-border 关闭时可用，默认关）
+  particles: false
+
 # ---------- 场地 ----------
 # 用指令设置，不要手写坐标；设置完成后 /snake save
 arena:

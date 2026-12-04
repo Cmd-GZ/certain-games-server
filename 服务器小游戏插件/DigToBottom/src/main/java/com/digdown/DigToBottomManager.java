@@ -296,6 +296,17 @@ public class DigToBottomManager {
 
     // ---------- 加载 / 保存 ----------
 
+    /** 有没有玩家在场（等待室也算）—— /dig reload 的判定。 */
+    public boolean hasPlayers() {
+        return !playerArena.isEmpty();
+    }
+
+    /** reload：重读 config.yml 的数值项；场地 / 告示牌等结构仍以启动时载入的为准。 */
+    public void reload() {
+        plugin.reloadConfig();
+        debugBreak = plugin.getConfig().getBoolean("debug-break-logs", true);
+    }
+
     public void load() {
         startCountdown();
         ConfigurationSection sec = plugin.getConfig().getConfigurationSection("arenas");
@@ -307,6 +318,15 @@ public class DigToBottomManager {
         data = PlayerStats.load(NAMESPACE, new File(plugin.getDataFolder(), "data.yml"));
         debugBreak = plugin.getConfig().getBoolean("debug-break-logs", true);
         plugin.getLogger().info("已载入 " + arenas.size() + " 个场。");
+        // 实际人数上限 = min(坑位数, max-players)：坑位是实打实的柱子，改配置也坐不下更多
+        int globalMax = Math.max(1, plugin.getConfig().getInt("max-players", 8));
+        for (DigToBottomArena a : arenas.values()) {
+            if (a.getLanes() < globalMax) {
+                plugin.getLogger().info("场 " + a.getName() + " 坑位数 " + a.getLanes()
+                        + " 小于 max-players " + globalMax + "，实际最多只能进 " + a.getLanes()
+                        + " 人；想扩容请 /dig lanes " + globalMax + " 后重新 /dig build。");
+            }
+        }
         warnSpawnProtection();
 
         // 等 HubCore 注册表准备好后再上报，避免首启时游戏名还没登记
@@ -885,7 +905,8 @@ public class DigToBottomManager {
             rejectJoin(p, arenaName, "&c柱高配置改过了（场内玻璃还是 &e" + a.getBuiltHeight() + " &c格），请 OP 重新 &e/dig build&c。");
             return false;
         }
-        int max = Math.max(1, Math.min(a.getLanes(), plugin.getConfig().getInt("max-players", 8)));
+        int globalMax = Math.max(1, plugin.getConfig().getInt("max-players", 8));
+        int max = Math.max(1, Math.min(a.getLanes(), globalMax));
         if (a.totalPlayers() >= max) {
             rejectJoin(p, arenaName, "&c人数已满（坑位 &e" + a.getLanes() + "&c，人数上限 &e" + max + "&c）。");
             return false;
@@ -916,6 +937,7 @@ public class DigToBottomManager {
         p.setVelocity(new Vector(0, 0, 0));
         HubAPI.setGame(id, GAME);
         giveLeaveBed(p);
+        wait(a).giveReadyItem(p);
         if (p.isOp()) {
             giveStartPaper(p);
         }
@@ -1542,6 +1564,9 @@ public class DigToBottomManager {
     }
 
     public void giveLeaveBed(Player p) {
+        if (com.hub.room.GameDelegation.includesPlayer(p.getUniqueId())) {
+            return;
+        }
         ItemStack bed = new ItemStack(Material.RED_BED);
         ItemMeta meta = bed.getItemMeta();
         if (meta != null) {

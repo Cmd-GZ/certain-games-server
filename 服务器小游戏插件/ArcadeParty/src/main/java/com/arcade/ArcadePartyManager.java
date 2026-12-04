@@ -6,7 +6,7 @@ import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.session.EndReason;
 import com.hub.util.Chat;
-import com.hub.util.StartCountdown;
+import com.hub.util.SpectatorHud;
 import com.hub.util.WaitCountdown;
 import org.bukkit.Bukkit;
 import org.bukkit.Color;
@@ -36,6 +36,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -384,6 +385,11 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         return Math.max(30, Math.min(7200, cfgInt("round-timeout-seconds", 600)));
     }
 
+    /** 一局结束后先展示前三名多少秒，再进入下一局（0 = 立即进入）。 */
+    private int roundEndDelaySeconds() {
+        return Math.max(0, Math.min(30, cfgInt("round-end-delay-seconds", 3)));
+    }
+
     private int starFirst() {
         return Math.max(0, Math.min(10, cfgInt("party.stars.first", 3)));
     }
@@ -421,6 +427,10 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         party().stars.clear();
         party().selected.clear();
         ArcadeBridge.register(this);
+        if (freezeSweepTask != null) {
+            freezeSweepTask.cancel();
+        }
+        freezeSweepTask = Bukkit.getScheduler().runTaskTimer(plugin, this::sweepFreezeFlight, 40L, 5L);
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             HubAPI.registerGame(GAME, GAME, "FIREWORK_ROCKET", "e");
             reportArena();
@@ -448,8 +458,6 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             }
         } finally {
             shuttingDown = false;
-            StartCountdown.setGloballySuppressed(false);
-            WaitCountdown.setGloballySuppressed(false);
             ArcadeBridge.unregister(this);
             saveSettings();
         }
@@ -578,6 +586,18 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         changed |= setDefault("games.arrowrain.max-players", 16);
         changed |= setDefault("games.arrowrain.join-command", "arrowrain join");
         changed |= setDefault("games.arrowrain.start-command", "arrowrain start");
+        changed |= setDefault("games.redlight.display", "一二三木头人");
+        changed |= setDefault("games.redlight.enabled", true);
+        changed |= setDefault("games.redlight.arena-aware", false);
+        changed |= setDefault("games.redlight.max-players", 16);
+        changed |= setDefault("games.redlight.join-command", "redlight join");
+        changed |= setDefault("games.redlight.start-command", "redlight start");
+        changed |= setDefault("games.seatgrab.display", "抢位占座");
+        changed |= setDefault("games.seatgrab.enabled", false);
+        changed |= setDefault("games.seatgrab.arena-aware", false);
+        changed |= setDefault("games.seatgrab.max-players", 16);
+        changed |= setDefault("games.seatgrab.join-command", "seatgrab join");
+        changed |= setDefault("games.seatgrab.start-command", "seatgrab start");
         // 1.0.3：多场地游戏改用带 {arena} 的命令；旧配置一次性迁移
         if (plugin.getConfig().getInt("config-version", 0) < 1) {
             plugin.getConfig().set("games.digtobottom.arena-aware", true);
@@ -1047,8 +1067,6 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         }
         party().roundIndex = 0;
         party().state = State.TRANSITION;
-        StartCountdown.setGloballySuppressed(true);
-        WaitCountdown.setGloballySuppressed(true);
 
         for (UUID id : party().playing) {
             Player p = Bukkit.getPlayer(id);
@@ -1156,8 +1174,15 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             addStars(id, starSpectatorBonus());
             Player p = Bukkit.getPlayer(id);
             if (p != null) {
+                // 观战者整场派对都保持旁观模式：以前这里 normalizePlayer 会把人切回生存，
+                // 看起来就是"一局结束就被踢出观战"。下一局开始时再由 syncPartySpectators 送去场地。
+                preparePartySpectator(p);
+                // 上一局结算会 HubAPI.clearGame(id) 把归属清空，这里补回"街机派对"：
+                // 下一个游戏靠它判断这局是不是派对拉进来的（例：轰炸区别自己回城）
+                HubAPI.setPlaying(id, GAME);
                 p.teleport(lobby != null ? lobby : p.getLocation());
-                Chat.send(p, "&7本局人数超出上限，你在旁观，补偿 &e" + starSpectatorBonus() + " &7颗星。");
+                Chat.send(p, "&7本局你旁观，补偿 &e" + starSpectatorBonus() + " &7颗星；"
+                        + "下一局开始时自动传送到场地观战。");
             }
         }
 
@@ -1433,6 +1458,86 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         }
     }
 
+    /** 主城 tab 用：对局进行中的人显示成「街机派对」，不显示具体是哪个迷你小游戏。 */
+    @Override
+    public boolean isInRound(UUID player) {
+        return state != State.WAITING && player != null && playing.contains(player);
+    }
+
+    /** 主城观战用：派对是不是正在跑（等待室阶段不算）。 */
+    @Override
+    public boolean isPartyRunning() {
+        return state != State.WAITING;
+    }
+
+    /** 主城观战用：这一局正在玩的小游戏显示名；不在对局中返回 null。 */
+    @Override
+    public String currentGameDisplay() {
+        if (state != State.ROUND || currentGameKey == null || currentGameKey.isEmpty()) {
+            return null;
+        }
+        return displayOf(currentGameKey);
+    }
+
+    /** 主城观战用：派对在服务端注册表里的游戏名。 */
+    @Override
+    public String partyGameName() {
+        return GAME;
+    }
+
+    /** 主城观战用：派对上报观战落点时用的场地名。 */
+    @Override
+    public String partyArenaName() {
+        return ARENA;
+    }
+
+    /**
+     * 观战者跟着每一局走：把派对的观战落点指向当前迷你小游戏的落点（主城的外部观战者据此跟过去），
+     * 并把本局人数超限、坐在旁边看的派对玩家传送到同一个点。
+     * <p>非多场地小游戏（记忆翻牌 / One Shot 等）没有 currentArena，用空场地名取它上报的整场落点。
+     */
+    private void syncPartySpectators() {
+        if (state != State.ROUND || currentGameKey == null) {
+            spectatorSyncTries = 0;
+            return;
+        }
+        String targetArena = currentArena == null ? "" : currentArena;
+        Location spot = HubAPI.getArenaSpectator(displayOf(currentGameKey), targetArena);
+        if (spot == null && spectatorSyncTries < 10) {
+            // 小游戏可能还没上报观战落点：每秒重试，最多 10 秒
+            spectatorSyncTries++;
+            Bukkit.getScheduler().runTaskLater(plugin, this::syncPartySpectators, 20L);
+            return;
+        }
+        spectatorSyncTries = 0;
+        if (spot == null) {
+            return;
+        }
+        HubAPI.setArenaSpectator(GAME, ARENA, spot);
+        for (UUID id : transitionSpectators) {
+            Player p = Bukkit.getPlayer(id);
+            if (p == null || !p.isOnline()) {
+                continue;
+            }
+            p.teleport(spot);
+            p.setFallDistance(0f);
+            preparePartySpectator(p);
+        }
+    }
+
+    /** 把派对内的观战者固定在旁观模式（可飞行、无伤、不给道具），切局时不会掉回生存。 */
+    private void preparePartySpectator(Player p) {
+        p.getInventory().clear();
+        p.setGameMode(GameMode.SPECTATOR);
+        p.setAllowFlight(true);
+        p.setInvisible(false);
+        p.setInvulnerable(true);
+        p.setHealth(20);
+        p.setFoodLevel(20);
+        p.setFireTicks(0);
+        p.setFallDistance(0f);
+    }
+
     private void finishRound(List<UUID> firsts, List<UUID> seconds, List<UUID> thirds) {
         if (party().roundResolved) {
             return;
@@ -1570,7 +1675,14 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
 
             @Override
             public void run() {
-                withParty(podiumP, this::tickPodium);
+                withParty(podiumP, () -> {
+                    try {
+                        tickPodium();
+                    } catch (RuntimeException ex) {
+                        com.hub.diagnostics.Failures.recordAndWarn("ArcadeParty.颁奖", ex);
+                        endParty(EndReason.ABORT, null);
+                    }
+                });
             }
 
             private void tickPodium() {
@@ -1586,6 +1698,9 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
                     stage = 3;
                 } else if (stage == 3 && tick >= 420) {
                     // 三个人都揭晓完：先公布结果，再留一段时间让观众看前三名
+                    stage = 4;
+                    podiumP.podiumTask.cancel();
+                    podiumP.podiumTask = null;
                     announcePodiumResults();
                     int delay = endDelaySeconds();
                     if (delay > 0) {
@@ -1596,7 +1711,6 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
                     } else {
                         endParty(EndReason.ROUND_END, null);
                     }
-                    stage = 4;
                 }
             }
         }, 1L, 1L);
@@ -1723,8 +1837,6 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         party().roundResolved = false;
         party().roundIndex = 0;
         cancelTasks();   // 取消并清空所有任务字段（party().endTask/party().podiumTask/party().transitionTask/party().timeoutTask/party().guardTask）
-        StartCountdown.setGloballySuppressed(false);
-        WaitCountdown.setGloballySuppressed(false);
         party().state = State.WAITING;
         party().session = null;
         if (announce) {
@@ -1789,6 +1901,12 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
                 sidebarObjective.getScore(entry).setScore(starsOf(id));
             }
         }
+        for (UUID id : spectatorHud.viewers("arcadeparty", playing, 96.0)) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline() && !p.getScoreboard().equals(sidebar)) {
+                p.setScoreboard(sidebar);
+            }
+        }
     }
 
     private void restoreAllSidebar() {
@@ -1829,6 +1947,45 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     /** 颁奖台上还没揭晓的玩家不能移动。 */
     public boolean isPodiumFrozen(Player player) {
         return player != null && party().podiumFrozen.contains(player.getUniqueId());
+    }
+
+    // ---------- 冻结期间的临时飞行权限 ----------
+
+    /** 冻结中的玩家每次移动时调用：站半空时临时允许飞行，避免被服务端当成开挂踢出。 */
+    public void onFrozenMove(Player player) {
+        if (player == null || player.getAllowFlight()) {
+            return;
+        }
+        player.setAllowFlight(true);
+        freezeFlight.add(player.getUniqueId());
+    }
+
+    /** 当前阶段该玩家是否仍被冻结。 */
+    private boolean isCurrentlyFrozen(Player player) {
+        if (player == null || !playing.contains(player.getUniqueId())) {
+            return false;
+        }
+        if (state == State.PODIUM) {
+            return isPodiumFrozen(player);
+        }
+        return state == State.TRANSITION && transitionFreeze();
+    }
+
+    /** 每 5 tick 收回已经不再冻结的玩家的临时飞行权限。 */
+    private void sweepFreezeFlight() {
+        if (freezeFlight.isEmpty()) {
+            return;
+        }
+        for (UUID id : new ArrayList<>(freezeFlight)) {
+            Player p = Bukkit.getPlayer(id);
+            if (p == null || !p.isOnline() || !isCurrentlyFrozen(p)) {
+                if (p != null && p.isOnline()) {
+                    p.setFlying(false);
+                    p.setAllowFlight(false);
+                }
+                freezeFlight.remove(id);
+            }
+        }
     }
 
     private void teleportPartyToLobby() {
@@ -2056,6 +2213,8 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             bed.setItemMeta(bedMeta);
         }
         player.getInventory().setItem(8, bed);
+        // 等待室「准备」道具：全员准备后由 WaitCountdown 提前开局（派对进行中不会发放）
+        countdown.giveReadyItem(player);
         if (isAdmin(player)) {
             ItemStack paper = new ItemStack(Material.PAPER);
             ItemMeta paperMeta = paper.getItemMeta();
@@ -2090,6 +2249,21 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         ItemMeta meta = item.getItemMeta();
         return meta != null && meta.getPersistentDataContainer()
                 .getOrDefault(menuKey, PersistentDataType.BYTE, (byte) 0) == 1;
+    }
+
+    /**
+     * 换局前把玩家状态归零：小游戏会把淘汰者切成旁观模式、或给隐身/飞行，
+     * 这些状态不属于"派对"，必须在下一次 join 之前清掉，否则会漏进下一局。
+     */
+    private void normalizePlayer(Player p) {
+        if (p.getGameMode() == GameMode.SPECTATOR || p.getGameMode() == GameMode.CREATIVE) {
+            p.setGameMode(GameMode.SURVIVAL);
+        }
+        p.setInvisible(false);
+        p.setGlowing(false);
+        p.setAllowFlight(false);
+        p.setFlying(false);
+        p.setCollidable(true);
     }
 
     private void resetPlayer(Player player) {

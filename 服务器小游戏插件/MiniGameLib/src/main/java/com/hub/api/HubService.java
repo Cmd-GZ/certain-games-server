@@ -31,6 +31,23 @@ public interface HubService {
     void clearGame(UUID player);
 
     /**
+     * 玩家当前上报的游戏名（显示名）；不在任何游戏中返回 null。
+     * 默认实现返回 null，旧版主城不实现时调用方按"不在游戏中"处理。
+     */
+    default String gameOf(UUID player) {
+        return null;
+    }
+
+    /**
+     * 玩家是否正在通过主城「观战」看别人的对局（此时处于旁观模式）。
+     * 小游戏的 HUD 用它把附近的观战者一并加进观众名单。
+     * 默认实现返回 false（旧版主城没有观战功能）。
+     */
+    default boolean isSpectating(UUID player) {
+        return false;
+    }
+
+    /**
      * 覆盖玩家 tab 列表名字的颜色（对局内按队伍染色，如绿茵足球的红/蓝队）。
      * 主城每秒刷新 tab 时，会把该颜色套在"游戏分区名单"的名字和"玩家列表名"的名字上，
      * 状态前缀（[等待中·游戏名] / [已加入·游戏名]）保持原样。
@@ -59,6 +76,14 @@ public interface HubService {
      * （不分场地的单场游戏用）。默认实现为空操作（旧版主城没有这个能力）。
      */
     default void setArenaSpectator(String game, String arena, Location location) {
+    }
+
+    /**
+     * 读某场地的观战落点（街机派对切下一局时把自己的观战点指向当前迷你小游戏的落点）。
+     * 没有上报过返回 null。默认实现返回 null（旧版主城没有这个能力）。
+     */
+    default Location getArenaSpectator(String game, String arena) {
+        return null;
     }
 
     /**

@@ -1,0 +1,293 @@
+# ========== HubCore 大厅配置 ==========
+# 大厅位置（OP 可用 /hub set 站在位置上更新）
+lobby:
+  world: world
+  x: 1.662831368256901
+  y: 57.0
+  z: -3.077234252752694
+  yaw: -92.3504
+  pitch: 9.820203
+
+# 进大厅后给的菜单道具（右键打开游戏菜单）
+menu-item: COMPASS
+
+# 菜单标题
+menu-title: 游戏大厅
+
+# 菜单里的游戏入口
+# icon: 图标物品  name: 显示名  command: 点击后以玩家身份执行的命令
+# dynamic: duel-arenas = 自动读取 DuelArena/config.yml 的场列表，每个场生成一个入口（执行 duel join <场名>）
+games:
+- icon: GRASS_BLOCK
+  name: 建筑猜猜乐
+  alias: 猜猜乐
+  color: '6'
+  command: gtb join
+  join-prefix: gtb join
+- icon: DIAMOND_SWORD
+  name: 单挑 PvP
+  alias: 决斗
+  color: c
+  command: duel join
+  join-prefix: duel join
+- icon: POTATO
+  name: 烫手山芋
+  alias: 烫手山芋
+  color: e
+  command: hp join
+  join-prefix: hp join
+- icon: SNOWBALL
+  name: 雪塔大作战
+  alias: 雪塔大作战
+  color: b
+  command: tr join
+  join-prefix: tr join
+- icon: IRON_SWORD
+  name: 密室杀手
+  alias: 密室杀手
+  color: '8'
+  command: mm join
+  join-prefix: mm join
+- icon: LEATHER_BOOTS
+  name: 绿茵足球
+  alias: 绿茵足球
+  color: a
+  command: fb join
+  join-prefix: fb join
+- icon: MAGENTA_CONCRETE
+  name: 色盲派对
+  alias: 色盲派对
+  color: d
+  command: cp join
+  join-prefix: cp join
+- icon: LADDER
+  name: 你建我跑
+  alias: 你建我跑
+  color: '3'
+  command: br join
+  join-prefix: br join
+- icon: CRYING_OBSIDIAN
+  name: 幸运之柱
+  alias: 幸运之柱
+  color: '5'
+  command: lp join
+  join-prefix: lp join
+- icon: ARMOR_STAND
+  name: 一二三木头人
+  alias: 一二三木头人
+  color: c
+  command: redlight join
+  join-prefix: redlight join
+- icon: NAME_TAG
+  name: 不要做挑战
+  alias: 不要做挑战
+  color: 'd'
+  command: ddi join
+  join-prefix: ddi join
+- icon: IRON_PICKAXE
+  name: 惊天矿工团
+  alias: 惊天矿工团
+  color: '6'
+  command: bc join
+  join-prefix: bc join
+
+# tab 列表设置
+tab:
+  # 头部是否显示「■ 大厅 (人数) + 玩家名」「■ 游戏 (人数) + 名单」这一整块。
+  # false = 不显示（默认）；true = 显示
+  show-player-sections: false
+  # 是否显示没有人在玩的游戏分区
+  # true  = 所有已登记游戏始终显示（含人数 0），游戏多时会把玩家列表挤出屏幕
+  # false = 只显示有人的分区（大厅玩家名不会被挤掉；完整游戏列表用主城菜单查看）
+  show-empty-games: false
+  show-ping: true
+  header-title: '{anim:title}'
+  animations:
+    title:
+      interval: 12
+      frames:
+        - '&6&l========== 小游戏服 =========='
+        - '&e&l========== 小游戏服 =========='
+        - '&f&l========== 小游戏服 =========='
+        - '&e&l========== 小游戏服 =========='
+  header-extra: []
+  footer:
+    - '&7时间 &f{time} &8| &7在线 &f{online}&8/&f{max} &8| &7延迟 &f{ping}ms'
+    - '&7内存 &f{mem-used}&8/&f{mem-max} MB'
+  layout:
+    enabled: false
+    columns: 4
+    rows: 20
+    empty-slot-text: ''
+    empty-slot-ping: 0
+lock-inventory: false
+menu:
+  items:
+    '20':
+      material: GRASS_BLOCK
+      name: '&6&l建筑猜猜乐'
+      lore:
+      - 3D版你画我猜！
+      action: cmd:gtb join
+    '21':
+      material: DIAMOND_SWORD
+      name: '&c&l单挑PVP'
+      lore:
+      - 不服单挑
+      action: game:单挑 PvP
+    '24':
+      material: IRON_SWORD
+      name: '&8&l密室杀手'
+      lore:
+      - 1杀手 1侦探 1猎人
+      action: game:密室杀手
+    '29':
+      material: LEATHER_BOOTS
+      name: '&a&l绿茵足球'
+      lore:
+      - 红蓝两队踢球进门
+      - 冲刺/高跳/射门靴/挑高靴
+      action: game:绿茵足球
+    '30':
+      material: LEATHER_HORSE_ARMOR
+      name: '&e&l超级牛马'
+      lore:
+      - '&7选机关、摆机关、跑酷、记分'
+      - '&7点击创建 / 加入房间'
+      action: cmd:sn menu
+    '28':
+      material: ENDER_PEARL
+      name: '&d&l死亡交换'
+      lore:
+      - '&7每人/每队一座浮空岛'
+      - '&7每 30 秒全员交换位置'
+      - '&7活到最后的人获胜'
+      action: cmd:ds menu
+    '31':
+      material: LADDER
+      name: '&3&l你建我跑'
+      lore:
+      - 你建跑酷，我来跑！
+      - 建造者先跑，通过后其他人开跑
+      action: game:你建我跑
+    '32':
+      material: CRYING_OBSIDIAN
+      name: '&5&l幸运之柱'
+      lore:
+      - 空手开局，每2秒一件随机物品
+      - 缩圈 + 箭雨 + 苦力怕雨 + TNT雨
+      action: game:幸运之柱
+    '53':
+      material: NETHER_STAR
+      name: '&e&l头衔菜单'
+      lore:
+      - '&7点击查看并选择你的头衔'
+      - '&7也可以输入 &f/titles'
+      action: cmd:titles
+    '22':
+      material: SLIME_BALL
+      name: '&b&l迷你小游戏'
+      lore:
+      - '&7烫手山芋 / 雪塔 / 色盲派对 / 跳水填格'
+      - '&7点击打开子菜单'
+      action: open:迷你小游戏
+    '23':
+      material: ARMOR_STAND
+      name: '&c&l一二三木头人'
+      lore:
+      - '&7木头人回头时别动'
+      - '&7先到终点线的前三名获胜'
+      action: game:一二三木头人
+    '45':
+      material: ENDER_EYE
+      name: '&b&l观战'
+      lore:
+      - '&7查看正在进行的小游戏，点一下进去观战'
+      - '&7观战中途退出：点聊天栏的按钮或输入 &f/hub'
+      action: spectate
+    '52':
+      material: COMPASS
+      name: '&e&l派对设置 &7(管理员)'
+      lore:
+      - '&7调整街机派对：每局小游戏个数、人数、过渡时间'
+      - '&7以及每个小游戏的启用/禁用'
+      action: cmd:arcade menu
+      op-only: true
+    '0':
+      material: PLAYER_HEAD
+      name: '&b&l小玩具'
+      lore:
+      - '&7切换你物品栏里的小玩具'
+      - '&7目前有：分身（自转 + 上下弹动）'
+      action: cmd:lobbytoys menu
+    '25':
+      material: NAME_TAG
+      name: '&d&l不要做挑战'
+      lore:
+      - '&7每队一条禁止词条，做了就扣命'
+      - '&7最后活着的队伍获胜'
+      action: game:不要做挑战
+    '26':
+      material: IRON_PICKAXE
+      name: '&6&l惊天矿工团'
+      lore:
+      - '&7随机方块竞技场里挖矿、找木桶、发育、混战'
+      - '&7生命用完转旁观，活到最后的一方获胜'
+      action: game:惊天矿工团
+  rows: 6
+  sub:
+    天坑:
+      rows: 3
+    单挑 PvP:
+      rows: 3
+      items:
+        '0':
+          action: arena:单挑 PvP|重锤
+        '1':
+          action: arena:单挑 PvP|相扑
+    烫手山芋:
+      rows: 3
+    绿茵足球:
+      rows: 3
+    色盲派对:
+      rows: 3
+    你建我跑:
+      rows: 3
+    幸运之柱:
+      rows: 3
+    迷你小游戏:
+      version: 2
+      rows: 6
+      title: '&b&l迷你小游戏'
+      items:
+        '10':
+          material: POTATO
+          name: '&e&l烫手山芋'
+          lore:
+          - '&7在 TNT 爆炸前传给别人'
+          action: game:烫手山芋
+        '12':
+          material: SNOWBALL
+          name: '&b&l雪塔大作战'
+          lore:
+          - '&7踩雪雪塌，雪球砸人'
+          action: game:雪塔大作战
+        '14':
+          material: MAGENTA_CONCRETE
+          name: '&d&l色盲派对'
+          lore:
+          - '&7站对颜色，站错塌陷'
+          action: game:色盲派对
+        '16':
+          material: WATER_BUCKET
+          name: '&b&l跳水填格'
+          lore:
+          - '&7从高台跳进水池'
+          - '&7落点变成你的颜色'
+          action: cmd:jump join
+        '49':
+          material: ARROW
+          name: '&7返回主菜单'
+          lore:
+          - '&7回到游戏大厅'
+          action: cmd:hub menu

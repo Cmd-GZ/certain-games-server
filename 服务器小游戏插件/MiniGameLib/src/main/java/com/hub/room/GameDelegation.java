@@ -2,6 +2,7 @@ package com.hub.room;
 
 import org.bukkit.World;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.UUID;
 
@@ -97,6 +98,26 @@ public final class GameDelegation {
     /** 当前委派（没有则 null）。 */
     public static Task current() {
         return current;
+    }
+
+    /** 仅派对当前关卡的参赛者跳过子游戏自己的等待流程。 */
+    public static boolean includesPlayer(UUID player) {
+        return includesPlayers(List.of(player));
+    }
+
+    public static boolean includesPlayers(Collection<UUID> players) {
+        if (players.isEmpty()) {
+            return false;
+        }
+        String roomId = RoomContext.roomIdOfPlayer(players.iterator().next());
+        if (roomId == null) {
+            Task legacy = current;
+            return legacy != null && legacy.players().containsAll(players);
+        }
+        synchronized (BY_ROOM) {
+            return BY_ROOM.entrySet().stream().anyMatch(entry ->
+                    entry.getKey().endsWith("@" + roomId) && entry.getValue().players().containsAll(players));
+        }
     }
 
     /**

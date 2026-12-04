@@ -1,0 +1,18 @@
+name: DreamCore
+version: '1.0.0'
+main: com.dreamcore.DreamCorePlugin
+api-version: '26.2'
+description: 梦核风格探索世界生成器（预生成、传送、虚空救援）
+author: Breeze-dust
+commands:
+  dream:
+    description: 梦核世界信息 / 传送 / 预生成
+    usage: /dream <info|tp|pregen [半宽区块]|stop>
+    permission: dreamcore.use
+permissions:
+  dreamcore.use:
+    description: 允许查看梦核世界信息并传送
+    default: true
+  dreamcore.admin:
+    description: 允许预生成 / 停止预生成
+    default: op

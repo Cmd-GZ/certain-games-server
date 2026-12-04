@@ -36,17 +36,20 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
- * 绿茵足球核心：排队选队、开赛分配、开球/踢球/进球/出界、计时与金球、战绩。
+ * 绿茵足球核心：排队选队、开赛分配、开球/踢球/进球、计时与金球、战绩。
  * <p>
- * 阶段流转：WAITING（等待选队）→ KICKOFF（球冻在开球点、开球方拿力度靴）→ PLAY（自由比赛）
+ * 阶段流转：WAITING（等待选队）→ 开赛准备 prepareMatch（分队/传送/发装备）→ StartCountdown 倒计时
+ * → launchMatch 开计时并开球 → KICKOFF（球冻在开球点、开球方拿力度靴）→ PLAY（自由比赛）
  * → 进球 GOAL_PAUSE（3 秒定格）→ KICKOFF（失球方开球、全员回出生点）→ … → 结算回主城。
- * 出界不开 GOAL_PAUSE，也不重置站位：球放在出界点（水平夹回场内 1 格）、由"最后触球队"的对方开球，
- * 并随机传送一名开球队员到场外球旁（面朝球，踢球方向自然朝场内）；开球期间动作栏每秒倒计时，超时自动开出。
+ * 没有出界：球到 pos1/pos2 的水平边界会被隐形墙按 bounce 弹回（球门区域不设墙，球能飞进门）；
+ * 球与玩家之间也没有实体碰撞，只有左键击球能改变球速。
  */
 public class FootballManager {
 
@@ -160,6 +163,16 @@ public class FootballManager {
 
     public FootballItems items() {
         return items;
+    }
+
+    /** 有没有玩家在场（等待室也算）—— /fb reload 的判定。 */
+    public boolean hasPlayers() {
+        return !playerArena.isEmpty();
+    }
+
+    /** reload：重读 config.yml 的数值项；场地 / 告示牌等结构仍以启动时载入的为准。 */
+    public void reload() {
+        plugin.reloadConfig();
     }
 
     public void load() {
@@ -472,6 +485,8 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 reportArena(a);
                 wait(a).update();
             }
+            // 倒计时期间离场：重建倒计时，把离场玩家从冻结名单里摘出去（否则回大厅还动不了）
+            restartStartCountdown(a);
         }
         p.setGameMode(GameMode.SURVIVAL);
         p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
@@ -504,6 +519,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             msg(op, "&c场不存在。");
             return false;
         }
+        if (a.getState() == FootballArena.State.RUNNING) {
+            msg(op, "&c该场已在倒计时或游戏中。");
+            return false;
+        }
         int min = plugin.getConfig().getInt("min-players", 2);
         if (a.getPlayers().size() < min) {
             msg(op, "&c人数不足（至少 &e" + min + "&c 人，当前 &e" + a.getPlayers().size() + "&c）。");
@@ -522,11 +541,48 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         return startCountdown;
     }
 
-    private void startMatch(FootballArena a) {
-        if (a.getState() != FootballArena.State.RUNNING
-                && startCountdown().begin(a.getName(), new ArrayList<>(a.getPlayers()), () -> startMatch(a))) {
+    /**
+     * 倒计时期间有人离场时重建倒计时：StartCountdown 的开局冻结名单在 begin 时就固定了，
+     * 不重建的话离场玩家回大厅后要一直冻到倒计时结束。
+     */
+    private void restartStartCountdown(FootballArena a) {
+        if (startCountdown == null || !startCountdown.isRunning(a.getName())) {
             return;
         }
+        startCountdown.cancel(a.getName());
+        if (a.getState() != FootballArena.State.RUNNING || a.getPlayers().isEmpty()) {
+            return;
+        }
+        if (!startCountdown.begin(a.getName(), new ArrayList<>(a.getPlayers()), () -> launchMatch(a))) {
+            launchMatch(a);
+        }
+    }
+
+    /** 开赛倒计时（已分队、已传送、冻结中）：这期间不让提前用冲刺/高跳道具。 */
+    private boolean inStartCountdown(FootballArena a) {
+        return startCountdown != null && startCountdown.isRunning(a.getName());
+    }
+
+    /**
+     * 开局入口：先把队伍分好、把所有人传送到各自出生点、发好装备，再开始倒计时；
+     * 倒计时结束（{@link #launchMatch}）才真正开球并启动比赛计时。
+     * <p>
+     * 旧顺序是"倒计时 → 分队/传送"：倒计时期间玩家还挤在等待点、队伍也没最终确定，
+     * 看不出自己分到哪队（2026-11-15 反馈）。现在倒计时一开始就已经站在本队出生点、穿好队服。
+     */
+    private void startMatch(FootballArena a) {
+        if (a.getState() == FootballArena.State.RUNNING) {
+            return; // 已在倒计时/对局中，重复触发（连点开始纸）不再开第二次
+        }
+        prepareMatch(a);
+        if (startCountdown().begin(a.getName(), new ArrayList<>(a.getPlayers()), () -> launchMatch(a))) {
+            return;
+        }
+        launchMatch(a); // 倒计时被关掉（countdown.enabled=false）或全局抑制时直接开球
+    }
+
+    /** 开赛准备（倒计时之前）：分队调平 → 传送出生点 → 发对局装备/队色/比分板。 */
+    private void prepareMatch(FootballArena a) {
         a.setState(FootballArena.State.RUNNING);
         FootballSession started = sessionOf(a);
         if (started != null && !started.state().isFinal()) {
@@ -536,11 +592,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         cancelWait(a);
         balanceTeams(a);
         reportArena(a);
-        plugin.getLogger().info("比赛开始：" + a.getName() + "（红 " + a.getTeamRed().size()
-                + " vs 蓝 " + a.getTeamBlue().size() + "）");
-        int seconds = plugin.getConfig().getInt("match-seconds", 300);
-        a.setMatchTotalSeconds(seconds);
-        a.setMatchEndMs(System.currentTimeMillis() + seconds * 1000L);
         for (UUID id : a.getPlayers()) {
             HubAPI.setPlaying(id, GAME_NAME);
             Player p = Bukkit.getPlayer(id);
@@ -552,6 +603,23 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 p.setFallDistance(0);
             }
         }
+        equipAll(a);
+        refreshLiveBoard(a);
+        resetPositions(a);
+        plugin.getLogger().info("比赛准备：" + a.getName() + "（红 " + a.getTeamRed().size()
+                + " vs 蓝 " + a.getTeamBlue().size() + "），开始倒计时");
+    }
+
+    /** 倒计时结束：正式开球并开始比赛计时（比赛时间从这一刻算起，倒计时不吃比赛时间）。 */
+    private void launchMatch(FootballArena a) {
+        if (a.getState() != FootballArena.State.RUNNING) {
+            return; // 倒计时期间人走光/场被结算，别再开球
+        }
+        int seconds = plugin.getConfig().getInt("match-seconds", 300);
+        a.setMatchTotalSeconds(seconds);
+        a.setMatchEndMs(System.currentTimeMillis() + seconds * 1000L);
+        plugin.getLogger().info("比赛开始：" + a.getName() + "（红 " + a.getTeamRed().size()
+                + " vs 蓝 " + a.getTeamBlue().size() + "）");
         broadcast(a, "&6&l========== 比赛开始 ==========");
         broadcast(a, "&c红队 " + a.getTeamRed().size() + " 人 &fVS &9蓝队 " + a.getTeamBlue().size() + " 人"
                 + "&7（先到 " + plugin.getConfig().getInt("goals-to-win", 3)
@@ -560,9 +628,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         a.setKickoffTeam(java.util.concurrent.ThreadLocalRandom.current().nextBoolean()
                 ? FootballArena.Team.RED : FootballArena.Team.BLUE);
         spawnBall(a, a.getCenter());
-        equipAll(a);
+        // 装备在 prepareMatch 已发好，这里只补一次队服/队色（倒计时期间被扒甲也能穿回）
+        refreshLiveBoard(a);
         resetPositions(a);
-        startKickoff(a, true);
+        startKickoff(a);
     }
 
     /**
@@ -654,29 +723,19 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     // ---------- 开球 ----------
 
-    /**
-     * 开始一次开球。resetPositions=true（开局/进球后）：全员回出生点；
-     * false（出界后）：原地不动，球放在出界点。at=null 时球回中央开球点。
-     */
-    private void startKickoff(FootballArena a, boolean resetPositions) {
-        startKickoff(a, resetPositions, null);
-    }
-
-    /** at != null：出界开球——球冻在出界点，并随机传送一名开球队员到场外球旁（面朝球往场内开）。 */
-    private void startKickoff(FootballArena a, boolean resetPositions, Location at) {
+    /** 开始一次开球：球回中央开球点，全员回出生点，开球方全队拿力度靴。 */
+    private void startKickoff(FootballArena a) {
         cancelPause(a);
         a.setPhase(FootballArena.Phase.KICKOFF);
         a.setLastTouch(null, null);
         FootballBall ball = balls.get(a.getName());
-        Location spot = at != null ? at : a.getCenter();
+        Location spot = a.getCenter();
         if (ball != null && spot != null) {
             ball.freeze(spot);
             ball.nudgeToGround();
         }
-        if (resetPositions) {
-            resetPositions(a);
-        }
-        // 开球方全队拿力度靴（力度 1~8），对方保持普通装备但踢球无效
+        resetPositions(a);
+        // 开球方全队拿力度靴（力度 1~4），对方保持普通装备但踢球无效
         FootballArena.Team kt = a.getKickoffTeam();
         for (UUID id : a.teamOf(kt)) {
             Player p = Bukkit.getPlayer(id);
@@ -685,59 +744,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 msg(p, kt.display() + "&a 开球：&f选一只开球靴，&a左键&a把球往对方半场开！力度越大越高越远。");
             }
         }
-        Player chosen = at != null ? teleportRandomKicker(a, kt, spot) : null;
-        String where = at != null ? "出界点" : "中央";
-        String who = chosen != null ? "&8（已随机传送 &f" + chosen.getName() + "&8 到场外球旁）" : "";
-        broadcast(a, kt.display() + "&e 开球！球在" + where + who + "，等待 "
+        broadcast(a, kt.display() + "&e 开球！球在中央，等待 "
                 + KICKOFF_TIMEOUT_S + " 秒内不开自动开出。");
         kickoffDeadline.put(a.getName(), System.currentTimeMillis() + KICKOFF_TIMEOUT_S * 1000L);
-    }
-
-    /** 出界开球：随机挑一名在线的开球队员传到球旁的界外一侧（面朝球，人→球的踢球方向自然朝场内），返回被选中者。 */
-    private Player teleportRandomKicker(FootballArena a, FootballArena.Team kt, Location spot) {
-        List<Player> candidates = new ArrayList<>();
-        for (UUID id : a.teamOf(kt)) {
-            Player p = Bukkit.getPlayer(id);
-            if (p != null && p.isOnline()) {
-                candidates.add(p);
-            }
-        }
-        if (candidates.isEmpty() || spot == null || spot.getWorld() == null) {
-            return null;
-        }
-        Player p = candidates.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(candidates.size()));
-        // 真实边线球站位：人在场外、面向球，往场内开。方向 = 球 -> 界外（远离场地中心）
-        Vector outward = a.getCenter() != null && spot.getWorld().equals(a.getCenter().getWorld())
-                ? spot.toVector().subtract(a.getCenter().toVector()).setY(0)
-                : new Vector(1, 0, 0);
-        if (outward.lengthSquared() < 0.001) {
-            outward = new Vector(1, 0, 0);
-        }
-        outward.normalize();
-        // 从 2 格起往界外试站位（脚+头都不是实体方块才算能站），被墙/网挡住就再退一格；都不行就硬放 2 格处
-        Location to = null;
-        for (double d = 2.0; d <= 4.0; d += 1.0) {
-            Location tryLoc = spot.clone().add(outward.clone().multiply(d));
-            tryLoc.setY(spot.getY());
-            if (!tryLoc.getBlock().getType().isSolid()
-                    && !tryLoc.clone().add(0, 1, 0).getBlock().getType().isSolid()) {
-                to = tryLoc;
-                break;
-            }
-        }
-        if (to == null) {
-            to = spot.clone().add(outward.multiply(2.0));
-            to.setY(spot.getY());
-        }
-        Vector face = spot.toVector().subtract(to.toVector());
-        face.setY(0);
-        if (face.lengthSquared() > 0.001) {
-            to.setDirection(face.normalize());
-        }
-        p.setFallDistance(0);
-        p.teleport(to);
-        msg(p, "&a你被随机选中开球——你站在场外球旁，面向球往场内开！");
-        return p;
     }
 
     /** 开球被踢出（或超时自动开出）后的收尾：换回普通装备、阶段切 PLAY。 */
@@ -759,10 +768,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     // ---------- 踢球 ----------
 
     /**
-     * 玩家左键挥动拿着球鞋踢球。kind=道具种类；kickoffPower 仅开球靴有意义。
-     * 阶段规则：KICKOFF 只接受开球方的开球靴；PLAY 只接受击球/挑高靴（开球靴已被收回）。
+     * 玩家左键挥动踢球。kickoffPower > 0 = 手里拿的是开球靴（只在开球阶段、开球方有效）；
+     * 否则任何物品（含空手）都是"击球"：水平 1.0 + 垂直 0.45 的平抽，无冷却。
      */
-    public void handleKick(Player p, FootballItems.Kind kind, int kickoffPower) {
+    public void handleKick(Player p, int kickoffPower) {
         String name = playerArena.get(p.getUniqueId());
         if (name == null) {
             return;
@@ -792,54 +801,39 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         }
         dir.normalize();
 
-        switch (kind) {
-            case KICKOFF -> {
-                if (phase != FootballArena.Phase.KICKOFF) {
-                    return;
-                }
-                if (team != a.getKickoffTeam()) {
-                    msg(p, "&c现在由 " + a.getKickoffTeam().display() + "&c 开球，先防守一下！");
-                    return;
-                }
-                double min = plugin.getConfig().getDouble("kick.kickoff-min-power", 0.6);
-                double max = plugin.getConfig().getDouble("kick.kickoff-max-power", 2.2);
-                double ratio = plugin.getConfig().getDouble("kick.kickoff-lift-ratio", 0.45);
-                // 力度沿用旧 8 档刻度（除以 7）：只发 1~4 档，但 1~4 的数值与旧版完全一致；
-                // 不能按 1~4 直接铺满 min~max，否则力度 4 = 2.2 又高又陡，球近乎垂直飞
-                int level = Math.max(1, Math.min(FootballItems.KICKOFF_MAX_LEVEL, kickoffPower));
-                double power = min + (max - min) * (level - 1) / 7.0;
-                Vector v = dir.clone().multiply(power);
-                v.setY(power * ratio);
-                ball.setVelocity(v);
-                a.setLastTouch(p.getUniqueId(), team);
-                releaseKickoff(a);
-                kickEffects(p, ball);
-                broadcast(a, team.display() + "&e 的 &f" + p.getName() + "&e 开出球（力度 &f" + kickoffPower + "&e）！比赛开始！");
+        if (kickoffPower > 0) {
+            if (phase != FootballArena.Phase.KICKOFF) {
+                return;
             }
-            case KICK_FORWARD -> {
-                if (phase != FootballArena.Phase.PLAY) {
-                    return;
-                }
-                double power = plugin.getConfig().getDouble("kick.forward-power", 1.0);
-                double lift = plugin.getConfig().getDouble("kick.forward-lift", 0.42);
-                Vector v = dir.clone().multiply(power);
-                v.setY(lift); // 半人高的抛物线：往前为主、带一点升力
-                ball.setVelocity(v);
-                a.setLastTouch(p.getUniqueId(), team);
-                kickEffects(p, ball);
+            if (team != a.getKickoffTeam()) {
+                msg(p, "&c现在由 " + a.getKickoffTeam().display() + "&c 开球，先防守一下！");
+                return;
             }
-            case KICK_VERTICAL -> {
-                if (phase != FootballArena.Phase.PLAY) {
-                    return;
-                }
-                double power = plugin.getConfig().getDouble("kick.vertical-power", 0.95);
-                Vector v = new Vector(dir.getX() * 0.15, power, dir.getZ() * 0.15); // 垂直为主，保留一点点方向
-                ball.setVelocity(v);
-                a.setLastTouch(p.getUniqueId(), team);
-                kickEffects(p, ball);
+            double min = plugin.getConfig().getDouble("kick.kickoff-min-power", 0.6);
+            double max = plugin.getConfig().getDouble("kick.kickoff-max-power", 2.2);
+            double ratio = plugin.getConfig().getDouble("kick.kickoff-lift-ratio", 0.45);
+            // 力度沿用旧 8 档刻度（除以 7）：只发 1~4 档，但 1~4 的数值与旧版完全一致；
+            // 不能按 1~4 直接铺满 min~max，否则力度 4 = 2.2 又高又陡，球近乎垂直飞
+            int level = Math.max(1, Math.min(FootballItems.KICKOFF_MAX_LEVEL, kickoffPower));
+            double power = min + (max - min) * (level - 1) / 7.0;
+            Vector v = dir.clone().multiply(power);
+            v.setY(power * ratio);
+            ball.setVelocity(v);
+            a.setLastTouch(p.getUniqueId(), team);
+            releaseKickoff(a);
+            kickEffects(p, ball);
+            broadcast(a, team.display() + "&e 的 &f" + p.getName() + "&e 开出球（力度 &f" + kickoffPower + "&e）！比赛开始！");
+        } else {
+            if (phase != FootballArena.Phase.PLAY) {
+                return;
             }
-            default -> {
-            }
+            double power = plugin.getConfig().getDouble("kick.forward-power", 1.0);
+            double lift = plugin.getConfig().getDouble("kick.forward-lift", 0.45);
+            Vector v = dir.clone().multiply(power);
+            v.setY(lift); // 半人高的抛物线：往前为主、带一点升力
+            ball.setVelocity(v);
+            a.setLastTouch(p.getUniqueId(), team);
+            kickEffects(p, ball);
         }
     }
 
@@ -924,11 +918,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             if (ball == null || !ball.isAlive()) {
                 continue;
             }
-            // 球员贴身带球：距离过近就把球水平推开（慢速时才推，避免打断真正的射门）
-            if (a.getPhase() == FootballArena.Phase.PLAY && !ball.isMoving()) {
-                pushPlayersNear(a, ball);
-            }
-            // 物理：每 2 tick 推进一步
+            // 球与玩家之间没有任何实体碰撞：人站在球路上、贴着球都不会推球/挡球，
+            // 只有左键击球（handleKick）才会改变球的速度。
+            // 物理：每 2 tick 推进一步（带场地边界隐形墙，球到边线反弹）
             if (plugin.getConfig().getBoolean("ball.enabled-physics", true)) {
                 if (Bukkit.getCurrentTick() % 2 == 0) {
                     ball.step(2,
@@ -936,20 +928,19 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                             plugin.getConfig().getDouble("ball.drag", 0.985),
                             plugin.getConfig().getDouble("ball.bounce", 0.6),
                             plugin.getConfig().getDouble("ball.ground-friction", 0.86),
-                            plugin.getConfig().getDouble("ball.rest-speed", 0.05));
+                            plugin.getConfig().getDouble("ball.rest-speed", 0.05),
+                            boundaryOf(a, ball));
                 }
             }
             if (a.getPhase() == FootballArena.Phase.PLAY) {
-                // 先判进球（球门可能贴着边线），再判出界
+                // 进球：球门区域在边界墙上开了口，球能越过门线进网
                 FootballArena.Team goal = a.goalAt(ball.location());
                 if (goal != null) {
                     handleGoal(a, goal);
                     continue;
                 }
-                if (isOutOfBounds(a, ball.location())) {
-                    handleOut(a, ball.location());
-                }
             }
+            recoverIfFellOutOfWorld(a, ball);
             if (a.getPhase() == FootballArena.Phase.KICKOFF
                     && kickoffDeadline.containsKey(a.getName())
                     && System.currentTimeMillis() > kickoffDeadline.get(a.getName())) {
@@ -961,43 +952,37 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         }
     }
 
-    /** 玩家身体带球：贴身时把球往玩家面对的方向推。 */
-    private void pushPlayersNear(FootballArena a, FootballBall ball) {
-        double push = plugin.getConfig().getDouble("ball.push-speed", 0.32);
-        double contact = ball.getRadius() + 0.9;
-        for (UUID id : a.getPlayers()) {
-            Player p = Bukkit.getPlayer(id);
-            if (p == null || !p.isOnline() || p.isDead()) {
-                continue;
-            }
-            double dx = ball.location().getX() - p.getLocation().getX();
-            double dz = ball.location().getZ() - p.getLocation().getZ();
-            double dy = ball.location().getY() - (p.getLocation().getY() + 1.0);
-            double horiz = Math.sqrt(dx * dx + dz * dz);
-            if (horiz < contact && Math.abs(dy) < 1.6) {
-                // 推开方向 = 玩家 -> 球；再混入玩家视线方向，走位就能带球
-                Vector away = new Vector(dx, 0, dz);
-                if (away.lengthSquared() < 0.001) {
-                    away = p.getLocation().getDirection().setY(0);
-                }
-                away.normalize().multiply(push);
-                away.setY(0);
-                ball.setVelocity(away);
-                a.setLastTouch(id, a.teamOf(id));
-                break; // 一 tick 只响应一个人（最近距离者），防止两人同时抢推抖动
-            }
+    /**
+     * 给球物理用的场地水平边界（隐形墙）：球心到 pos1/pos2 围成的矩形边线就反弹。
+     * 边界扣掉球半径，球的边缘正好贴线；球门区域不设墙（让球能越过门线进球）。
+     */
+    private FootballBall.Boundary boundaryOf(FootballArena a, FootballBall ball) {
+        Location p1 = a.getPos1();
+        Location p2 = a.getPos2();
+        Location loc = ball.location();
+        if (p1 == null || p2 == null || p1.getWorld() == null || loc == null || loc.getWorld() == null
+                || !loc.getWorld().equals(p1.getWorld())) {
+            return null;
         }
+        double r = ball.getRadius();
+        double minX = Math.min(p1.getX(), p2.getX()) + r;
+        double maxX = Math.max(p1.getX(), p2.getX()) - r;
+        double minZ = Math.min(p1.getZ(), p2.getZ()) + r;
+        double maxZ = Math.max(p1.getZ(), p2.getZ()) - r;
+        return new FootballBall.Boundary(minX, maxX, minZ, maxZ, l -> a.goalAt(l, r) != null);
     }
 
-    /** 球是否出界（含掉出世界/掉进场地下方的洞）。 */
-    private boolean isOutOfBounds(FootballArena a, Location loc) {
-        if (loc == null || a.getPos1() == null) {
-            return false;
+    /** 兜底：球穿过地板洞掉到世界最低高度以下时放回开球点（不算出界、不重置站位、不换开球方）。 */
+    private void recoverIfFellOutOfWorld(FootballArena a, FootballBall ball) {
+        Location loc = ball.location();
+        if (loc == null || loc.getWorld() == null || a.getCenter() == null) {
+            return;
         }
-        if (!a.contains(loc)) {
-            return true;
+        if (loc.getY() < loc.getWorld().getMinHeight() + 1) {
+            ball.freeze(a.getCenter());
+            ball.nudgeToGround();
+            broadcast(a, "&7球掉出场地，已放回开球点。");
         }
-        return loc.getY() < a.getPos1().getWorld().getMinHeight() + 2;
     }
 
     /** 进球：side = 被进球的球门（红门被进 = 蓝队得分）。 */
@@ -1044,50 +1029,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             old.cancel();
         }
         pauseTasks.put(a.getName(), Bukkit.getScheduler().runTaskLater(plugin,
-                () -> startKickoff(a, true), GOAL_PAUSE_MS / 50L));
-    }
-
-    /** 球出界：由"最后触球队"的对方在出界点开球（没记录到触球则随机），不重置站位。 */
-    private void handleOut(FootballArena a, Location at) {
-        FootballArena.Team kt;
-        if (a.getLastTouchTeam() != null) {
-            kt = a.getLastTouchTeam().other();
-        } else {
-            kt = java.util.concurrent.ThreadLocalRandom.current().nextBoolean()
-                    ? FootballArena.Team.RED : FootballArena.Team.BLUE;
-        }
-        a.setKickoffTeam(kt);
-        if (at != null) {
-            at.getWorld().playSound(at, Sound.BLOCK_GLASS_BREAK, 0.7f, 0.8f);
-        }
-        broadcast(a, "&7球出界了！" + kt.display() + "&e 获得开球权（球放在出界点，站位不动）。"
-                + (a.getLastTouchTeam() != null ? "&8（最后触球：" + a.getLastTouchTeam().display() + "&8）" : ""));
-        startKickoff(a, false, clampKickoffSpot(a, at));
-    }
-
-    /**
-     * 把出界点夹回场内作为开球点：水平方向留 1 格边距（否则球还在界外，恢复 PLAY 立刻再判出界），
-     * Y 夹在场高范围且留出球半径余量。算不出来（at/范围缺失）返回 null，由 startKickoff 回退到中央。
-     */
-    private Location clampKickoffSpot(FootballArena a, Location at) {
-        if (at == null || a.getPos1() == null || a.getPos2() == null || a.getPos1().getWorld() == null) {
-            return null;
-        }
-        double minX = Math.min(a.getPos1().getX(), a.getPos2().getX());
-        double maxX = Math.max(a.getPos1().getX(), a.getPos2().getX());
-        double minY = Math.min(a.getPos1().getY(), a.getPos2().getY());
-        double maxY = Math.max(a.getPos1().getY(), a.getPos2().getY());
-        double minZ = Math.min(a.getPos1().getZ(), a.getPos2().getZ());
-        double maxZ = Math.max(a.getPos1().getZ(), a.getPos2().getZ());
-        double margin = 1.0;
-        double x = maxX - minX > margin * 2
-                ? Math.max(minX + margin, Math.min(maxX - margin, at.getX()))
-                : (minX + maxX) / 2;
-        double z = maxZ - minZ > margin * 2
-                ? Math.max(minZ + margin, Math.min(maxZ - margin, at.getZ()))
-                : (minZ + maxZ) / 2;
-        double y = Math.max(minY, Math.min(maxY - 0.5, at.getY()));
-        return new Location(a.getPos1().getWorld(), x, y, z);
+                () -> startKickoff(a), GOAL_PAUSE_MS / 50L));
     }
 
     /** 开球超时：自动往对方半场开出中等力度。 */
@@ -1098,7 +1040,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             releaseKickoff(a);
             return;
         }
-        // 朝对方球门方向开（球现在可能在出界点，方向以球的当前位置为基准）
+        // 朝对方球门方向开（球冻在中央开球点，方向以球当前位置为基准）
         Location goalCenter = goalCenterOf(a, kt.other());
         Location from = ball.location();
         Vector dir = goalCenter != null && from != null
@@ -1179,10 +1121,49 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             if (a.getState() != FootballArena.State.RUNNING) {
                 continue;
             }
-            List<LiveSidebar.Line> lines = new ArrayList<>();
-            lines.add(new LiveSidebar.Line("§c红队", a.getScoreRed()));
-            lines.add(new LiveSidebar.Line("§9蓝队", a.getScoreBlue()));
-            liveSidebar.update("football:" + a.getName(), "&a&l绿茵足球 · 比分", a.getPlayers(), lines);
+            refreshLiveBoard(a);
+        }
+    }
+
+    /**
+     * 刷一场的比分板 + 队色高亮 + 队服。
+     * <p>
+     * 顺序很重要：{@link LiveSidebar#update} 会给对局玩家 {@code setScoreboard} 一块独立记分板，
+     * 换完板再挂队伍色才有意义——发光描边的颜色取的是"客户端当前那块记分板"上的队伍色，
+     * 只挂在主记分板上客户端根本看不到，发光会退化成白色（2026-11-15 实测反馈）。
+     */
+    private void refreshLiveBoard(FootballArena a) {
+        List<LiveSidebar.Line> lines = new ArrayList<>();
+        lines.add(new LiveSidebar.Line("§c红队", a.getScoreRed()));
+        lines.add(new LiveSidebar.Line("§9蓝队", a.getScoreBlue()));
+        liveSidebar.update("football:" + a.getName(), "&a&l绿茵足球 · 比分", a.getPlayers(), lines);
+        refreshTeamColors();
+        ensureJerseys(a);
+    }
+
+    /**
+     * 对局玩家必须一直穿着本队队服、物品栏最后一格也必须放着本队「队服」展示道具：
+     * 开赛发一次，之后每秒兜底补穿/补放（重生、被其它插件扒甲/清背包、玩家自己脱掉都算）。
+     * 身上那件是真盔甲；最后一格那件带 PDC 标记，由 FootballListener 锁死不能穿、不能丢。
+     */
+    private void ensureJerseys(FootballArena a) {
+        for (UUID id : a.getTeamRed()) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline()) {
+                if (!items.wearingJersey(p, FootballArena.Team.RED)) {
+                    items.wearJersey(p, FootballArena.Team.RED);
+                }
+                items.ensureJerseyItem(p, FootballArena.Team.RED);
+            }
+        }
+        for (UUID id : a.getTeamBlue()) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline()) {
+                if (!items.wearingJersey(p, FootballArena.Team.BLUE)) {
+                    items.wearJersey(p, FootballArena.Team.BLUE);
+                }
+                items.ensureJerseyItem(p, FootballArena.Team.BLUE);
+            }
         }
     }
 
@@ -1208,10 +1189,14 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         pendingWinner = null;
         pendingHasWinner = false;
         liveSidebar.hide("football:" + a.getName());
+        // 倒计时中途结算：先把倒计时（含冻结）停掉，再把人送回主城
+        if (startCountdown != null) {
+            startCountdown.cancel(a.getName());
+        }
         cancelPause(a);
         kickoffDeadline.remove(a.getName());
         a.setState(FootballArena.State.WAITING);
-        a.resetMatch();
+        // 注意：这里不能先 resetMatch，否则终场比分会被清成 0:0、胜方队伍也空了（战绩发不出去）。
         reportArena(a);
         FootballBall ball = balls.remove(a.getName());
         if (ball != null) {
@@ -1235,6 +1220,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             if (p != null && p.isOnline()) {
                 p.setGameMode(GameMode.SURVIVAL);
                 p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
+                items.removeJerseyItem(p);
                 HubAPI.clearGame(id);
                 playerArena.remove(id);
                 HubAPI.teleportToLobby(p);
@@ -1244,12 +1230,15 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             }
         }
         a.getPlayers().clear();
+        a.clearTeams();   // 结算完再清队（胜场已按队伍发完）
+        a.resetMatch();   // 清比分/阶段/计时，给下一场用
     }
 
     public void handleQuit(Player p) {
         UUID id = p.getUniqueId();
         String name = playerArena.remove(id);
         p.setGameMode(GameMode.SURVIVAL);
+        items.removeJerseyItem(p); // 掉线别把锁死的队服带进玩家存档
         if (name == null) {
             return;
         }
@@ -1281,6 +1270,8 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (playerArena.containsKey(p.getUniqueId())) {
             return;
         }
+        // 大厅/重进服的玩家身上不该留着对局里锁死的队服道具（崩溃/关服残留的这里清掉）
+        items.removeJerseyItem(p);
         if (p.getGameMode() == GameMode.SPECTATOR) {
             p.setGameMode(GameMode.SURVIVAL);
             plugin.getLogger().info("玩家 " + p.getName() + " 加入时处于观战模式，已恢复为生存模式。");
@@ -1473,34 +1464,102 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         return team == FootballArena.Team.RED ? "c" : "9";
     }
 
-    private void applyTeamColor(Player p, NamedTextColor color) {
-        if (p == null || !p.isOnline()) {
-            return;
-        }
-        Scoreboard sb = Bukkit.getScoreboardManager().getMainScoreboard();
-        String teamName = color == NamedTextColor.RED ? RED_TEAM : BLUE_TEAM;
+    /** 取得（必要时注册）某块记分板上的本插件队色队伍，并保证队伍颜色正确。 */
+    private Team teamOn(Scoreboard sb, String teamName, NamedTextColor color) {
         Team team = sb.getTeam(teamName);
         if (team == null) {
             team = sb.registerNewTeam(teamName);
         }
         team.color(color);
-        team.addEntry(p.getName());
+        return team;
+    }
+
+    /**
+     * 把玩家挂进队色队伍：主记分板 + 玩家当前真正在看的那块记分板。
+     * 只挂主记分板时，LiveSidebar 换过板的玩家发光是白的（见 {@link #refreshLiveBoard}）。
+     */
+    private void applyTeamColor(Player p, NamedTextColor color) {
+        if (p == null || !p.isOnline()) {
+            return;
+        }
+        String teamName = color == NamedTextColor.RED ? RED_TEAM : BLUE_TEAM;
+        teamOn(Bukkit.getScoreboardManager().getMainScoreboard(), teamName, color).addEntry(p.getName());
+        teamOn(p.getScoreboard(), teamName, color).addEntry(p.getName());
+        // 队伍高亮：原版发光描边会取"客户端看到的记分板"上的队伍色（红/蓝），隔墙也能看见
+        p.setGlowing(true);
         HubAPI.setTabNameColor(p.getUniqueId(), color == NamedTextColor.RED ? "c" : "9");
+    }
+
+    /**
+     * 把每块在用的记分板上的 fb_red/fb_blue 对齐到真实队伍：
+     * 记分板每被换一次（LiveSidebar 开赛/重开比分板、HubCore 刷新），队伍就要重挂一次。
+     * 队伍名在一块记分板上是全局的，所以这里按"所有进行中的场"取并集，多个场同时开着也不会互相摘人。
+     */
+    private void refreshTeamColors() {
+        Set<Scoreboard> boards = new LinkedHashSet<>();
+        boards.add(Bukkit.getScoreboardManager().getMainScoreboard());
+        Set<String> red = new LinkedHashSet<>();
+        Set<String> blue = new LinkedHashSet<>();
+        for (FootballArena a : arenas.values()) {
+            if (a.getState() != FootballArena.State.RUNNING) {
+                continue;
+            }
+            collectTeam(a.getTeamRed(), red, boards);
+            collectTeam(a.getTeamBlue(), blue, boards);
+        }
+        for (Scoreboard sb : boards) {
+            syncTeam(sb, RED_TEAM, NamedTextColor.RED, red);
+            syncTeam(sb, BLUE_TEAM, NamedTextColor.BLUE, blue);
+        }
+    }
+
+    private void collectTeam(Collection<UUID> ids, Set<String> names, Set<Scoreboard> boards) {
+        for (UUID id : ids) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline()) {
+                names.add(p.getName());
+                boards.add(p.getScoreboard());
+                // 发光标志偶尔会被别的流程清掉（重生/换模式），每秒兜底点亮一次
+                p.setGlowing(true);
+            }
+        }
+    }
+
+    /** 队伍内容对齐到"该在队里的人"：多出来的摘掉，少的补上。 */
+    private void syncTeam(Scoreboard sb, String teamName, NamedTextColor color, Set<String> wanted) {
+        Team team = teamOn(sb, teamName, color);
+        for (String entry : new ArrayList<>(team.getEntries())) {
+            if (!wanted.contains(entry)) {
+                team.removeEntry(entry);
+            }
+        }
+        for (String entry : wanted) {
+            team.addEntry(entry);
+        }
     }
 
     private void clearTeamColor(Player p) {
         if (p == null) {
             return;
         }
+        // 发光标志是实体数据，退出/结算/掉线都要主动摘掉（HubCore 回主城也会兜底清一次）
+        if (p.isOnline()) {
+            p.setGlowing(false);
+            removeFromTeams(p.getScoreboard(), p.getName());
+        }
         HubAPI.setTabNameColor(p.getUniqueId(), null);
-        Scoreboard sb = Bukkit.getScoreboardManager().getMainScoreboard();
+        removeFromTeams(Bukkit.getScoreboardManager().getMainScoreboard(), p.getName());
+    }
+
+    private void removeFromTeams(Scoreboard sb, String entry) {
         for (String teamName : List.of(RED_TEAM, BLUE_TEAM)) {
             Team team = sb.getTeam(teamName);
-            if (team != null) {
-                team.removeEntry(p.getName());
-                if (team.getEntries().isEmpty()) {
-                    team.unregister();
-                }
+            if (team == null) {
+                continue;
+            }
+            team.removeEntry(entry);
+            if (team.getEntries().isEmpty()) {
+                team.unregister();
             }
         }
     }

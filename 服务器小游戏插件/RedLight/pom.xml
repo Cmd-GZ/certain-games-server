@@ -4,13 +4,13 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>com.football</groupId>
-    <artifactId>football-arena</artifactId>
-    <version>1.11.0</version>
+    <groupId>com.redlight</groupId>
+    <artifactId>red-light</artifactId>
+    <version>1.0.3</version>
     <packaging>jar</packaging>
 
-    <name>FootballArena</name>
-    <description>绿茵足球小游戏：红蓝两队踢球进球</description>
+    <name>RedLight</name>
+    <description>一二三木头人：木头人回头时不能动，先到终点线的前三名获胜</description>
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -18,11 +18,6 @@
     </properties>
 
     <repositories>
-        <repository>
-            <id>workspace-libs</id>
-            <url>file://${project.basedir}/../libs/m2</url>
-        </repository>
-
         <repository>
             <id>papermc</id>
             <url>https://repo.papermc.io/repository/maven-public/</url>
@@ -39,13 +34,13 @@
         <dependency>
             <groupId>com.hub</groupId>
             <artifactId>minigame-lib</artifactId>
-            <version>1.45.0</version>
+            <version>1.46.0</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>
 
     <build>
-        <finalName>FootballArena</finalName>
+        <finalName>RedLight</finalName>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -59,7 +54,7 @@
                 <configuration>
                     <archive>
                         <manifestEntries>
-                            <Implementation-Title>FootballArena</Implementation-Title>
+                            <Implementation-Title>RedLight</Implementation-Title>
                             <Implementation-Version>${project.version}</Implementation-Version>
                         </manifestEntries>
                     </archive>

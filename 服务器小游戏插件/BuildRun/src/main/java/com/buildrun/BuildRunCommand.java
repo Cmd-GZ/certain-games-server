@@ -40,6 +40,16 @@ public class BuildRunCommand implements CommandExecutor, TabCompleter {
         }
         String sub = args[0].toLowerCase();
         switch (sub) {
+            case "reload" -> {
+                if (!admin) { noPerm(sender); return true; }
+                if (m.hasPlayers()) {
+                    Chat.send(sender, "&c有玩家在场，不能重载配置。");
+                    return true;
+                }
+                m.reload();
+                Chat.send(sender, "&a配置已重新载入（数值项生效；场地改动仍需重启）。");
+                return true;
+            }
             case "help" -> help(sender);
             case "join" -> {
                 if (args.length < 2) {
@@ -325,13 +335,6 @@ public class BuildRunCommand implements CommandExecutor, TabCompleter {
                 m.stop(a);
                 Chat.send(sender, "&a已结束 &e" + name + "&a 的本局并清理场地。");
             }
-            case "reload" -> {
-                plugin.reloadConfig();
-                if (plugin.getManager() != null) {
-                    plugin.getManager().load();
-                }
-                sender.sendMessage("配置已重新载入。");
-            }
             default -> Chat.send(sender, "&c未知子命令，/br help 看用法。");
         }
         return true;
@@ -385,7 +388,7 @@ public class BuildRunCommand implements CommandExecutor, TabCompleter {
             boolean admin = sender instanceof Player p ? isAdmin(p) : true;
             if (admin) {
                 subs.addAll(List.of("create", "remove", "edit", "setup", "setup-exit", "pos1", "pos2",
-                        "spawn", "lobby", "dir", "gap", "save", "start", "stop"));
+                        "spawn", "lobby", "dir", "gap", "save", "reload", "start", "stop"));
             }
             subs.stream().filter(s -> s.startsWith(args[0].toLowerCase())).forEach(out::add);
             return out;

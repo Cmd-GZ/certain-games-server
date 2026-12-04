@@ -5,9 +5,10 @@
 - **一句话职责**：踩上雪块会消失，且消失后**沿下方雪柱继续排队消失（层层塌）**；掉到淘汰线以下即出局，最后站住的人是冠军。每人一把**效率 V + 不毁的铁铲**，挖掉一格雪块得 1 个雪球；**丢出的雪球砸中雪块 → 那一格只消失一格**（不连带塌），雪球也能砸到玩家（无伤害，只是普通雪球击退）。命令 `/tr`（别名 `/tntrun`）。
 - **地图快照 + 开局圆阵（本次新增）**：建场时"圈地（pos1/pos2）+ 指南针选最上层中心"后按**保存**（绿宝石或 `/tr save`）＝ 配置落盘 **＋ 把 `pos1..pos2` 范围内的非空气方块抓成 `plugins/TntRun/arena-<场名>.snap`**；**每局结束（`endGame`）按这份快照把地图重置回保存那一刻**——塌掉的雪补回、本局新放的方块清成空气。开局时**以最上层中心为圆心、半径 5 格画圆（`SPAWN_RADIUS=5`），按在场人数把玩家平均分配在圆的边缘**（`TntRunArena#circleSpawns`：按角度均分后吸附到半径 5 上的整点，同一批人绝不重叠；>12 人才退化为按角度四舍五入）；重生也回自己那一格。**中心没设 → 退回出生点，全场站一起**（老场地行为不变）。
 - **显示名**：`雪塔大作战`（HubCore 注册表显示名 = `TntRunManager.GAME` 常量）。插件名、jar 名、命令仍是 `TntRun` / `/tr`；**玩家记录命名空间仍是 `tntrun`（不迁移，老冠军次数照旧）**。
+- **开局保护期**：`start-grace-ticks`（默认 40 tick = 2 秒）内**踩雪不消失**。派对过渡最后的「游戏即将开始 1」字幕会延续到开局后约 0.5~1 秒，之前雪在开局 0.5 秒就塌，看起来像"倒计时还没结束脚下的雪就没了"；保护期覆盖这段字幕。`0` = 关闭（回到开局立刻塌雪）。
 - **入口 / 主流程**：`TntRun/src/main/java/com/tntrun/TntRunPlugin.java#onEnable` → `TntRunManager#load`（读 `arenas` + 快照文件 `arena-*.snap` + `join-signs`、40 tick 后兜底注册 `雪塔大作战` 并把已有场地上报 HubCore 菜单、启动防蹲人任务）；等待倒计时 `WaitCountdown`（`TntRunManager#wait` / `#updateWaitCountdown`）；开局 `TntRunManager#start`（清背包 → **按人数算圆边缘站位并逐个传送** → `#giveSnowShovel` 发雪铲）；踩雪 `TntRunListener#onMove` → `TntRunManager#handleMove` → `#checkFade` → `#scheduleFade`（另有 `#startCampTask` 每 `camp-check-ticks` 兜一次）；挖雪 `TntRunListener#onBlockBreak` → `#breakSnow` → `#giveSnowball`；雪球砸雪块 `TntRunListener#onProjectileHit` → `#breakSnowByBall`；掉出判定写在 `#checkFade`（`Y < cutoff-y` → `#eliminate`）；结算 `#endGame`（冠/亚/季广播 → `#recordFirst` → `#restoreBlocks`＝**按快照重置地图** → 全员回主城）；关服 `TntRunPlugin#onDisable` → `TntRunManager#shutdown` + `#saveAll`。
 - **命令**：`/tr`（别名 `tr` / `tntrun`）—— 玩家：`join <场名>`、`leave`、`list`、`stats [玩家]`、`help`；管理（`isOp()` 或权限节点 `tr.admin`）：`create <场名>`、`remove <场名>`、`edit <场名>`、`rename <旧场名> <新场名>`、`setup <场名>`、`setup-exit`、`pos1`、`pos2`、`spawn`、`lobby`、**`center`（最上层中心＝开局圆阵圆心）**、`cutoff`、`save`（＝**配置 + 地图快照**）、`start`、`joinsign <场名>`、`stats reset`。`plugin.yml` 另外声明了 `tr.use`（默认 true，代码里没有任何检查）。
-- **配置**：`server/plugins/TntRun/config.yml`（源码模板 `TntRun/src/main/resources/config.yml`）—— 生效键与线上值：`min-players: 2`、`max-players: 12`、`fade-ticks: 10`（踩上后 10 tick = 0.5s 消失，往下每层再等 10 tick）、`camp-check-ticks: 20`、`join-signs: {}`、`arenas.<场名>.{pos1,pos2,spawn,lobby,center,cutoff-y}`；线上唯一场 `TNTRUNround`（世界 `world_tr`，`cutoff-y: -8`，没有 `lobby` 键，**`center` 键要等建场时用新 jar 设过中心并保存后才会出现**）。淘汰线键名是 `cutoff-y`，设置命令是 `/tr cutoff`。**没有新增配置键**（快照单独存文件；圆半径是代码常量 `TntRunArena.SPAWN_RADIUS = 5`）。
+- **配置**：`server/plugins/TntRun/config.yml`（源码模板 `TntRun/src/main/resources/config.yml`）—— 生效键与线上值：`min-players: 2`、`max-players: 12`、`fade-ticks: 10`（踩上后 10 tick = 0.5s 消失，往下每层再等 10 tick）、`start-grace-ticks: 40`（开局 2 秒内不塌雪，0 = 关闭）、`camp-check-ticks: 20`、`join-signs: {}`、`arenas.<场名>.{pos1,pos2,spawn,lobby,center,cutoff-y}`；线上唯一场 `TNTRUNround`（世界 `world_tr`，`cutoff-y: -8`，没有 `lobby` 键，**`center` 键要等建场时用新 jar 设过中心并保存后才会出现**）。淘汰线键名是 `cutoff-y`，设置命令是 `/tr cutoff`。新增键 `start-grace-ticks`（快照单独存文件；圆半径是代码常量 `TntRunArena.SPAWN_RADIUS = 5`）。
 - **玩家记录**：命名空间 `tntrun`，YAML 结构 `games.tntrun.firsts.<uuid>`（插件视图内写作 `firsts.<uuid>`，值为冠军次数）；唯一文件 `server/plugins/MiniGameLib/players.yml`（权威说明 `docs/玩家记录.md`，代码 `MiniGameLib/src/main/java/com/hub/data/PlayerStats.java`）；清空命令 `/tr stats reset`（OP）。
 - **常改文件**：
   | 需求 | 文件 |
@@ -43,6 +44,7 @@
   - 结算只有冠军写战绩（`firsts`）；亚军/季军只在广播里出现，不落盘。
   - 旧世界 `world_tr` 里还是**沙子 + TNT** 的场地：代码只认雪块，不改地形就"踩上去什么都不塌"。铺雪方案见下发「验证方法」第一条。
 - **验证方法**：
+  - 在**别的游戏**的等待室右键退出床/开始纸：本插件不应有任何反应、不刷「你不在任何场中」（右键处理先查 `arenaOf`，只认本局的床和纸）。
   - `/tr list` → 期望 `TNTRUNround [WAITING] 已配置 0人` 这类一行；`/hub games` 里应出现 **雪塔大作战**（不再是 TNT Run）。
   - **先把 `world_tr` 场地改成雪**：进 `/tr setup TNTRUNround` 用 `pos1/pos2` 圈的范围不变，把原「沙子 + 下方 TNT」那两层都换成雪块即可（命令 `/fill` 或用 `/tr setup` 配套工具外的方式铺；铺完 `/tr save`）。**一定要铺多层**，单层会直接掉到底。
   - 两名玩家 `/tr join TNTRUNround`（`min-players: 2`），OP 右键「开始游戏」纸或 `/tr start` → 期望被传到出生点、广播「游戏开始」、**背包第 1 格是「雪铲」(效率 V / 不毁)**。

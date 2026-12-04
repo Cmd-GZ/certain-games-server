@@ -1,11 +1,16 @@
 package com.hub.util;
 
+import com.hub.room.GameDelegation;
 import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
 
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -15,6 +20,8 @@ import java.util.UUID;
  * <ul>
  *   <li>队列里有 OP → 暂停自动倒计时，等 OP 手动开始；</li>
  *   <li>人数 &lt; min → 取消倒计时；</li>
+ *   <li>所有等待玩家都点了“准备” → 3 秒后开始（{@link #giveReadyItem} /
+ *       {@link #toggleReady}，道具与右键处理见 {@link ReadyItems}）；</li>
  *   <li>人数 ≥ max → 3 秒后开始（已在跑的 30 秒倒计时会缩短为 3 秒）；</li>
  *   <li>人数达标但未满 → 30 秒倒计时；加人/退人都不重置正在跑的倒计时。</li>
  * </ul>
@@ -91,14 +98,14 @@ public final class WaitCountdown {
     private final Plugin plugin;
     private final Host host;
 
-    /** 街机派对接管时全局关掉自动开局（避免加入等待室就被游戏自己开走）。 */
-    private static volatile boolean globallySuppressed;
-
-    public static void setGloballySuppressed(boolean value) {
-        globallySuppressed = value;
+    private boolean suppressed() {
+        return GameDelegation.includesPlayers(host.waitingPlayers());
     }
+
     private BukkitTask task;
     private long endMs;
+    /** 已点过“准备”的玩家（只保留还在等待室里的人）。 */
+    private final Set<UUID> ready = new HashSet<>();
 
     public WaitCountdown(Plugin plugin, Host host) {
         this.plugin = plugin;
@@ -107,7 +114,8 @@ public final class WaitCountdown {
 
     /** 人数/状态变化后调用：该启动就启动，该缩短就缩短，该取消就取消。 */
     public void update() {
-        if (globallySuppressed) {
+        pruneReady();
+        if (suppressed()) {
             cancel();
             return;
         }
@@ -122,26 +130,23 @@ public final class WaitCountdown {
         int max = host.maxPlayers();
         if (size < min) {
             cancel();
-        } else if (size >= max) {
-            // 满员加速只在**上游流程**下成立。
-            // 主持人流程下满员也**不能**把倒计时压到 3 秒：超时会踢掉主持人，
-            // 等于"房间刚满 3 秒主持人就被踢"，主持人根本没机会开局（真实 bug：
-            // duel max-players=2 时，第一个玩家（主持人）满员 3 秒后被踢走）。
-            if (host.hostFlow()) {
-                if (!isRunning()) {
-                    start(Math.max(1, host.waitSeconds()));
-                }
-            } else if (!isRunning() || remainingSeconds() > FULL_SECONDS) {
+        } else if (host.hostFlow()) {
+            if (!isRunning()) {
+                start(Math.max(1, host.waitSeconds()));
+            }
+        } else if (allReady() || size >= max) {
+            // 兼容旧等待流程：全员准备或满员时缩短到 3 秒。
+            if (!isRunning() || remainingSeconds() > FULL_SECONDS) {
                 start(FULL_SECONDS);
             }
         } else if (!isRunning()) {
-            start(host.hostFlow() ? Math.max(1, host.waitSeconds()) : WAIT_SECONDS);
+            start(WAIT_SECONDS);
         }
     }
 
     /** 启动/重启倒计时。 */
     public void start(int seconds) {
-        if (globallySuppressed) {
+        if (suppressed()) {
             return;
         }
         cancel();
@@ -159,6 +164,8 @@ public final class WaitCountdown {
                     }
                     return;
                 }
+                ready.clear();
+                ReadyItems.retain(this, List.of());
                 host.onStart();
                 return;
             }
@@ -199,5 +206,76 @@ public final class WaitCountdown {
             return 0L;
         }
         return Math.max(0L, (endMs - System.currentTimeMillis()) / 1000L);
+    }
+
+    // ---------- 准备道具 ----------
+
+    /**
+     * 普通等待流程在发放等待物品时给玩家准备道具。
+     */
+    public void giveReadyItem(Player player) {
+        if (player == null || host.hostFlow() || GameDelegation.includesPlayer(player.getUniqueId())) {
+            return;
+        }
+        UUID id = player.getUniqueId();
+        ready.remove(id);
+        ReadyItems.bind(id, this);
+        player.getInventory().setItem(ReadyItems.SLOT, ReadyItems.icon(false));
+    }
+
+    /** 右键准备道具：在“已准备 / 未准备”之间切换，并刷新倒计时。 */
+    public void toggleReady(Player player) {
+        if (player == null || host.hostFlow() || GameDelegation.includesPlayer(player.getUniqueId())) {
+            return;
+        }
+        UUID id = player.getUniqueId();
+        if (!host.waitingPlayers().contains(id)) {
+            return;
+        }
+        boolean nowReady;
+        if (ready.remove(id)) {
+            nowReady = false;
+        } else {
+            ready.add(id);
+            nowReady = true;
+        }
+        player.getInventory().setItem(ReadyItems.SLOT, ReadyItems.icon(nowReady));
+        int total = host.waitingPlayers().size();
+        if (nowReady) {
+            host.onMessage("&a" + player.getName() + " &7已准备 &8(" + readyCount() + "/" + total + ")");
+        } else {
+            host.onMessage("&e" + player.getName() + " &7取消准备 &8(" + readyCount() + "/" + total + ")");
+        }
+        update();
+    }
+
+    /** 玩家离开等待室/下线时清掉准备状态。 */
+    public void removeReady(UUID id) {
+        ready.remove(id);
+        ReadyItems.unbind(id, this);
+    }
+
+    /** 全部等待玩家是否都已准备（至少一人）。 */
+    public boolean allReady() {
+        Collection<UUID> waiting = host.waitingPlayers();
+        if (waiting.isEmpty()) {
+            return false;
+        }
+        return waiting.stream().allMatch(ready::contains);
+    }
+
+    public int readyCount() {
+        return ready.size();
+    }
+
+    public boolean isReady(UUID id) {
+        return ready.contains(id);
+    }
+
+    /** 只保留还在等待室里的人的准备状态，并解绑已离开的玩家。 */
+    private void pruneReady() {
+        Collection<UUID> waiting = new ArrayList<>(host.waitingPlayers());
+        ready.retainAll(waiting);
+        ReadyItems.retain(this, waiting);
     }
 }

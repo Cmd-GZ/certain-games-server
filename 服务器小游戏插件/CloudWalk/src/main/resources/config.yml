@@ -1,0 +1,142 @@
+# ========== 云中漫步（主城跑酷）配置 ==========
+# 区域和起点用游戏内命令设置：/cloudwalk pos1 / pos2 / setstart / setlobby
+# 注意：插件关服时会回写本文件的 region/start/lobby 段；
+# 手改配置请在停服后改，或改完执行 /cloudwalk reload。
+
+# 跑酷生成区域：两个对角方块坐标（/cloudwalk pos1 / pos2）
+region:
+  world: ''
+  x1: 0
+  y1: 0
+  z1: 0
+  x2: 0
+  y2: 0
+  z2: 0
+
+# 基准起点：玩家站的那一块方块（/cloudwalk setstart，取脚下那一块）
+start:
+  world: ''
+  x: 0
+  y: 0
+  z: 0
+  random: false    # true = 每次加入在通道区域内随机挑起点（XZ 随机）
+  random-y: false  # 随机起点时是否连同高度一起随机
+
+# 回大厅位置（没装 HubCore 或主城没有配置时使用；/cloudwalk setlobby）
+lobby:
+  world: ''
+  x: 0.0
+  y: 0.0
+  z: 0.0
+  yaw: 0.0
+  pitch: 0.0
+
+# 多人通道：每人一份区域副本，以区域为中心按方形螺旋向 X/Z 两个方向铺开
+lane:
+  gap: 3         # 相邻通道之间在 X/Z 两个方向的空格
+  height-step: 2 # 每多一名玩家，起点抬高多少格（0 = 全部同高）
+  max: 12        # 最多同时多少人跑
+
+# 路径生成（heights/queue-length/turn-chance/blocks 三个难度共用）
+path:
+  distances: [3, 4]        # 简单/中等的基础距离；困难在 difficulties.hard 里单独配置
+  heights: [-2, -1, 0, 1]  # 每跳的高度差（-2 = 下降两格）
+  queue-length: 3          # 前方预生成几个方块
+  turn-chance: 0.25        # 左/右拐弯的总概率（0 = 只直行，1 = 直行/左/右等概率）
+  special-first-blocks: 3  # 开局前几块不允许出现「空 3 格 + 上升 1 格」，且这种跳不会连续出现
+
+  # 方块池：进跑酷后物品栏第 1 格的「选择跑酷方块」道具可逐项开关
+  # 默认 16 色羊毛 + 16 色带釉陶瓦；可以自行增删（写 Bukkit 材质名）
+  blocks:
+    - WHITE_WOOL
+    - ORANGE_WOOL
+    - MAGENTA_WOOL
+    - LIGHT_BLUE_WOOL
+    - YELLOW_WOOL
+    - LIME_WOOL
+    - PINK_WOOL
+    - GRAY_WOOL
+    - LIGHT_GRAY_WOOL
+    - CYAN_WOOL
+    - PURPLE_WOOL
+    - BLUE_WOOL
+    - BROWN_WOOL
+    - GREEN_WOOL
+    - RED_WOOL
+    - BLACK_WOOL
+    - WHITE_GLAZED_TERRACOTTA
+    - ORANGE_GLAZED_TERRACOTTA
+    - MAGENTA_GLAZED_TERRACOTTA
+    - LIGHT_BLUE_GLAZED_TERRACOTTA
+    - YELLOW_GLAZED_TERRACOTTA
+    - LIME_GLAZED_TERRACOTTA
+    - PINK_GLAZED_TERRACOTTA
+    - GRAY_GLAZED_TERRACOTTA
+    - LIGHT_GRAY_GLAZED_TERRACOTTA
+    - CYAN_GLAZED_TERRACOTTA
+    - PURPLE_GLAZED_TERRACOTTA
+    - BLUE_GLAZED_TERRACOTTA
+    - BROWN_GLAZED_TERRACOTTA
+    - GREEN_GLAZED_TERRACOTTA
+    - RED_GLAZED_TERRACOTTA
+    - BLACK_GLAZED_TERRACOTTA
+
+# 难度（每个难度单独记录最高分和前十，互不影响）
+# easy  = 当前难度，不含「空 3 格 + 上升 1 格」
+# medium= 在 easy 基础上加入「空 3 格 + 上升 1 格」
+# hard  = 暂未开放
+# allow-4-far: true 时额外加入距离 5（空 4 格）；原版跳不到，留给跳跃提升，默认关闭
+# four-far-chance: 每次生成时尝试四格跳的概率（0~1）
+# 三远一高（只出现在直行、拐弯处不会出）和四格跳都不会连续出现，也不会出现在开局前 special-first-blocks 块里；
+# 四格跳只走直行，且上一跳下降 1~2 格后的下一跳不会出现
+difficulties:
+  easy:
+    name: 简单
+    color: '&a'
+    enabled: true
+    allow4-jump-up: false
+    allow-4-far: false
+    distances: [3, 4]
+    title-id: cloudwalk_easy_bridge
+    title-name: 漫步新手
+    title-color: '&a'
+    title-desc: 云中漫步：简单榜前十
+  medium:
+    name: 中等
+    color: '&e'
+    enabled: true
+    allow4-jump-up: true
+    allow-4-far: false   # 预留：改成 true 后加入距离 5（空 4 格）
+    four-far-chance: 0.15 # 每次生成尝试四格跳的概率（仅 allow-4-far: true 时生效）
+    distances: [3, 4]
+    title-id: cloudwalk_super_bridge
+    title-name: 超级搭路
+    title-color: '&b'
+    title-desc: 云中漫步：中等榜前十
+  hard:
+    name: 困难
+    color: '&c'
+    enabled: false
+    allow4-jump-up: true
+    allow-4-far: true
+    four-far-chance: 0.25
+    distances: [3, 4]
+    title-id: cloudwalk_hard_bridge
+    title-name: 云端宗师
+    title-color: '&c'
+    title-desc: 云中漫步：困难榜前十
+
+# 全息榜默认显示哪个难度
+leaderboard:
+  default-difficulty: medium
+
+# 运行（站在方块上可以无限挂机，没有挂机超时）
+run:
+  sound: true
+  particle: true        # 落到新方块时的粒子
+
+top-size: 10
+
+# 浮空文字排行榜（/cloudwalk top place 在当前位置放置，top remove 移除）
+# 固定朝向，不会跟着玩家转；每 5 秒刷新一次
+leaderboards: []

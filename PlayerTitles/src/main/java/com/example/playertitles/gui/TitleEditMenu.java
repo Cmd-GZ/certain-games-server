@@ -36,7 +36,7 @@ public final class TitleEditMenu {
 
         List<Component> colorLore = new ArrayList<>();
         colorLore.add(Component.text("当前颜色: ", NamedTextColor.GRAY)
-                .append(Text.parse(title.color() + "■ " + title.color())));
+                .append(Text.parse(Text.legacyColor(title.color()) + "■ " + title.color())));
         colorLore.add(Component.text("点击从调色板中选择颜色", NamedTextColor.YELLOW));
         inventory.setItem(12, GuiItems.icon(Material.WHITE_WOOL, Text.parse("&e修改颜色"), colorLore));
 
@@ -80,9 +80,12 @@ public final class TitleEditMenu {
                 AdminMenu.open(plugin, player, 0);
                 return;
             }
-            String name = input.length() > 32 ? input.substring(0, 32) : input;
+            String name = input.length() > Title.MAX_NAME_LENGTH
+                    ? input.substring(0, Title.MAX_NAME_LENGTH)
+                    : input;
             plugin.getTitleManager().update(new Title(title.id(), name, title.color(),
-                    title.description(), title.visible()));
+                    title.description(), title.visible(),
+                    title.platedName(), title.platedDescription()));
             player.sendMessage(Text.parse("&a头衔名称已更新"));
             open(plugin, player, titleId);
         });
@@ -107,7 +110,8 @@ public final class TitleEditMenu {
                     }
                     String description = input.length() > 200 ? input.substring(0, 200) : input;
                     plugin.getTitleManager().update(
-                            new Title(title.id(), title.name(), title.color(), description, title.visible()));
+                            new Title(title.id(), title.name(), title.color(), description, title.visible(),
+                                    title.platedName(), title.platedDescription()));
                     player.sendMessage(Text.parse("&a头衔描述已更新"));
                     open(plugin, player, titleId);
                 });

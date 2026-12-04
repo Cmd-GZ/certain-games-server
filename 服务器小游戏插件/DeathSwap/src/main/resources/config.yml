@@ -1,0 +1,83 @@
+# ================= 死亡交换 DeathSwap =================
+# 游戏世界：由 GameWorlds 托管的虚空世界（type: VOID）。
+# 岛屿、屏障、矿物等全部由本插件在房间开始时程序化生成。
+world: world_ds
+
+room:
+  # 单人模式最少玩家数 / 团队模式最少非空队伍数
+  min-players: 2
+  max-players: 16
+  max-rooms: 8
+  # 全员掉线超过多少秒后关闭房间
+  empty-grace-seconds: 90
+  # 对局中单人掉线超过多少秒后按淘汰处理（重连窗口）
+  offline-eliminate-seconds: 120
+  # 每个房间在地图上的区域间隔（格）。房间之间互不干扰。
+  region-spacing: 2000
+  # 开局倒计时（秒）
+  start-countdown-seconds: 3
+
+swap:
+  # 交换间隔（秒）
+  interval-seconds: 30
+  # 交换前在第几秒提示
+  warnings: [5, 3, 2, 1]
+
+map:
+  # 每座岛的基础半径
+  island-radius: 20
+  # 岛上每多 1 人，半径增加多少格（团队模式按该队人数）
+  island-radius-per-member: 4
+  # 半径上限
+  island-radius-max: 48
+  # 岛屿圆环半径（中心到每座岛中心的距离）
+  ring-radius: 160
+  # 岛面高度
+  surface-y: 96
+  # 等待区平台高度（玩家加入房间后先在这里等开局；默认岛面 + 50）
+  waiting-y: 150
+  # 岛体厚度
+  depth: 48
+  # 屏障墙顶部高度（底部自动取岛底再往下 12 格）
+  barrier-top-y: 320
+  # 掉到该高度以下视为掉入虚空，传回本岛出生点
+  void-y: 20
+  # 最高建筑高度（Y）：超过这个高度不能放方块；默认岛面 + 80
+  max-build-y: 176
+  # 开局时间（tick；1000=白天）
+  start-time: 1000
+  # 第几次交换后变成夜晚（0=不切换）
+  night-at-swaps: 5
+  # 夜晚时间（tick；18000=夜晚）
+  night-time: 18000
+  # 每座岛地下刷怪笼数量
+  mob-spawner-count: 2
+  # 每 tick 写入多少个方块（生成地图的速度，过大会卡服）
+  blocks-per-tick: 12000
+
+# 木头数量：每座岛在 [min,max] 里随机，再按“岛上人数”和“全局人数”加成
+wood:
+  min: 4
+  max: 8
+  # 岛上每多 1 人，数量范围各 +多少
+  per-member: 2
+  # 全局每多 1 名玩家，数量范围各 +多少（每座岛都加）
+  per-player: 1
+  # 森林主题的木头数量倍率
+  forest-multiplier: 2.0
+
+mobs:
+  # 是否启用插件的定制刷怪（自然刷怪已关闭）
+  enabled: true
+  # 第几次交换之后才开始刷怪（默认 5；设 0 = 开局就刷）
+  start-after-swaps: 5
+  # 自定义刷怪间隔（秒）
+  interval-seconds: 30
+  # 每座岛每次最少/最多刷几只
+  min-per-island: 1
+  max-per-island: 2
+  # 每座岛同时存在的怪物上限
+  max-per-island-alive: 16
+
+stats:
+  enabled: true

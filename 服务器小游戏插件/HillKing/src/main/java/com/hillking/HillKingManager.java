@@ -978,7 +978,10 @@ public final class HillKingManager {
     // ---------- 道具 ----------
 
     private void giveWaitItems(Player player) {
-        player.getInventory().setItem(returnSlot(), waitReturnItem());
+        if (!com.hub.room.GameDelegation.includesPlayer(player.getUniqueId())) {
+            player.getInventory().setItem(returnSlot(), waitReturnItem());
+        }
+        countdown.giveReadyItem(player);
         if (isAdmin(player)) {
             player.getInventory().setItem(startSlot(), waitStartItem());
         }

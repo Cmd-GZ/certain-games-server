@@ -86,6 +86,9 @@ public class GameManager {
     private final Set<UUID> guessedRound = new HashSet<>();
     /** 游戏进行中中途加入的玩家：仅作为猜测者，本局不参与建造轮换（下一局才正常参与）。 */
     private final Set<UUID> midGameJoins = new HashSet<>();
+    /** 与局内玩家共用语音频道的主城观战者（每秒同步，退出观战时移出）。 */
+    private final Set<UUID> voiceSpectators = new HashSet<>();
+    private BukkitTask voiceSpectatorTask = null;
     /** 本局建造轮换队列：开局时按加入顺序入队；退出者在 leave 时出队（自动跳过其建造回合）；中途加入者不入队。 */
     private final ArrayDeque<UUID> buildRotation = new ArrayDeque<>();
     /** 收尾中标志：endGame 期间禁止回调重入 leave()（HubAPI.teleportToLobby 会回调本插件的 lobby handler）。 */
@@ -427,6 +430,7 @@ public class GameManager {
             p.setInvulnerable(true);
             Chat.send(p, "&a你已作为猜测者加入本局！&7本局不参与建造，下一局可正常参与建造。");
             broadcast("&e" + p.getName() + "&f 中途加入了本局（仅猜测，&e" + players.size() + "/" + max + "&f 人）");
+            plugin.getVoice().enter(p); // 语音频道：中途加入者立即进本局频道
         } else {
             // ---- 等待阶段：正常加入，参与建造轮换 ----
             HubAPI.setGame(id, "猜猜乐");
@@ -436,8 +440,9 @@ public class GameManager {
                 p.teleport(waitPoint);
             }
             Chat.send(p, "&a你已加入！当前 &e" + players.size() + "/" + max + "&a 人。右键右下角的床可以退出。");
-            broadcast("&e" + p.getName() + "&f 加入了游戏（&e" + players.size() + "/" + max + "&f 人）");
-            HubAPI.announceJoin(plugin.getName(), p.getName()); // 全服公屏播报
+            // 只保留这一条带人数的加入提示：走本插件 Chat.broadcast（全服 + 头衔装饰），
+            // 不再调用 HubAPI.announceJoin，否则全服会多出一条不带人数的重复提示。
+            Chat.broadcast("&e" + p.getName() + "&f 加入了游戏（&e" + players.size() + "/" + max + "&f 人）");
             giveWaitingItems(p); // 清空背包并发放等待道具
             updateWaitCountdown();
         }
@@ -458,6 +463,7 @@ public class GameManager {
         if (!players.contains(id)) {
             return;
         }
+        plugin.getVoice().exit(p); // 语音频道：退出即离开本局频道
         boolean wasPlaying = phase == Phase.PLAYING;
         players.remove(id);
         names.remove(id);
@@ -569,8 +575,17 @@ public class GameManager {
             }
         }
 
+        /** 不再提示"OP 在队列中，等待手动开始"：返回空串，由 {@link #onMessage(String)} 丢弃。 */
+        @Override
+        public String opQueuedMessage() {
+            return "";
+        }
+
         @Override
         public void onMessage(String message) {
+            if (message == null || message.isEmpty()) {
+                return;
+            }
             broadcast(message);
         }
 
@@ -725,6 +740,15 @@ public class GameManager {
         for (UUID u : players) {
             HubAPI.setPlaying(u, "猜猜乐");
         }
+        // 语音频道：全员进入同一个频道，频道内说话不受距离限制（未装 Simple Voice Chat 时为空实现）
+        for (UUID u : players) {
+            Player voicePlayer = Bukkit.getPlayer(u);
+            if (voicePlayer != null && voicePlayer.isOnline()) {
+                plugin.getVoice().enter(voicePlayer);
+            }
+        }
+        // 主城观战者与局内玩家共用一个频道：每秒把附近观战者拉进来，退出观战/走远的自动移出
+        startVoiceSpectatorTask();
         // 回收等待道具，不带入游戏
         for (UUID u : players) {
             Player pp = Bukkit.getPlayer(u);
@@ -865,9 +889,11 @@ public class GameManager {
             broadcast("&f第 &e" + round + "/" + totalRounds + "&f 轮：&e" + name(builder)
                     + "&f 请选择本轮题目（&e" + selectSec + "&f 秒内不选将随机分配）");
             sendThemeOptions(b);
+            announceRoundStart(true);
             endTask = Bukkit.getScheduler().runTaskLater(plugin, this::autoPickTheme, selectSec * 20L);
         } else {
             // 未启用题目选择：直接随机词开建
+            announceRoundStart(false);
             startBuildRound(null);
             return;
         }
@@ -1052,6 +1078,32 @@ public class GameManager {
         opt6 = opt6.clickEvent(ClickEvent.runCommand("/gtb theme 6"))
                 .hoverEvent(HoverEvent.showText(Chat.color("&7输入两次相同词语确认，评分 >6 分可入库，<4 分进黑名单")));
         b.sendMessage(opt6);
+    }
+
+    /**
+     * 每轮开始时在屏幕中央提示本轮身份：
+     * 建造者看到「你是本轮的建造者 / 请在聊天框选择本轮词语」，
+     * 猜测者看到「本轮建造者 / 玩家名」。
+     */
+    private void announceRoundStart(boolean selecting) {
+        if (selecting) {
+            Player b = Bukkit.getPlayer(builder);
+            if (b != null && b.isOnline()) {
+                Chat.title(b, "&6&l你是本轮的建造者", "&e请在聊天框选择本轮词语", 4);
+            }
+        }
+        String subtitle = selecting
+                ? "&e" + name(builder) + " &7正在选题…"
+                : "&e" + name(builder);
+        for (UUID u : players) {
+            if (u.equals(builder)) {
+                continue;
+            }
+            Player g = Bukkit.getPlayer(u);
+            if (g != null && g.isOnline()) {
+                Chat.title(g, "&6&l本轮建造者", subtitle, 4);
+            }
+        }
     }
 
     private void sendHint() {
@@ -1303,6 +1355,7 @@ public class GameManager {
     private synchronized void endGame0() {
         cancelEndTask();
         cancelHintTask();
+        stopVoiceSpectatorTask();
         evaluating = false;
         if (evalTask != null) {
             evalTask.cancel();
@@ -1310,6 +1363,7 @@ public class GameManager {
         }
         boolean wasPlaying = phase == Phase.PLAYING;
         phase = Phase.WAITING;
+        plugin.getVoice().disband(); // 语音频道：游戏结束自动解散（不会残留到下一局）
         reportArena();
         currentWord = null;
         wordLen = 0;
@@ -1419,6 +1473,7 @@ public class GameManager {
         }
         cancelEndTask();
         cancelHintTask();
+        plugin.getVoice().disband(); // 关服兜底：删除语音频道
     }
 
     /**
@@ -1998,6 +2053,46 @@ public class GameManager {
         if (hintTask != null) {
             hintTask.cancel();
             hintTask = null;
+        }
+    }
+
+    /** 观战者与局内玩家共用一个语音频道：开局后每秒同步一次。 */
+    private void startVoiceSpectatorTask() {
+        stopVoiceSpectatorTask();
+        voiceSpectatorTask = Bukkit.getScheduler().runTaskTimer(plugin, this::syncVoiceSpectators, 20L, 20L);
+    }
+
+    private void stopVoiceSpectatorTask() {
+        if (voiceSpectatorTask != null) {
+            voiceSpectatorTask.cancel();
+            voiceSpectatorTask = null;
+        }
+        voiceSpectators.clear();
+    }
+
+    private void syncVoiceSpectators() {
+        if (phase != Phase.PLAYING || players.isEmpty()) {
+            return;
+        }
+        Arena arena = plugin.getArenas().getActive();
+        double radius = arena != null && arena.isReady() ? arena.getRadiusXZ() + 32.0 : 128.0;
+        List<UUID> near = HubAPI.spectatorsNear(players, radius);
+        for (UUID id : near) {
+            if (voiceSpectators.add(id)) {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null && p.isOnline()) {
+                    plugin.getVoice().enter(p);
+                }
+            }
+        }
+        for (UUID id : new ArrayList<>(voiceSpectators)) {
+            if (!near.contains(id)) {
+                voiceSpectators.remove(id);
+                Player p = Bukkit.getPlayer(id);
+                if (p != null && p.isOnline()) {
+                    plugin.getVoice().exit(p);
+                }
+            }
         }
     }
 

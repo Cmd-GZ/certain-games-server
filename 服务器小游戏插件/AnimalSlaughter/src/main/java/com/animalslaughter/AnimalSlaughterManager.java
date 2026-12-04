@@ -8,6 +8,7 @@ import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.data.PlayerStats;
 import com.hub.util.Chat;
+import com.hub.util.SpectatorHud;
 import com.hub.util.StartCountdown;
 import com.hub.util.Top3;
 import com.hub.util.WaitCountdown;
@@ -134,6 +135,8 @@ public final class AnimalSlaughterManager {
     private String sidebarHeaderEntry;
     private String sidebarFooterEntry;
     private final Map<UUID, String> sidebarEntries = new HashMap<>();
+    /** 主城观战者：把同一块侧边栏也发给他们，比赛结束时还原。 */
+    private final SpectatorHud spectatorHud = new SpectatorHud();
 
     private YamlConfiguration stats;
 
@@ -808,7 +811,7 @@ public final class AnimalSlaughterManager {
         broadcast("&6&l========== " + GAME + " 开始 ==========");
         broadcast("&f倒计时结束后开始计时 &e" + gameSeconds() + " &f秒，砍动物抢分！");
         broadcast("&7绿色名字是得分动物，&c红色 -" + decoyPercent() + "% &7是干扰项。");
-        if (StartCountdown.isSuppressed()) {
+        if (com.hub.room.GameDelegation.includesPlayers(playing)) {
             // 街机派对已经用休息阶段计时，别再播一遍开局倒计时
             beginRunning();
         } else {
@@ -1420,13 +1423,16 @@ public final class AnimalSlaughterManager {
     }
 
     private void giveWaitItems(Player player) {
-        ItemStack bed = new ItemStack(Material.RED_BED);
-        ItemMeta bedMeta = bed.getItemMeta();
-        if (bedMeta != null) {
-            bedMeta.displayName(Chat.noItalic(Chat.color("&c退出游戏 &7(右键)")));
-            bed.setItemMeta(bedMeta);
+        if (!com.hub.room.GameDelegation.includesPlayer(player.getUniqueId())) {
+            ItemStack bed = new ItemStack(Material.RED_BED);
+            ItemMeta bedMeta = bed.getItemMeta();
+            if (bedMeta != null) {
+                bedMeta.displayName(Chat.noItalic(Chat.color("&c退出游戏 &7(右键)")));
+                bed.setItemMeta(bedMeta);
+            }
+            player.getInventory().setItem(8, bed);
         }
-        player.getInventory().setItem(8, bed);
+        countdown.giveReadyItem(player);
 
         if (isAdmin(player)) {
             ItemStack paper = new ItemStack(Material.PAPER);
@@ -1594,6 +1600,13 @@ public final class AnimalSlaughterManager {
             }
             sidebarObjective.getScore(entry).setScore(score(id));
         }
+
+        for (UUID id : spectatorHud.viewers("animalslaughter", playing, 96.0)) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline() && !p.getScoreboard().equals(sidebar)) {
+                p.setScoreboard(sidebar);
+            }
+        }
     }
 
     private static String fillTime(String template, int time, String phase) {
@@ -1613,6 +1626,7 @@ public final class AnimalSlaughterManager {
 
     /** 结算：所有在场玩家还原主计分板。 */
     private void clearSidebar() {
+        spectatorHud.restore("animalslaughter");
         for (UUID id : playing) {
             restoreSidebar(Bukkit.getPlayer(id));
         }

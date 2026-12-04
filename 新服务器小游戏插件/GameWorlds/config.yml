@@ -1,0 +1,150 @@
+# ================= GameWorlds 多世界配置 =================
+# 启动时自动创建/加载以下世界，并套用各自的规则（每次启动都会重新套用，确保与配置一致）。
+# 已存在的世界文件夹会直接加载（不重建，type/environment 仅用于首次生成）。
+#
+# 字段说明：
+#   enabled         是否管理该世界（false 则跳过）
+#   environment     NORMAL / NETHER / THE_END
+#   type            首次生成时的地形：FLAT（超平坦）/ NORMAL（普通地形）/ VOID（虚空）
+#   fixed-time      固定时间（0=午夜 6000=白天 12000=黄昏 18000=夜晚；-1=不固定随自然流逝）
+#   difficulty      PEACEFUL / EASY / NORMAL / HARD
+#   pvp             是否允许玩家互相伤害（单挑世界必须 true，其他建议 false 防误伤）
+#   mob-spawning    是否生成怪物（小游戏世界建议 false）
+#   weather-cycle   是否随时间变化天气（建议 false，固定晴天）
+#   fire-spread     火是否蔓延（TNT Run / 建筑世界建议 false）
+#   mob-griefing    苦力怕/末影人等是否破坏地形（建议 false）
+
+worlds:
+  world_gtb:
+    enabled: true
+    environment: NORMAL
+    type: FLAT
+    fixed-time: 6000
+    difficulty: NORMAL
+    pvp: false
+    mob-spawning: false
+    weather-cycle: false
+    fire-spread: false
+    mob-griefing: false
+  
+  world_duel:
+    enabled: true
+    environment: NORMAL
+    type: FLAT
+    fixed-time: 6000
+    difficulty: NORMAL
+    pvp: true
+    mob-spawning: false
+    weather-cycle: false
+    fire-spread: false
+    mob-griefing: false
+  
+  world_hp:
+    enabled: true
+    environment: NORMAL
+    type: FLAT
+    fixed-time: 6000
+    difficulty: NORMAL
+    pvp: false
+    mob-spawning: false
+    weather-cycle: false
+    fire-spread: false
+    mob-griefing: false
+  
+  world_tr:
+    enabled: true
+    environment: NORMAL
+    type: FLAT
+    fixed-time: 6000
+    difficulty: NORMAL
+    pvp: false
+    mob-spawning: false
+    weather-cycle: false
+    fire-spread: false
+    mob-griefing: false
+
+  world_mm:
+    enabled: true
+    environment: NORMAL
+    type: FLAT
+    fixed-time: 6000
+    difficulty: NORMAL
+    pvp: true
+    mob-spawning: false
+    weather-cycle: false
+    fire-spread: false
+    mob-griefing: false
+
+  world_fb:
+    enabled: true
+    environment: NORMAL
+    type: FLAT
+    fixed-time: 6000
+    difficulty: NORMAL
+    pvp: false
+    mob-spawning: false
+    weather-cycle: false
+    fire-spread: false
+    mob-griefing: false
+
+  # 幸运之柱（LuckyPillar）专属世界：一场独占一个世界（世界边境是全世界共享的）
+  # type 只能是 FLAT / 省略（NORMAL），GameWorlds 暂不支持 VOID —— 所以用 FLAT，
+  # 建场时把中心点 Y 设在离地 4 格以上（例如 y=100），柱底就悬空；
+  # 掉到地面（y=64）时 Y 已低于「柱底-3」，兜底任务会直接判淘汰。
+  world_lp:
+    enabled: true
+    environment: NORMAL
+    type: FLAT
+    fixed-time: 6000
+    difficulty: NORMAL
+    pvp: true
+    mob-spawning: false
+    weather-cycle: false
+    fire-spread: false
+    mob-griefing: false
+    # 必须 false：幸运之柱要「死亡掉落」。GameWorlds 默认 keep-inventory=true，
+    # 开着的话死亡时服务端先把背包算成「保留」、掉落表是空的，
+    # LuckyPillar 再 setKeepInventory(false) 也只是把物品清掉——地上什么都不会掉。
+    keep-inventory: false
+
+  # Hold the Fort（战线模式）专属世界：战场由插件往里面铺，世界本身用超平坦
+  world_htf:
+    enabled: true
+    environment: NORMAL
+    type: FLAT
+    fixed-time: 6000
+    difficulty: NORMAL
+    pvp: true
+    mob-spawning: false
+    weather-cycle: false
+    fire-spread: false
+    mob-griefing: false
+
+  # 超级牛马（SuperNiuma）测试世界：完全空的世界，测试跑道由控制台/管理员搭建
+  world_sn:
+    enabled: true
+    environment: NORMAL
+    type: VOID
+    fixed-time: 6000
+    difficulty: NORMAL
+    pvp: false
+    mob-spawning: false
+    weather-cycle: false
+    fire-spread: false
+    mob-griefing: false
+
+  # 死亡交换（DeathSwap）专属世界：虚空世界，浮空岛由插件按房间生成
+  # 困难难度、自然昼夜、随机天气、刷怪开、死亡不掉落
+  world_ds:
+    enabled: true
+    environment: NORMAL
+    type: VOID
+    fixed-time: -1
+    difficulty: HARD
+    pvp: true
+    # 自然刷怪关闭；怪物由 DeathSwap 在第 5 次交换后自行刷新
+    mob-spawning: false
+    weather-cycle: true
+    fire-spread: true
+    mob-griefing: true
+    mob-loot: true

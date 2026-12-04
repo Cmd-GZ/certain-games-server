@@ -3,12 +3,12 @@ package com.murdermystery;
 import com.hub.session.EndReason;
 
 import com.hub.api.GameState;
+import com.hub.api.GameTitles;
 import com.hub.data.PlayerStats;
 import com.hub.api.HubAPI;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
 import com.hub.util.Top3;
-import com.hub.util.StartCountdown;
 import com.hub.util.SetupMode;
 import com.hub.util.WaitCountdown;
 import io.papermc.paper.datacomponent.item.ResolvableProfile;
@@ -26,21 +26,30 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.Sign;
+import org.bukkit.block.data.type.Switch;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.World;
 import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.Chicken;
+import org.bukkit.entity.Entity;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Mannequin;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Pose;
 import org.bukkit.entity.Projectile;
 import org.bukkit.event.block.Action;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectType;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.Team;
@@ -187,11 +196,11 @@ public class MurderMysteryManager {
 
     private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.legacyAmpersand();
 
-    /** 杀手飞剑冷却（毫秒）。 */
-    private static final int THROW_COOLDOWN_MS = 5000;
-
-    /** 杀手近战刀冷却（毫秒）：一次近战击杀后 2 秒内不能再刀人（飞剑另有自己的 5 秒冷却）。 */
-    private static final int KNIFE_COOLDOWN_MS = 2000;
+    /** 头衔「无声之刃」：杀手不用近战刀/飞剑赢下一局。ID、内容只在这里定义。 */
+    public static final String TITLE_NO_KNIFE = "mm_no_knife";
+    public static final String TITLE_NO_KNIFE_NAME = "无声之刃";
+    public static final String TITLE_NO_KNIFE_COLOR = "&4";
+    public static final String TITLE_NO_KNIFE_DESC = "&7密室杀手：不使用刀（近战剑与飞剑）赢得一局比赛";
 
     /** 开局身份倒数时长（秒）：屏幕中央 3/2/1，结束后公布各自身份。 */
     private static final int ROLE_COUNTDOWN_SECONDS = 3;
@@ -200,6 +209,13 @@ public class MurderMysteryManager {
      * （杀手铁剑/指南针、猎人弓）。商店道具（绿宝石）人人都有，开局就发，不参与这段延后。
      */
     private static final int ITEM_COUNTDOWN_SECONDS = 3;
+    /**
+     * 结算后延迟回大厅的秒数（2026-11-22 按需求改）：不再立刻传送，
+     * 先公屏提示，再在屏幕下方 3/2/1 倒数，到点才送回主城——这样胜负大字能看完整。
+     */
+    private static final int LOBBY_RETURN_SECONDS = 3;
+    /** 飞剑（剑气）冷却（毫秒）：只有剑气有冷却，近战刀无冷却。 */
+    private static final int THROW_COOLDOWN_MS = 5000;
     /** 金块扫描每 tick 处理多少列（一列要扫一遍场地的 Y 范围）。 */
     private static final int GOLD_SCAN_COLUMNS_PER_TICK = 60;
 
@@ -218,6 +234,16 @@ public class MurderMysteryManager {
     private static final String TRACK_COMPASS_KEY = "mm-track-compass";
     /** 职业装备标记（杀手铁剑/追踪指南针、猎人弓）：局内一律不可丢弃。 */
     private static final String ROLE_ITEM_KEY = "mm-role-item";
+    /** GT混沌汽水标记（右键触发随机事件）。 */
+    private static final String GT_SODA_KEY = "mm-gt-soda";
+    /** 售货机给出的货物标记（局末/离开时统一清掉，避免带出对局世界）。 */
+    private static final String VENDING_ITEM_KEY = "mm-vending-item";
+    /** 烫手山芋标记。 */
+    private static final String HOT_POTATO_KEY = "mm-hot-potato";
+    /** RPG 标记（铁锄头，杀手专属）。 */
+    private static final String RPG_KEY = "mm-rpg";
+    /** 售货机变出来的鸡身上记录它对应的玩家 UUID。 */
+    private static final String CHICKEN_OWNER_KEY = "mm-chicken-owner";
     /** 杀手的追踪指南针固定放在快捷栏最后一格。 */
     public static final int COMPASS_SLOT = 8;
 
@@ -243,7 +269,42 @@ public class MurderMysteryManager {
     public static final int WEAPON_SLOT = 0;
 
     private final MurderMysteryPlugin plugin;
+    /** GT混沌汽水标记。 */
+    private final NamespacedKey gtSodaKey;
+    /** 售货机货物标记。 */
+    private final NamespacedKey vendingItemKey;
+    /** 鸡实体上记录对应的玩家 UUID。 */
+    private final NamespacedKey chickenOwnerKey;
+    /** 烫手山芋标记。 */
+    private final NamespacedKey hotPotatoKey;
+    /** RPG 标记。 */
+    private final NamespacedKey rpgKey;
+
+    /** 一只“鸡形态”玩家：对其他玩家隐藏玩家本体，用这只鸡代替外观。 */
+    private static final class ChickenRig {
+        private final Chicken entity;
+        private final BukkitTask task;
+
+        private ChickenRig(Chicken entity, BukkitTask task) {
+            this.entity = entity;
+            this.task = task;
+        }
+    }
+
+    /** 隐身效果临时收起来的物品。 */
+    private record HiddenHeld(int slot, ItemStack item) {
+    }
+
+    /** Simple Voice Chat 可选集成（没装 SVC 时空转）。 */
+    private final VoiceChatBridge voiceChat;
     private final LiveSidebar liveSidebar;
+    /** items.yml：道具总表、售货机货物、GT混沌汽水事件配置。 */
+    private final MurderMysteryItems items;
+    /** mechanisms.yml：机关参数；登记数据在 mechanisms-data.yml。 */
+    private final MurderMysteryMechanisms mechanisms;
+    /** rooms.yml：每个场地的金锭刷新设置。 */
+    private final MurderMysteryRooms rooms;
+    private final Random random = new Random();
     private final Map<String, MurderMysteryArena> arenas = new LinkedHashMap<>();
     private final Map<UUID, String> playerArena = new LinkedHashMap<>();
     /** 铁剑补发日志节流（玩家 -> 上次补发日志时间）。 */
@@ -264,6 +325,34 @@ public class MurderMysteryManager {
     private final Map<UUID, ItemDisplay> flyingSwords = new LinkedHashMap<>();
     /** 同步飞剑外形的 1 tick 任务（只要有飞剑在飞就保持运行）。 */
     private BukkitTask flyingSwordTask;
+    /** 结算后等待回大厅的倒计时任务（UUID -> 任务）；join / leave / 退出 / 关服都会取消。 */
+    private final Map<UUID, BukkitTask> lobbyReturnTasks = new LinkedHashMap<>();
+
+    // ---------- 地图机关与 GT混沌汽水 ----------
+    /** 玩家上次从售货机抽货的时间（冷却用）。 */
+    private final Map<UUID, Long> vendingCooldown = new LinkedHashMap<>();
+    /** 迈达斯之手就绪的玩家（UUID -> 场名），下一次近战攻击时消耗。 */
+    private final Map<UUID, String> midasHands = new LinkedHashMap<>();
+    /** 迅捷-致命事件的收尾任务（到时间后死亡）。 */
+    private final Map<UUID, BukkitTask> doomTasks = new LinkedHashMap<>();
+    /** 变成鸡的玩家：UUID -> 跟随玩家的鸡实体 + 同步任务。 */
+    private final Map<UUID, ChickenRig> chickens = new LinkedHashMap<>();
+    /** 被“胀气”放大过的玩家：UUID -> 原始体型，时间到/淘汰/局末恢复。 */
+    private final Map<UUID, Double> originalScale = new LinkedHashMap<>();
+    /** 玩家上次使用传送器的时间（冷却用）。 */
+    private final Map<UUID, Long> teleporterCooldown = new LinkedHashMap<>();
+    /** 玩家上次启动老虎机的时间（冷却用）。 */
+    private final Map<UUID, Long> slotCooldown = new LinkedHashMap<>();
+    /** 烫手山芋：持有者 -> 爆炸时间戳（ms）。 */
+    private final Map<UUID, Long> hotPotatoDeadlines = new LinkedHashMap<>();
+    /** RPG 冷却（UUID -> 可再次开火的时间戳 ms）。 */
+    private final Map<UUID, Long> rpgCooldown = new LinkedHashMap<>();
+    /** 飞行中的 RPG 导弹任务（局末/关服统一取消）。 */
+    private final List<BukkitTask> rpgMissiles = new ArrayList<>();
+    /** 隐身时被临时收起来的物品（UUID -> 槽位 + 物品），到时恢复。 */
+    private final Map<UUID, HiddenHeld> hiddenHeldItems = new LinkedHashMap<>();
+    /** 被留人剑定住的玩家：UUID -> 定身结束时间戳（ms）。只锁水平移动，不禁转身/攻击/用道具。 */
+    private final Map<UUID, Long> frozenUntil = new LinkedHashMap<>();
 
     // ---------- 角色分配的公平性历史（详见 assignRoles） ----------
     /** 角色历史文件名（单独一份，不塞进会被 saveAll 回写的 config.yml）。 */
@@ -349,7 +438,11 @@ public class MurderMysteryManager {
 
     public MurderMysteryManager(MurderMysteryPlugin plugin) {
         this.plugin = plugin;
+        this.voiceChat = VoiceChatBridge.create(plugin);
         this.liveSidebar = new LiveSidebar(plugin);
+        this.items = new MurderMysteryItems(plugin);
+        this.mechanisms = new MurderMysteryMechanisms(plugin);
+        this.rooms = new MurderMysteryRooms(plugin);
         this.setup = new SetupMode(plugin, SETUP_TOOL_KEY);
         this.throwKey = new NamespacedKey(plugin, THROW_KEY);
         this.shopKey = new NamespacedKey(plugin, SHOP_KEY);
@@ -362,6 +455,11 @@ public class MurderMysteryManager {
         this.deathNoteKey = new NamespacedKey(plugin, DEATH_NOTE_KEY);
         this.compassKey = new NamespacedKey(plugin, TRACK_COMPASS_KEY);
         this.roleItemKey = new NamespacedKey(plugin, ROLE_ITEM_KEY);
+        this.gtSodaKey = new NamespacedKey(plugin, GT_SODA_KEY);
+        this.vendingItemKey = new NamespacedKey(plugin, VENDING_ITEM_KEY);
+        this.chickenOwnerKey = new NamespacedKey(plugin, CHICKEN_OWNER_KEY);
+        this.hotPotatoKey = new NamespacedKey(plugin, HOT_POTATO_KEY);
+        this.rpgKey = new NamespacedKey(plugin, RPG_KEY);
         for (Role role : Role.values()) {
             roleMisses.put(role, new LinkedHashMap<>());
         }
@@ -412,11 +510,17 @@ public class MurderMysteryManager {
     }
 
     public int goldPerDeath() {
-        return cfgInt("gold-per-death", 1);
+        return Math.max(1, cfgInt("gold-per-death", 1));
     }
 
+    /** 这个场地每名玩家死亡掉几个金锭（rooms.yml 可单独覆盖）。 */
+    public int goldPerDeath(MurderMysteryArena a) {
+        return rooms.goldPerDeath(a == null ? null : a.getName(), goldPerDeath());
+    }
+
+    /** 留人剑（木剑，一次性）的价格。 */
     public int swordCost() {
-        return cfgInt("sword-cost", 8);
+        return cfgInt("sword-cost", 2);
     }
 
     public int crossbowCost() {
@@ -465,14 +569,28 @@ public class MurderMysteryManager {
         return cfgInt("gold-spawn-interval", 10);
     }
 
+    /** 这个场地每隔多少秒补一次金锭（rooms.yml 可单独覆盖）。 */
+    public int goldSpawnInterval(MurderMysteryArena a) {
+        return rooms.spawnInterval(a == null ? null : a.getName(), Math.max(1, goldSpawnInterval()));
+    }
+
+    /** 这个场地是否自动补金锭（rooms.yml 可单独关闭）。 */
+    public boolean goldSpawnEnabled(MurderMysteryArena a) {
+        return rooms.spawnEnabled(a == null ? null : a.getName(), true);
+    }
+
     public int goldSpawnAmount() {
         return cfgInt("gold-spawn-amount", 2);
+    }
+
+    /** 这个场地每次补几个金块（rooms.yml 可单独覆盖）。 */
+    public int goldSpawnAmount(MurderMysteryArena a) {
+        return rooms.spawnAmount(a == null ? null : a.getName(), Math.max(1, goldSpawnAmount()));
     }
 
     // ---------- 加载与保存 ----------
 
     public void load() {
-        startCountdown();
         invalidateGoldScan(); // 场地可能要重读，金块位置缓存也一起作废
         arenas.clear();
         ConfigurationSection sec = plugin.getConfig().getConfigurationSection("arenas");
@@ -499,6 +617,16 @@ public class MurderMysteryManager {
         data = PlayerStats.load("murdermystery", new File(plugin.getDataFolder(), "data.yml"));
         loadRoleHistory(); // 角色累计计数（跨重启继续）
         ensureRoleChanceDefaults();
+        items.load(); // 道具总表 / 售货机货物 / GT混沌汽水事件
+        mechanisms.load(this::arenaAt); // 机关参数与已登记的拉杆/传送点/售货机（按场地隔离）
+        migrateLegacyVendingMachines(); // 旧版存在 config.yml 的售货机坐标迁进 mechanisms-data.yml
+        rooms.load(); // 每个场地的金锭刷新设置
+        // 语音集成（可选）：没装 Simple Voice Chat 时空转；局内是否禁组、淘汰者是否进死人区由配置决定
+        voiceChat.load(new VoiceChatBridge.Settings(
+                plugin.getConfig().getBoolean("voice-chat.enabled", true),
+                plugin.getConfig().getBoolean("voice-chat.block-groups", true),
+                plugin.getConfig().getBoolean("voice-chat.dead-group.enabled", true),
+                plugin.getConfig().getBoolean("voice-chat.dead-group.isolated", true)));
         ConfigurationSection js = plugin.getConfig().getConfigurationSection("join-signs");
         if (js != null) {
             for (String name : js.getKeys(false)) {
@@ -540,6 +668,11 @@ public class MurderMysteryManager {
         com.hub.region.Regions.begin("murdermystery");
         arenas.forEach((name, a) ->
                 com.hub.region.Regions.box("murdermystery", name, a.getPos1(), a.getPos2()));
+    }
+
+    /** 关服：断开与 Simple Voice Chat 的回调。 */
+    public void shutdownVoiceChat() {
+        voiceChat.shutdown();
     }
 
     public void saveAll() {
@@ -719,6 +852,19 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         return playerArena.get(id);
     }
 
+    /** 某个坐标落在哪个场地里（按 pos1/pos2 选区判断）；不在任何场地返回 null。 */
+    public String arenaAt(Location loc) {
+        if (loc == null || loc.getWorld() == null) {
+            return null;
+        }
+        for (MurderMysteryArena a : arenas.values()) {
+            if (a.contains(loc)) {
+                return a.getName();
+            }
+        }
+        return null;
+    }
+
     public MurderMysteryArena.Role roleOf(UUID id) {
         String name = playerArena.get(id);
         if (name == null) {
@@ -805,12 +951,16 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         p.teleport(lobby);
         HubAPI.setGame(id, GAME_NAME);
         giveLeaveBed(p);
+        wait(a).giveReadyItem(p);
         if (p.isOp()) {
             giveStartPaper(p);
         }
         msg(p, "&a你已加入 &e" + arenaName + "&a，等待开始。");
-        broadcast(a, "&e" + p.getName() + "&f 加入了（&e" + a.getPlayers().size() + "&f 人）");
-        HubAPI.announceJoin(plugin.getName(), p.getName()); // 全服公屏播报
+        // 全服公屏只发一条：原「场地内 N 人」+ HubCore「[游戏] 玩家 加入了游戏」两条合并成
+        // [密室杀手][场地] 玩家 加入了游戏（N 人）。HubCore 的 announceJoin 没有人数参数，
+        // 所以这里用 Chat.broadcastTitled 本地拼整行，不再调 HubAPI.announceJoin（否则会重复两条）。
+        Chat.broadcastTitled("&8[&8" + GAME_NAME + "&8][&e" + arenaName + "&8] &e" + p.getName()
+                + " &7加入了游戏&7（&e" + a.getPlayers().size() + "&7 人）");
         recomputeRoleOdds(a);
         updateWaitCountdown(a);
         reportArena(a);
@@ -830,6 +980,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
      */
     public void leave(Player p, boolean silent) {
         UUID id = p.getUniqueId();
+        // 结算后正在等回大厅：先取消倒计时，避免 3 秒后又把人从别处拽回主城
+        boolean pendingLobbyReturn = cancelLobbyReturn(id);
+        cleanupSodaState(p);
         showNameTag(p);
         p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
         String name = playerArena.remove(id);
@@ -841,6 +994,12 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             }
         }
         if (name == null) {
+            if (pendingLobbyReturn && !silent) {
+                // 刚结算完、正在等回大厅：/mm leave 就立刻送回，不把人留在对局世界
+                HubAPI.teleportToLobby(p);
+                msg(p, "&7你已离开。");
+                return;
+            }
             if (!silent) {
                 msg(p, "&c你不在任何场中。");
             }
@@ -857,7 +1016,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             a.getHunters().remove(id);
             a.getKills().remove(id);
             a.getThrowCooldown().remove(id);
-            a.getKnifeCooldown().remove(id);
             forgetCompassTarget(a, id);
             updateCompassTargets(a);
             HubAPI.clearGame(id);
@@ -874,8 +1032,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         }
         p.setGameMode(GameMode.SURVIVAL);
         removeHunterBow(p);
-        HubAPI.teleportToLobby(p);
-        msg(p, "&7你已离开。");
+        if (!silent) {
+            HubAPI.teleportToLobby(p);
+            msg(p, "&7你已离开。");
+        }
         if (a != null && a.getState() == MurderMysteryArena.State.WAITING) {
             updateWaitCountdown(a);
         }
@@ -884,18 +1044,20 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     /** 游戏中有人离开：杀手退=无辜者胜；无辜者全走光=杀手胜。 */
     private void handleLeaveDuringGame(MurderMysteryArena a, Player p, UUID id, boolean wasMurderer) {
         if (wasMurderer) {
-            endGame(a, true, "&a&l无辜者获胜！&f杀手（&e" + p.getName() + "&f）退出了游戏。");
+            endGame(a, true, "&f杀手 &c" + p.getName() + "&f 退出了游戏。");
             return;
         }
         broadcast(a, "&e有人离开了游戏&f（剩余无辜者 &e" + a.innocentsLeft() + "&f）");
         if (a.innocentsLeft() <= 0) {
-            endGame(a, false, "&c&l杀手获胜！&f无辜者都离开了。");
+            endGame(a, false, "&f无辜者都离开了游戏。");
         }
     }
 
     /** 退出服务器清理。 */
     public void handleQuit(Player p) {
         UUID id = p.getUniqueId();
+        cancelLobbyReturn(id); // 人已经退出去了，别再排队传送
+        cleanupSodaState(p);
         showNameTag(p);
         p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
         String name = playerArena.remove(id);
@@ -922,9 +1084,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         HubAPI.clearGame(id);
         if (a.getState() == MurderMysteryArena.State.RUNNING) {
             if (wasMurderer) {
-                endGame(a, true, "&a&l无辜者获胜！&f杀手退出了游戏。");
+                endGame(a, true, "&f杀手退出了游戏。");
             } else if (a.innocentsLeft() <= 0) {
-                endGame(a, false, "&c&l杀手获胜！&f无辜者都已离开。");
+                endGame(a, false, "&f无辜者都已离开。");
             } else {
                 reportArena(a);
             }
@@ -938,6 +1100,13 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     public void handleJoin(Player p) {
         if (p == null || !p.isOnline()) {
             return;
+        }
+        // 中途进服的玩家也要看不见“鸡形态”玩家的本体，只看见鸡
+        for (UUID chickenId : chickens.keySet()) {
+            Player owner = Bukkit.getPlayer(chickenId);
+            if (owner != null && !owner.getUniqueId().equals(p.getUniqueId())) {
+                p.hideEntity(plugin, owner);
+            }
         }
         if (playerArena.get(p.getUniqueId()) != null) {
             return;
@@ -1068,7 +1237,16 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
             @Override
             public void onMessage(String message) {
-                broadcast(a, message);
+                // 等待室仍会播「Ns 后自动开始…」，但 OP 在队列中不再反复刷提示
+                if (message != null && !message.isBlank()) {
+                    broadcast(a, message);
+                }
+            }
+
+            @Override
+            public String opQueuedMessage() {
+                // OP 在队列中只暂停自动倒计时、等手动开始，不再提示
+                return "";
             }
 
             // ---------- D21 主持人流程（配置 flow: host 才启用，默认走上游） ----------
@@ -1173,16 +1351,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     // ---------- 开局 ----------
 
-    /** OP 开始游戏。 */
-    private StartCountdown startCountdown;
-
-    private StartCountdown startCountdown() {
-        if (startCountdown == null) {
-            startCountdown = new StartCountdown(plugin);
-        }
-        return startCountdown;
-    }
-
+    /** OP 开始游戏（不再有额外的开局 3 秒倒计时，直接进入身份倒数）。 */
     public boolean start(Player op, String arenaName) {
         MurderMysteryArena a = op != null ? liveArena(keyOf(op.getUniqueId()))
                 : liveArenaByName(arenaName);   // 控制台开局：按场地名找这一间的活实例
@@ -1205,9 +1374,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             msg(op, "&c该场未配置完成（缺少 pos1/pos2/lobby）。");
             return false;
         }
-        if (startCountdown().begin(arenaName, new ArrayList<>(a.getPlayers()), () -> start(op, arenaName))) {
-            return true;
-        }
         a.setState(MurderMysteryArena.State.RUNNING);
         // I5：场地进入 RUNNING 时**把会话也推进到 RUNNING**。
         // 以前没人调 session.start() → 会话永远停在 WAITING，end() 会跳过 ENDING 阶段，
@@ -1225,8 +1391,8 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         a.getEliminated().clear();
         a.getElimOrder().clear();
         a.getKills().clear();
+        a.getKnifeUsers().clear();
         a.getThrowCooldown().clear();
-        a.getKnifeCooldown().clear();
         a.getDetectiveStoneAt().clear();
         a.getCompassTargets().clear();
         cancelGameTask(a); // 清掉上一局可能残留的计时/指南针任务
@@ -1239,6 +1405,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         int spawnIndex = 0;
         for (UUID id : new ArrayList<>(a.getPlayers())) {
             HubAPI.setPlaying(id, GAME_NAME);
+            voiceChat.play(id); // 等待结束：关闭公共组放行，并把玩家踢出公共组
             Player p = Bukkit.getPlayer(id);
             if (p != null && p.isOnline()) {
                 resetPlayer(p);
@@ -1892,14 +2059,14 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         long left = (a.getGameEndMs() - now) / 1000;
         if (left <= 0) {
             // 时间到：杀手没能杀光所有人 → 无辜者获胜
-            endGame(a, true, "&6&l时间到！&f杀手没能杀光所有人 —— &a&l无辜者获胜！");
+            endGame(a, true, "&f时间到，杀手没能杀光所有人（还剩 &e" + a.innocentsLeft() + "&f 名无辜者）。");
             return;
         }
         maybeSpawnGold(a);
         drawEndgameReveal(a);
         String time = String.format("%02d:%02d", left / 60, left % 60);
         int innocentsLeft = a.innocentsLeft();
-        for (UUID id : a.getPlayers()) {
+        for (UUID id : new ArrayList<>(a.getPlayers())) {
             Player p = Bukkit.getPlayer(id);
             if (p == null || !p.isOnline()) {
                 continue;
@@ -1927,6 +2094,13 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 Chat.actionBar(p, "&a无辜者 | 金币 &e" + goldCount(p)
                         + "&f（右键商店购买武器）｜ 剩余无辜者 &e" + innocentsLeft + "&f ｜ 时间 &e" + time);
             }
+            // 烫手山芋倒计时覆盖状态栏；到点爆炸后直接结束本次 tick
+            if (updateHotPotato(a, p, now)) {
+                break;
+            }
+        }
+        if (a.getState() != MurderMysteryArena.State.RUNNING) {
+            return; // 烫手山芋爆炸可能已经结束对局
         }
         updateLiveBoard(a, left);
     }
@@ -2030,26 +2204,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         }
     }
 
-    /**
-     * 杀手近战刀的冷却：刀死一个人后 {@link #KNIFE_COOLDOWN_MS}（2 秒）内不能再次近战秒人。
-     * <p>
-     * 只拦「近战一击必杀」（铁剑 / 商店石剑）；飞剑走自己的 5 秒冷却（{@code THROW_COOLDOWN_MS}），
-     * 互不影响。冷却中的挥砍不生效，只在杀手本人 actionbar 提示——公屏/聊天提示会暴露杀手在哪。
-     *
-     * @return true = 不在冷却中（本次可以出手，已开始计时）；false = 冷却中（本次击杀作废）
-     */
-    public boolean startKnifeCooldown(MurderMysteryArena a, Player murderer) {
-        UUID id = murderer.getUniqueId();
-        long now = System.currentTimeMillis();
-        long cd = a.getKnifeCooldown().getOrDefault(id, 0L);
-        if (now < cd) {
-            Chat.actionBar(murderer, "&c杀手之剑冷却中（&e" + Math.max(1, (cd - now + 999) / 1000) + "s&c）");
-            return false;
-        }
-        a.getKnifeCooldown().put(id, now + KNIFE_COOLDOWN_MS);
-        return true;
-    }
-
     /** 杀手击杀：受害者淘汰为观战、掉金锭、杀手之剑升级。 */
     public void handleMurdererKill(MurderMysteryArena a, Player murderer, Player victim) {
         UUID mid = murderer.getUniqueId();
@@ -2058,9 +2212,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         upgradeSword(murderer, kills);
         victim.getWorld().spawnParticle(Particle.EXPLOSION_EMITTER, victim.getLocation(), 1, 0, 0, 0, 0);
         victim.getWorld().playSound(victim.getLocation(), Sound.ENTITY_GENERIC_EXPLODE, 1f, 1.2f);
+        a.noteKill(mid, victim.getUniqueId()); // 结算第二行可能要用「谁杀了最后一名无辜者」
         eliminate(a, victim); // 死亡不出任何提示（谁死了要自己买死亡名单）
         victim.getWorld().dropItemNaturally(victim.getLocation(),
-                new ItemStack(Material.GOLD_INGOT, Math.max(1, goldPerDeath())));
+                new ItemStack(Material.GOLD_INGOT, Math.max(1, goldPerDeath(a))));
         // 升级提示只发给杀手本人：公屏播报会把杀手身份暴露给全场
         Chat.send(murderer, "&6你的杀手之剑升级到 &e" + Math.min(5, kills) + "&6 级！");
         checkMurdererWin(a);
@@ -2081,7 +2236,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         sword.setItemMeta(meta);
     }
 
-    /** 无辜者用商店武器（石剑/弓）消灭杀手：一击必杀，无辜者获胜。 */
+    /** 无辜者用商店武器（弩/弓）消灭杀手：一击必杀，无辜者获胜。 */
     public void handleInnocentKill(MurderMysteryArena a, Player killer, Player murderer) {
         handleInnocentKill(a, killer, murderer, null);
     }
@@ -2094,31 +2249,86 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     public void handleInnocentKill(MurderMysteryArena a, Player killer, Player murderer, String weapon) {
         recordKill(killer.getUniqueId());
         murderer.getWorld().dropItemNaturally(murderer.getLocation(),
-                new ItemStack(Material.GOLD_INGOT, Math.max(1, goldPerDeath())));
+                new ItemStack(Material.GOLD_INGOT, Math.max(1, goldPerDeath(a))));
+        a.noteKill(killer.getUniqueId(), murderer.getUniqueId());
         eliminate(a, murderer);
-        // 结算横幅写明"杀手被谁消灭了"
-        endGame(a, true, "&a&l无辜者获胜！&f杀手（&c" + murderer.getName() + "&f）被 &e" + killer.getName()
+        // 结算第二行：杀手被谁（用什么）消灭了
+        endGame(a, true, "&f杀手 &c" + murderer.getName() + "&f 被 &e" + killer.getName()
                 + (weapon == null ? "" : "&f 的 &e" + weapon) + "&f 消灭了。");
     }
 
     /**
-     * 误伤无辜者（石剑/弓都一样）：两人同归于尽（都淘汰为观战、都掉金锭与尸体）。
+     * 留人剑命中任意玩家：取消伤害、把对方定身 {@link #detainSeconds()} 秒，并消耗这把剑（一次性）。
+     * 定身只锁水平移动，被打的人仍能转身、攻击、用道具。
+     */
+    public void handleDetainHit(MurderMysteryArena a, Player attacker, Player victim) {
+        int seconds = detainSeconds();
+        // 用掉这把剑（命中即消失，无论打的是谁）
+        ItemStack hand = attacker.getInventory().getItemInMainHand();
+        if (hand.getAmount() > 1) {
+            hand.setAmount(hand.getAmount() - 1);
+        } else {
+            attacker.getInventory().setItemInMainHand(null);
+        }
+        freeze(victim, seconds);
+        msg(attacker, "&a你用 &f留人剑 &a定住了 &f" + victim.getName() + "&a " + seconds + " 秒（剑已消失）。");
+        msg(victim, "&c你被 &f" + attacker.getName() + "&c 的留人剑定住了：&e" + seconds + " 秒&c内无法移动！");
+        victim.getWorld().playSound(victim.getLocation(), Sound.BLOCK_ANVIL_LAND, 0.7f, 1.5f);
+        attacker.getWorld().playSound(attacker.getLocation(), Sound.ITEM_TRIDENT_HIT, 0.8f, 1.4f);
+    }
+
+    /** 定身：只锁水平移动（见 MurderMysteryListener#onMove），到时间自动解除；重复命中取更晚的结束时间。 */
+    public void freeze(Player p, int seconds) {
+        UUID id = p.getUniqueId();
+        long until = System.currentTimeMillis() + Math.max(1, seconds) * 1000L;
+        frozenUntil.merge(id, until, Math::max);
+        p.setVelocity(new Vector(0, 0, 0));
+        p.sendActionBar(LEGACY.deserialize("&c&l被留人剑定住 &e" + seconds + "&c 秒！"));
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            Long current = frozenUntil.get(id);
+            if (current == null || current != until) {
+                return; // 已被更晚的定身覆盖，或已提前解除
+            }
+            frozenUntil.remove(id);
+            Player online = Bukkit.getPlayer(id);
+            if (online != null && online.isOnline()) {
+                online.sendActionBar(LEGACY.deserialize("&a定身结束，可以移动了"));
+            }
+        }, Math.max(1, seconds) * 20L);
+    }
+
+    /** 这名玩家现在是否处于留人剑定身中（到时间会自动清掉）。 */
+    public boolean isFrozen(Player p) {
+        Long until = frozenUntil.get(p.getUniqueId());
+        if (until == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() >= until) {
+            frozenUntil.remove(p.getUniqueId());
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 误伤无辜者（弩/弓都一样）：两人同归于尽（都淘汰为观战、都掉金锭与尸体）。
      *
      * @param weapon 武器名；死亡提示已删除（2026-10-16），此参数当前只用于签名兼容
      */
     public void handleMutualDeath(MurderMysteryArena a, Player attacker, Player victim, String weapon) {
         recordKill(attacker.getUniqueId());
         victim.getWorld().dropItemNaturally(victim.getLocation(),
-                new ItemStack(Material.GOLD_INGOT, Math.max(1, goldPerDeath())));
+                new ItemStack(Material.GOLD_INGOT, Math.max(1, goldPerDeath(a))));
+        a.noteKill(attacker.getUniqueId(), victim.getUniqueId());
         eliminate(a, victim);
         attacker.getWorld().dropItemNaturally(attacker.getLocation(),
-                new ItemStack(Material.GOLD_INGOT, Math.max(1, goldPerDeath())));
+                new ItemStack(Material.GOLD_INGOT, Math.max(1, goldPerDeath(a))));
         eliminate(a, attacker);
         checkMurdererWin(a);
     }
 
     /**
-     * 将一名存活玩家淘汰为观战者（先在被杀位置生成尸体）。
+     * 将一名存活玩家淘汰为观战者（先在被杀位置生成尸体，**淘汰者本人也留在死亡位置**）。
      * <p>
      * 死亡**不上公屏**（2026-10-16 按需求删掉了死亡播报，想知道谁死了要买死亡名单 / 看尸体 / 看剩余无辜者），
      * 但**当事人自己在聊天栏会收到两行**：一行「你被打死了」，一行告诉 TA 用 {@code /mm watch}
@@ -2126,8 +2336,20 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
      * 后台会打一行 {@code 淘汰：<名字> 场地=…}，淘汰本身不消耗任何道具。
      */
     private void eliminate(MurderMysteryArena a, Player p) {
+        eliminate(a, p, true);
+    }
+
+    /**
+     * 淘汰玩家。
+     *
+     * @param spawnCorpse false = 不留尸体（迈达斯之手会把尸体直接换成金锭）
+     */
+    private void eliminate(MurderMysteryArena a, Player p, boolean spawnCorpse) {
+        cleanupSodaState(p);
         dropHunterBow(a, p);
-        spawnCorpse(p);
+        if (spawnCorpse) {
+            spawnCorpse(p);
+        }
         hideNameTag(p);
         UUID id = p.getUniqueId();
         a.getPlayers().remove(id);
@@ -2140,7 +2362,12 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         p.setGameMode(GameMode.SPECTATOR);
         p.setHealth(20);
         p.setFoodLevel(20);
-        p.teleport(a.getCenter());
+        // 淘汰后停在死亡位置，不传送到场地中心（2026-11-22 按需求改）：
+        // 观战者原地变成旁观者，想看别人再自己飞或者用 /mm watch 点人传送。
+        // 只有死在场地外（虚空 / 出界，例如掉出世界）才拉回中心，否则会卡在虚空里出不来。
+        if (!a.contains(p.getLocation())) {
+            p.teleport(a.getCenter());
+        }
         // tab 里**不区分死活**：淘汰者仍挂在「密室杀手 · 已加入」分区，名字格式与存活者完全一样，
         // 否则他一死就从游戏分区掉到大厅分区，等于当众公布"谁死了"（死亡本身也不出任何提示）。
         HubAPI.setPlaying(id, GAME_NAME);
@@ -2148,6 +2375,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         Chat.send(p, "&c&l你被打死了！&7你现在是旁观者，可以自由飞行看别人打。");
         Chat.send(p, "&7输入 &e/mm watch&7 打开「存活玩家」菜单，点玩家头像就能传送到 TA 那里。");
         plugin.getLogger().info("淘汰：" + p.getName() + " 场地=" + a.getName());
+        voiceChat.eliminated(id); // 拉进「死者频道」：组语音恒定音量、无距离限制，只能和别的淘汰者说话
         updateCompassTargets(a);
         reportArena(a);
     }
@@ -2215,10 +2443,11 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     public void murdererEliminated(MurderMysteryArena a, Player murderer) {
         Player killer = murderer.getKiller();
         boolean byPlayer = killer != null && !killer.getUniqueId().equals(murderer.getUniqueId());
+        a.noteKill(byPlayer ? killer.getUniqueId() : null, murderer.getUniqueId());
         eliminate(a, murderer);
         endGame(a, true, byPlayer
-                ? "&a&l无辜者获胜！&f杀手（&c" + murderer.getName() + "&f）被 &e" + killer.getName() + "&f 消灭了。"
-                : "&a&l无辜者获胜！&f杀手已被消灭（凶手未知）。");
+                ? "&f杀手 &c" + murderer.getName() + "&f 被 &e" + killer.getName() + "&f 消灭了。"
+                : "&f杀手 &c" + murderer.getName() + "&f 已被消灭（凶手未知）。");
     }
 
     /** 存活无辜者/侦探为 0 → 杀手获胜。 */
@@ -2227,15 +2456,52 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             return;
         }
         if (a.innocentsLeft() <= 0) {
-            endGame(a, false, "&c&l杀手获胜！&f无辜者全部阵亡。");
+            endGame(a, false, murdererWinDetail(a));
         }
     }
 
     /**
+     * 杀手获胜的第二行：谁杀了最后一名无辜者。
+     * <p>
+     * 取最近一次淘汰记录（{@link MurderMysteryArena#getLastKiller()} / {@link MurderMysteryArena#getLastVictim()}），
+     * 只有它与淘汰顺序的最后一项对得上时才写具体人名；否则（环境死亡/同时阵亡/数据缺失）退回通用文案。
+     */
+    private String murdererWinDetail(MurderMysteryArena a) {
+        UUID victim = a.getLastVictim();
+        List<UUID> order = a.getElimOrder();
+        if (victim == null || order.isEmpty()) {
+            return "&f无辜者全部阵亡。";
+        }
+        String victimName = nameOf(victim);
+        UUID killer = a.getLastKiller();
+        UUID lastOut = order.get(order.size() - 1);
+        boolean victimIsLast = lastOut.equals(victim);
+        // 同归于尽：好人对砍时先淘汰受害者、再淘汰动手的人，所以受害者是倒数第二条、动手的人是最后一条
+        boolean mutual = !victimIsLast && order.size() >= 2
+                && order.get(order.size() - 2).equals(victim)
+                && killer != null && killer.equals(lastOut) && !a.isMurderer(killer);
+        if (mutual) {
+            return "&f最后两名无辜者 &e" + victimName + " &f与 &e" + nameOf(killer) + " &f同归于尽。";
+        }
+        if (!victimIsLast) {
+            return "&f无辜者全部阵亡。";
+        }
+        if (killer != null && !killer.equals(victim)) {
+            if (a.isMurderer(killer)) {
+                return "&f杀手 &c" + nameOf(killer) + " &f击杀了最后一名无辜者 &e" + victimName + "&f。";
+            }
+            return "&f最后一名无辜者 &e" + victimName + " &f被 &e" + nameOf(killer) + " &f击杀了。";
+        }
+        return "&f最后一名无辜者 &e" + victimName + " &f倒下了。";
+    }
+
+    /**
      * 结束对局并还原所有玩家。
+     * <p>
+     * 结算横幅固定三行：分隔线 → 谁赢了 → 关键获胜信息（谁杀了谁 / 时间到 / 杀手退出…）。
      *
      * @param innocentsWin true 表示无辜者阵营获胜（决定战绩记给谁）
-     * @param outcome      结算横幅，由调用方按实际结束原因给出（时间到 / 杀手被消灭 / 无辜者全灭…）
+     * @param detail       第二行关键信息，**不要**再自带「XX获胜！」前缀
      */
     /** 收场入口（I4）：先让会话 end()，再由 onEnd 回到 doEndGame。 */
     private void endGame(MurderMysteryArena a, boolean innocentsWin, String outcome) {
@@ -2271,7 +2537,15 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         restoreWorldPvp(a);
         reportArena(a);
         broadcast(a, "&6&l========== 游戏结束 ==========");
-        broadcast(a, outcome);
+        // 第一行：谁赢了（守方/杀手统一在这里播报，调用方只给原因）
+        broadcast(a, innocentsWin ? "&a&l无辜者获胜！" : "&c&l杀手获胜！");
+        // 第二行：关键获胜信息（谁杀了谁 / 时间到还剩几人 / 杀手退出…）
+        if (!outcome.isBlank()) {
+            broadcast(a, outcome);
+        }
+        // 每个玩家屏幕中央：第一行胜负大字，第二行关键信息（title 停留 5 秒，回主城后仍可见）
+        broadcastTitle(a, innocentsWin ? "&a&l无辜者胜利！" : "&c&l杀手胜利！",
+                outcome, 5);
         // 结算时揭晓本局杀手（原来这里显示的是"首个被杀害"，按需求去掉）
         if (!a.getMurderers().isEmpty()) {
             List<String> murderers = new ArrayList<>();
@@ -2290,8 +2564,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (ranked.size() >= 1) firsts.add(ranked.get(0));
         if (ranked.size() >= 2) seconds.add(ranked.get(1));
         if (ranked.size() >= 3) thirds.add(ranked.get(2));
-        Top3.broadcast(msg -> broadcast(a, msg), id -> nameOf(id) + " &7("
-                + a.getKills().getOrDefault(id, 0) + " 击杀)", firsts, seconds, thirds);
+        // 结算只公布胜负与关键信息，不再公屏展示前三名；Top3 的统计分仍照常记录，避免外部排行丢数据
         Top3.award(data, firsts, seconds, thirds);
         saveData();
         broadcast(a, "&6===============================");
@@ -2306,30 +2579,42 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 recordWin(id);
             }
         }
-        // 还原所有玩家：自动回主城并拿菜单道具
+        grantNoKnifeTitle(a, innocentsWin);
+        // 结算完不再立刻传送：先提示，再由 scheduleLobbyReturn 每秒在行动栏倒数，3 秒后才回大厅
+        broadcast(a, "&7对局结束，&e" + LOBBY_RETURN_SECONDS + " 秒后返回大厅…");
+        // 还原所有玩家：先清掉局内道具/状态，3 秒后自动回主城并拿菜单道具
         for (UUID id : new ArrayList<>(a.getPlayers())) {
             Player pp = Bukkit.getPlayer(id);
+            playerArena.remove(id);
+            voiceChat.exit(id);
             if (pp != null && pp.isOnline()) {
                 pp.setGameMode(GameMode.SURVIVAL);
+                cleanupSodaState(pp);
+                removeEventItems(pp);
                 removeHunterBow(pp);
                 pp.getActivePotionEffects().forEach(e -> pp.removePotionEffect(e.getType()));
-                HubAPI.teleportToLobby(pp);
+                HubAPI.clearGame(id);
+                scheduleLobbyReturn(pp);
             } else {
                 HubAPI.clearGame(id);
             }
-            playerArena.remove(id);
         }
         for (UUID id : new ArrayList<>(a.getEliminated())) {
             Player pp = Bukkit.getPlayer(id);
+            playerArena.remove(id);
+            voiceChat.exit(id);
             if (pp != null && pp.isOnline()) {
-                pp.setGameMode(GameMode.SURVIVAL);
+                // 结算这 3 秒里让已淘汰者继续旁观：最后被杀的杀手也要先变成旁观者。
+                // 生存模式在 scheduleLobbyReturn 真正回大厅前才恢复，别在这里改回去。
+                cleanupSodaState(pp);
+                removeEventItems(pp);
                 removeHunterBow(pp);
                 pp.getActivePotionEffects().forEach(e -> pp.removePotionEffect(e.getType()));
-                HubAPI.teleportToLobby(pp);
+                HubAPI.clearGame(id);
+                scheduleLobbyReturn(pp);
             } else {
                 HubAPI.clearGame(id);
             }
-            playerArena.remove(id);
         }
         a.getPlayers().clear();
         a.getEliminated().clear();
@@ -2338,14 +2623,67 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         a.getDetectives().clear();
         a.getHunters().clear();
         a.getKills().clear();
+        a.getKnifeUsers().clear();
         a.getThrowCooldown().clear();
-        a.getKnifeCooldown().clear();
         a.getDetectiveStoneAt().clear();
         a.getCompassTargets().clear();
         lastGoldSpawn.remove(a.roomKey());
         goldCursor.remove(a.getName()); // 下一局重新从第一个金块开始按顺序刷
         roleCountdown.remove(a.getName());
+        a.clearLastKill(); // 击杀记录只服务本局结算，别带到下一局
         clearFlyingSwords(); // 场上还在飞的飞剑（雪球 + 铁剑展示实体）一起清掉
+        clearRpgMissiles(); // 还在飞的 RPG 导弹也取消
+    }
+
+    // ---------- 结算后延迟回大厅 ----------
+
+    /**
+     * 结算完不立刻传送：先让玩家看 3 秒结算，屏幕下方 3/2/1 倒数，到点才送回主城。
+     * <p>
+     * 这 3 秒里玩家已经从 {@link #playerArena} 移除（tab / 主城登记都已复原），所以下面几种情况必须取消任务：
+     * 玩家 /hub、/mm leave（见 {@link #leave(Player, boolean)}，会立刻传送）、退出、加入别的场、关服。
+     */
+    private void scheduleLobbyReturn(Player p) {
+        UUID id = p.getUniqueId();
+        cancelLobbyReturn(id);
+        int[] left = {LOBBY_RETURN_SECONDS};
+        lobbyReturnTasks.put(id, Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            Player pp = Bukkit.getPlayer(id);
+            if (pp == null || !pp.isOnline()) {
+                cancelLobbyReturn(id);
+                return;
+            }
+            if (playerArena.get(id) != null) { // 已经进了新的一场：别把人从新局里拽回大厅
+                cancelLobbyReturn(id);
+                return;
+            }
+            if (left[0] <= 0) {
+                cancelLobbyReturn(id);
+                // 已淘汰者在结算后一直保持旁观，真正回大厅这一下才恢复生存
+                // （HubCore 的 teleportToLobby 也会设生存，这里显式兜底旧版 HubCore）。
+                pp.setGameMode(GameMode.SURVIVAL);
+                HubAPI.teleportToLobby(pp);
+                return;
+            }
+            Chat.actionBar(pp, "&e&l" + left[0] + "&e 秒后返回大厅…");
+            pp.playSound(pp.getLocation(), Sound.BLOCK_NOTE_BLOCK_HAT, 1f, 1.4f);
+            left[0]--;
+        }, 0L, 20L));
+    }
+
+    /** 取消某个玩家还没执行的「结算后回大厅」，返回是否真的取消了一个任务。 */
+    private boolean cancelLobbyReturn(UUID id) {
+        BukkitTask task = lobbyReturnTasks.remove(id);
+        if (task == null) {
+            return false;
+        }
+        task.cancel();
+        return true;
+    }
+
+    /** 是否正在结算后等回大厅（这 3 秒里听不到伤害、也不会掉饥饿，见 MurderMysteryListener）。 */
+    public boolean isReturningToLobby(UUID id) {
+        return lobbyReturnTasks.containsKey(id);
     }
 
     // ---------- 出界淘汰 ----------
@@ -2392,10 +2730,11 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             return; // 在选区内 → 安全
         }
         boolean wasMurderer = a.isMurderer(p.getUniqueId());
+        a.noteKill(null, p.getUniqueId());
         eliminate(a, p); // 掉出世界同样不出提示（死亡一律不显示）
         p.teleport(a.getCenter());
         if (wasMurderer) {
-            endGame(a, true, "&a&l无辜者获胜！&f杀手掉出了世界。");
+            endGame(a, true, "&f杀手 &c" + p.getName() + "&f 掉出了世界。");
         } else {
             checkMurdererWin(a);
         }
@@ -2438,7 +2777,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     // ---------- 金锭商店 ----------
 
-    /** 打开金锭商店（石剑 / 弓 / 箭 / 真理之石 / 死亡名单 / 断头饭）。 */
+    /** 打开金锭商店（弩 / 箭 / 留人剑 / 真理之石 / 死亡名单 / 断头饭）。 */
     public void openShop(Player p) {
         String name = playerArena.get(p.getUniqueId());
         if (name == null) {
@@ -2452,14 +2791,14 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             return;
         }
         org.bukkit.inventory.Inventory inv = Bukkit.createInventory(null, 9, SHOP_TITLE);
-        inv.setItem(0, shopButton(Material.STONE_SWORD, "&f一击必杀石剑", "&e" + swordCost() + " 金锭",
-                "&7近战：命中杀手一击必杀",
-                "&7误伤无辜者：两人同归于尽"));
-        inv.setItem(1, shopButton(Material.CROSSBOW, "&f一击必杀弩", "&e" + crossbowCost() + " 金锭",
+        inv.setItem(0, shopButton(Material.CROSSBOW, "&f一击必杀弩", "&e" + crossbowCost() + " 金锭",
                 "&7远程：弩矢命中杀手一击必杀",
                 "&7误伤无辜者：两人同归于尽"));
-        inv.setItem(2, shopButton(Material.ARROW, "&f箭 ×1", "&e" + arrowCost() + " 金锭",
+        inv.setItem(1, shopButton(Material.ARROW, "&f箭 ×1", "&e" + arrowCost() + " 金锭",
                 "&7搭配弩使用"));
+        inv.setItem(2, shopButton(Material.WOODEN_SWORD, "&f留人剑", "&e" + swordCost() + " 金锭",
+                "&7命中任意玩家：对方 &e" + detainSeconds() + " 秒&7 不能移动",
+                "&7不造成伤害；命中后这把剑消失（一次性）"));
         inv.setItem(3, shopButton(Material.STONE, "&f真理之石", "&e" + truthStoneCost() + " 金锭",
                 "&7右键打开菜单选玩家探测（也可左键直接点人）",
                 "&7对方是杀手 → 变成 &c红石块",
@@ -2597,25 +2936,26 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         boolean killer = a.isMurderer(p.getUniqueId());
         if (slot == 0) {
             if (killer) {
-                msg(p, "&c你是杀手，铁剑已经够用，无需购买石剑。");
-            } else if (!hasTaggedItem(p, swordKey)) {
-                buyItem(p, stoneSword(), swordCost(), "已购买一击必杀石剑！");
-            } else {
-                msg(p, "&c你已经有一把石剑了。");
-            }
-        } else if (slot == 1) {
-            if (killer) {
                 msg(p, "&c你是杀手，只有铁剑能秒人，买弩没用。");
             } else if (!hasTaggedItem(p, shopRangedKey)) {
                 buyItem(p, shopCrossbow(), crossbowCost(), "已购买一击必杀弩！");
             } else {
                 msg(p, "&c你已经有一把弩了。");
             }
-        } else if (slot == 2) {
+        } else if (slot == 1) {
             if (killer) {
                 msg(p, "&c你是杀手，只有铁剑能秒人，不需要箭。");
             } else {
                 buyItem(p, new ItemStack(Material.ARROW, 1), arrowCost(), "已购买 1 支箭！");
+            }
+        } else if (slot == 2) {
+            if (killer) {
+                msg(p, "&c你是杀手，铁剑已经够用，无需购买留人剑。");
+            } else if (!hasTaggedItem(p, swordKey)) {
+                buyItem(p, detainSword(), swordCost(),
+                        "已购买留人剑！命中任意玩家定身 " + detainSeconds() + " 秒，用一次就消失。");
+            } else {
+                msg(p, "&c你已经有一把留人剑了。");
             }
         } else if (slot == 3) {
             if (!hasTaggedItem(p, truthKey)) {
@@ -2750,17 +3090,28 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 && it.getItemMeta().getPersistentDataContainer().has(roleItemKey, PersistentDataType.STRING);
     }
 
-    private ItemStack stoneSword() {
-        ItemStack it = new ItemStack(Material.STONE_SWORD);
+    /** 留人剑（木剑，一次性）：命中任意玩家 → 对方定身若干秒，剑随即消失；不造成伤害。 */
+    private ItemStack detainSword() {
+        int seconds = detainSeconds();
+        ItemStack it = new ItemStack(Material.WOODEN_SWORD);
         ItemMeta meta = it.getItemMeta();
         if (meta != null) {
             meta.setUnbreakable(true); // 局内不掉耐久（用户要求：游戏期间不掉耐久度）
-            meta.displayName(Chat.noItalic(LEGACY.deserialize("&f一击必杀石剑")));
-            meta.lore(List.of(LEGACY.deserialize("&7命中杀手一击必杀；误伤无辜者两人同归于尽")));
+            meta.displayName(Chat.noItalic(LEGACY.deserialize("&f留人剑")));
+            meta.lore(List.of(
+                    LEGACY.deserialize("&7命中任意玩家：对方 &e" + seconds + " 秒&7 内无法移动"),
+                    LEGACY.deserialize("&7不造成伤害；命中后这把剑消失（一次性）")));
             meta.getPersistentDataContainer().set(swordKey, PersistentDataType.STRING, "1");
             it.setItemMeta(meta);
         }
         return it;
+    }
+
+    /** 留人剑的定身秒数：读 items.yml 的 items.shop-sword.freeze-seconds（默认 3）。 */
+    public int detainSeconds() {
+        MurderMysteryItems.ItemDef def = items.item("shop-sword");
+        int seconds = def == null || def.section() == null ? 3 : def.section().getInt("freeze-seconds", 3);
+        return Math.max(1, seconds);
     }
 
     /** 商店的一击必杀弩（消耗普通箭；与猎人自带的无限弓箭不同）。 */
@@ -2777,7 +3128,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         return it;
     }
 
-    public boolean isSwordItem(ItemStack it) {
+    public boolean isDetainSword(ItemStack it) {
         return it != null && it.hasItemMeta()
                 && it.getItemMeta().getPersistentDataContainer().has(swordKey, PersistentDataType.STRING);
     }
@@ -3059,6 +3410,1463 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         }
     }
 
+    // ---------- 道具配置（items.yml） ----------
+
+    /** 按 items.yml 里的 id 生成物品；id 不存在、未启用或类型未知时返回 null。 */
+    public ItemStack configuredItem(String id) {
+        MurderMysteryItems.ItemDef def = items.item(id);
+        if (def == null || !def.enabled()) {
+            return null;
+        }
+        return switch (def.type()) {
+            case "gt-soda" -> gtSodaItem(def);
+            case "shop-sword", "detain-sword" -> detainSword();
+            case "shop-crossbow" -> shopCrossbow();
+            case "arrow" -> new ItemStack(Material.ARROW, def.amount());
+            case "truth-stone" -> truthStone();
+            case "death-note" -> deathNote();
+            case "steak" -> new ItemStack(Material.COOKED_BEEF, def.amount());
+            case "rpg" -> rpgItem(def);
+            default -> plainConfiguredItem(def);
+        };
+    }
+
+    private ItemStack plainConfiguredItem(MurderMysteryItems.ItemDef def) {
+        ItemStack it = new ItemStack(def.material(), def.amount());
+        ItemMeta meta = it.getItemMeta();
+        if (meta != null) {
+            if (def.name() != null && !def.name().isBlank()) {
+                meta.displayName(Chat.noItalic(LEGACY.deserialize(def.name())));
+            }
+            if (def.lore() != null && !def.lore().isEmpty()) {
+                List<Component> lore = new ArrayList<>();
+                for (String line : def.lore()) {
+                    lore.add(LEGACY.deserialize(line));
+                }
+                meta.lore(lore);
+            }
+            it.setItemMeta(meta);
+        }
+        return it;
+    }
+
+    private ItemStack gtSodaItem(MurderMysteryItems.ItemDef def) {
+        ItemStack it = new ItemStack(def.material() == Material.AIR ? Material.POTION : def.material(), def.amount());
+        ItemMeta meta = it.getItemMeta();
+        if (meta != null) {
+            meta.displayName(Chat.noItalic(LEGACY.deserialize(
+                    def.name() == null || def.name().isBlank() ? "&dGT混沌汽水" : def.name())));
+            List<String> rawLore = def.lore() == null || def.lore().isEmpty()
+                    ? List.of("&7右键饮用：随机触发一种事件", "&8喝下去之前，谁也说不准会发生什么")
+                    : def.lore();
+            List<Component> lore = new ArrayList<>();
+            for (String line : rawLore) {
+                lore.add(LEGACY.deserialize(line));
+            }
+            meta.lore(lore);
+            meta.getPersistentDataContainer().set(gtSodaKey, PersistentDataType.STRING, "1");
+            it.setItemMeta(meta);
+        }
+        return it;
+    }
+
+    public boolean isGtSoda(ItemStack it) {
+        return it != null && it.hasItemMeta()
+                && it.getItemMeta().getPersistentDataContainer().has(gtSodaKey, PersistentDataType.STRING);
+    }
+
+    // ---------- RPG（铁锄头，杀手专属） ----------
+
+    private ItemStack rpgItem(MurderMysteryItems.ItemDef def) {
+        Material mat = def.material() == Material.AIR ? Material.IRON_HOE : def.material();
+        ItemStack it = new ItemStack(mat, def.amount());
+        ItemMeta meta = it.getItemMeta();
+        if (meta != null) {
+            meta.setUnbreakable(true);
+            meta.displayName(Chat.noItalic(LEGACY.deserialize(
+                    def.name() == null || def.name().isBlank() ? "&cRPG" : def.name())));
+            List<String> rawLore = def.lore() == null || def.lore().isEmpty()
+                    ? List.of("&7右键发射一枚直线飞行的导弹",
+                    "&7命中后爆炸，范围内所有玩家淘汰",
+                    "&8只有杀手能获得和使用")
+                    : def.lore();
+            List<Component> lore = new ArrayList<>();
+            for (String line : rawLore) {
+                lore.add(LEGACY.deserialize(line));
+            }
+            meta.lore(lore);
+            meta.getPersistentDataContainer().set(rpgKey, PersistentDataType.STRING, "1");
+            it.setItemMeta(meta);
+        }
+        return it;
+    }
+
+    public boolean isRpg(ItemStack it) {
+        return it != null && it.hasItemMeta()
+                && it.getItemMeta().getPersistentDataContainer().has(rpgKey, PersistentDataType.STRING);
+    }
+
+    /** 右键 RPG：如果是杀手且在对局中，朝视线方向发射一枚直线导弹。 */
+    public void fireRpg(Player p) {
+        MurderMysteryArena a = liveArena(keyOf(p.getUniqueId()));
+        if (a == null || a.getState() != MurderMysteryArena.State.RUNNING
+                || !a.getPlayers().contains(p.getUniqueId())) {
+            msg(p, "&7RPG 只在密室杀手对局中有效。");
+            return;
+        }
+        if (!a.isMurderer(p.getUniqueId())) {
+            msg(p, "&c只有杀手才能使用 RPG。");
+            return;
+        }
+        MurderMysteryItems.ItemDef def = items.item("rpg");
+        if (def == null) {
+            msg(p, "&cRPG 没有在 items.yml 里配置。");
+            return;
+        }
+        UUID id = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        long ready = rpgCooldown.getOrDefault(id, 0L);
+        if (now < ready) {
+            Chat.actionBar(p, "&cRPG 冷却中（&f" + Math.max(1, (ready - now + 999) / 1000) + "s&c）");
+            return;
+        }
+        int cooldownSeconds = Math.max(0, def.section().getInt("cooldown-seconds", 3));
+        if (cooldownSeconds > 0) {
+            rpgCooldown.put(id, now + cooldownSeconds * 1000L);
+        }
+        if (def.section().getBoolean("consume", true)) {
+            ItemStack hand = p.getInventory().getItemInMainHand();
+            if (hand.getAmount() > 1) {
+                hand.setAmount(hand.getAmount() - 1);
+            } else {
+                p.getInventory().setItemInMainHand(null);
+            }
+        }
+        Location origin = p.getEyeLocation().clone();
+        org.bukkit.util.Vector dir = p.getLocation().getDirection().normalize();
+        origin.add(dir.clone().multiply(1.0));
+        launchRpgMissile(a, p, origin, dir,
+                Math.max(1.0, def.section().getDouble("explosion-radius", 4.0)),
+                Math.max(5.0, def.section().getDouble("max-distance", 60.0)),
+                Math.max(0.2, def.section().getDouble("speed", 1.5)),
+                Math.max(0.2, def.section().getDouble("hit-radius", 1.0)),
+                def.section().getBoolean("damage-shooter", false));
+        p.getWorld().playSound(p.getLocation(), Sound.ENTITY_FIREWORK_ROCKET_LAUNCH, 1f, 1f);
+        Chat.actionBar(p, "&cRPG 已发射！");
+    }
+
+    private void launchRpgMissile(MurderMysteryArena a, Player shooter, Location origin,
+                                  org.bukkit.util.Vector dir, double explosionRadius,
+                                  double maxDistance, double speed, double hitRadius,
+                                  boolean damageShooter) {
+        UUID shooterId = shooter.getUniqueId();
+        BukkitTask[] holder = new BukkitTask[1];
+        holder[0] = Bukkit.getScheduler().runTaskTimer(plugin, new Runnable() {
+            private final Location pos = origin.clone();
+            private double traveled;
+
+            @Override
+            public void run() {
+                if (a.getState() != MurderMysteryArena.State.RUNNING || !a.getPlayers().contains(shooterId)) {
+                    cancelTask(holder[0]);
+                    return;
+                }
+                World world = pos.getWorld();
+                if (world == null) {
+                    cancelTask(holder[0]);
+                    return;
+                }
+                pos.add(dir.clone().multiply(speed));
+                traveled += speed;
+                world.spawnParticle(Particle.FLAME, pos, 2, 0.05, 0.05, 0.05, 0.01);
+                world.spawnParticle(Particle.SMOKE, pos, 2, 0.05, 0.05, 0.05, 0.01);
+
+                boolean hitPlayer = false;
+                double hitSq = hitRadius * hitRadius;
+                for (UUID victimId : new ArrayList<>(a.getPlayers())) {
+                    Player victim = Bukkit.getPlayer(victimId);
+                    if (victim == null || !victim.isOnline() || !victim.getWorld().equals(world)) {
+                        continue;
+                    }
+                    if (victim.getUniqueId().equals(shooterId) && !damageShooter) {
+                        continue;
+                    }
+                    if (victim.getLocation().distanceSquared(pos) <= hitSq) {
+                        hitPlayer = true;
+                        break;
+                    }
+                }
+                boolean hitBlock = pos.getBlock().getType().isSolid();
+                if (hitPlayer || hitBlock || traveled >= maxDistance) {
+                    cancelTask(holder[0]);
+                    detonateRpg(a, shooter, pos.clone(), explosionRadius, damageShooter);
+                }
+            }
+        }, 1L, 1L);
+        rpgMissiles.add(holder[0]);
+    }
+
+    private void cancelTask(BukkitTask task) {
+        task.cancel();
+        rpgMissiles.remove(task);
+    }
+
+    private void detonateRpg(MurderMysteryArena a, Player shooter, Location at,
+                             double radius, boolean damageShooter) {
+        World world = at.getWorld();
+        if (world == null) {
+            return;
+        }
+        world.spawnParticle(Particle.EXPLOSION_EMITTER, at, 1, 0, 0, 0, 0);
+        world.playSound(at, Sound.ENTITY_GENERIC_EXPLODE, 1.2f, 0.8f);
+        double radiusSq = radius * radius;
+        UUID shooterId = shooter.getUniqueId();
+        List<Player> victims = new ArrayList<>();
+        for (UUID id : new ArrayList<>(a.getPlayers())) {
+            Player victim = Bukkit.getPlayer(id);
+            if (victim == null || !victim.isOnline() || !victim.getWorld().equals(world)) {
+                continue;
+            }
+            if (victim.getLocation().distanceSquared(at) > radiusSq) {
+                continue;
+            }
+            if (victim.getUniqueId().equals(shooterId)) {
+                continue; // 开火者默认免疫，damageShooter 单独处理
+            }
+            if (a.isMurderer(id)) {
+                continue; // 不误伤其他杀手
+            }
+            victims.add(victim);
+        }
+        for (Player victim : victims) {
+            if (a.getState() != MurderMysteryArena.State.RUNNING) {
+                break;
+            }
+            handleMurdererKill(a, shooter, victim);
+        }
+        if (damageShooter && a.getState() == MurderMysteryArena.State.RUNNING
+                && a.getPlayers().contains(shooterId)
+                && shooter.getLocation().distanceSquared(at) <= radiusSq) {
+            a.noteKill(null, shooterId);
+            eliminate(a, shooter);
+            endGame(a, true, "&f杀手 &c" + shooter.getName() + "&f 被自己的 RPG 炸死了。");
+            return;
+        }
+        checkMurdererWin(a);
+    }
+
+    /** 局末/关服：取消还在飞的导弹。 */
+    public void clearRpgMissiles() {
+        for (BukkitTask task : new ArrayList<>(rpgMissiles)) {
+            task.cancel();
+        }
+        rpgMissiles.clear();
+    }
+
+    /** 售货机给出的货物：带额外标记，局末/离开时统一清掉。 */
+    private ItemStack vendingItem(String id) {
+        ItemStack it = configuredItem(id);
+        if (it == null) {
+            return null;
+        }
+        ItemMeta meta = it.getItemMeta();
+        if (meta != null) {
+            meta.getPersistentDataContainer().set(vendingItemKey, PersistentDataType.STRING, "1");
+            it.setItemMeta(meta);
+        }
+        return it;
+    }
+
+    private boolean isVendingItem(ItemStack it) {
+        return it != null && it.hasItemMeta()
+                && it.getItemMeta().getPersistentDataContainer().has(vendingItemKey, PersistentDataType.STRING);
+    }
+
+    private String itemDisplayName(ItemStack it) {
+        if (it != null && it.hasItemMeta() && it.getItemMeta().hasDisplayName()) {
+            return LEGACY.serialize(it.getItemMeta().displayName());
+        }
+        return it == null ? "未知物品" : it.getType().name();
+    }
+
+    // ---------- 售货机（钻石块 + 按钮） ----------
+
+    private static final BlockFace[] BUTTON_SIDES = {
+            BlockFace.NORTH, BlockFace.SOUTH, BlockFace.EAST, BlockFace.WEST, BlockFace.UP, BlockFace.DOWN
+    };
+
+    /** 对准按钮（或按钮所在的钻石块）登记售货机。 */
+    public boolean addVendingMachine(Player p) {
+        Block target = p.getTargetBlockExact(8);
+        if (target == null) {
+            msg(p, "&c请对准售货机的按钮（钻石块上安装的按钮）。");
+            return false;
+        }
+        Block button = findVendingButton(target);
+        if (button == null) {
+            msg(p, "&c没有找到按钮：请对准按钮本身，或对准装着按钮的钻石块。");
+            return false;
+        }
+        if (!hasDiamondNeighbor(button)) {
+            msg(p, "&c售货机必须是「钻石块 + 按钮」：这个按钮六个面都没有贴着钻石块。");
+            return false;
+        }
+        String arena = arenaAt(button.getLocation());
+        if (arena == null) {
+            msg(p, "&c这个售货机不在任何场地选区内：机关必须先放进场地范围（pos1/pos2）。");
+            return false;
+        }
+        if (isVendingButton(button)) {
+            msg(p, "&e这个按钮已经登记为售货机了。");
+            return false;
+        }
+        mechanisms.addVendingMachine(arena, button.getLocation());
+        msg(p, "&a已登记售货机按钮（场地「" + arena + "」）：&f" + shortLoc(button.getLocation())
+                + "&a。对局中右键它就会随机吐出货物。");
+        return true;
+    }
+
+    /** 取消登记（对准按钮或它所在的钻石块都行）。 */
+    public boolean removeVendingMachine(Player p) {
+        Block target = p.getTargetBlockExact(8);
+        if (target == null) {
+            msg(p, "&c请对准要取消的售货机按钮。");
+            return false;
+        }
+        Block button = findVendingButton(target);
+        if (button == null) {
+            msg(p, "&c没有找到按钮。");
+            return false;
+        }
+        if (mechanisms.removeVendingMachine(button.getLocation())) {
+            msg(p, "&a已取消登记售货机：&f" + shortLoc(button.getLocation()) + "&a。");
+            return true;
+        }
+        msg(p, "&c这个按钮没有登记为售货机。");
+        return false;
+    }
+
+    /** 所有场地的售货机（按场地分组）。 */
+    public Map<String, List<Location>> vendingMachinesByArena() {
+        return mechanisms.vendingMachinesByArena();
+    }
+
+    /** 管理员（OP 或 mm.admin）才能修改场地内的告示牌。 */
+    public boolean canEditArenaSign(Player p) {
+        return p != null && (p.isOp() || p.hasPermission("mm.admin"));
+    }
+
+    /** 这个位置是否落在任一场地的选区里（告示牌保护用）。 */
+    public boolean isInAnyArena(Location loc) {
+        if (loc == null || loc.getWorld() == null) {
+            return false;
+        }
+        for (MurderMysteryArena a : arenas.values()) {
+            if (a.contains(loc)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** 这个方块是不是已登记的售货机按钮（不分场地，用于登记去重/取消）。 */
+    public boolean isVendingButton(Block block) {
+        return block != null && mechanisms.isVendingMachine(block.getLocation());
+    }
+
+    /** 这个按钮登记在哪个场地；没登记返回 null。 */
+    private String vendingArenaAt(Location loc) {
+        return mechanisms.vendingArenaAt(loc);
+    }
+
+    private Block findVendingButton(Block target) {
+        if (isButton(target)) {
+            return target;
+        }
+        if (target.getType() == Material.DIAMOND_BLOCK) {
+            for (BlockFace face : BUTTON_SIDES) {
+                Block neighbor = target.getRelative(face);
+                if (isButton(neighbor)) {
+                    return neighbor;
+                }
+            }
+        }
+        return null;
+    }
+
+    private boolean isButton(Block block) {
+        return block != null && org.bukkit.Tag.BUTTONS.isTagged(block.getType());
+    }
+
+    private boolean hasDiamondNeighbor(Block button) {
+        for (BlockFace face : BUTTON_SIDES) {
+            if (button.getRelative(face).getType() == Material.DIAMOND_BLOCK) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 右键售货机按钮：只有对局中的存活玩家能抽货。
+     *
+     * @return true = 这个按钮是本插件登记的售货机（事件应取消）；false = 不是售货机，放行原版按钮
+     */
+    public boolean handleVendingClick(Player p, Block button) {
+        if (!isVendingButton(button)) {
+            return false;
+        }
+        if (!mechanisms.vendingEnabled()) {
+            return false;
+        }
+        MurderMysteryArena a = liveArena(keyOf(p.getUniqueId()));
+        if (a == null || a.getState() != MurderMysteryArena.State.RUNNING
+                || !a.getPlayers().contains(p.getUniqueId())) {
+            return false; // 不在对局里就当普通按钮用
+        }
+        String machineArena = vendingArenaAt(button.getLocation());
+        if (machineArena == null || !machineArena.equals(a.getName())) {
+            return false; // 别的场地的售货机在本局无效，跨图机关不会串
+        }
+        if (!a.contains(button.getLocation())) {
+            msg(p, "&c这个售货机不在这局场地范围内。");
+            return true;
+        }
+        UUID id = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        long ready = vendingCooldown.getOrDefault(id, 0L);
+        if (now < ready) {
+            Chat.actionBar(p, "&e售货机冷却中（&f" + Math.max(1, (ready - now + 999) / 1000) + "s&e）");
+            return true;
+        }
+        MurderMysteryMechanisms.Good good = mechanisms.pickGood(random, itemId -> {
+            MurderMysteryItems.ItemDef def = items.item(itemId);
+            return def != null && def.enabled()
+                    && (!def.murdererOnly() || a.isMurderer(p.getUniqueId()));
+        });
+        if (good == null) {
+            msg(p, "&c售货机里暂时没有可用的货物（检查 items.yml 的 vending.goods）。");
+            return true;
+        }
+        ItemStack out = vendingItem(good.itemId());
+        if (out == null) {
+            msg(p, "&c这件货物配置无效（" + good.itemId() + "），检查 items.yml。");
+            return true;
+        }
+        int cost = mechanisms.vendingCostGold();
+        if (cost > 0 && goldCount(p) < cost) {
+            msg(p, "&c金锭不足：售货机要 &e" + cost + " 金锭&c（你只有 &e" + goldCount(p) + "&c）。");
+            return true;
+        }
+        if (cost > 0) {
+            removeGold(p, cost);
+        }
+        giveOrDrop(p, out);
+        long cooldownMs = (long) Math.ceil(mechanisms.vendingCooldownSeconds() * 1000.0);
+        if (cooldownMs > 0) {
+            vendingCooldown.put(id, now + cooldownMs);
+        }
+        p.getWorld().playSound(p.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1f, 1.5f);
+        msg(p, "&e售货机吐出了 " + itemDisplayName(out) + "&e！"
+                + (cost > 0 ? "&7（花费 &f" + cost + "&7 金锭）" : ""));
+        return true;
+    }
+
+    /**
+     * 旧版把售货机坐标存在 config.yml 的 vending-machines 段，上传新 config 时会被覆盖。
+     * 现在统一迁进 mechanisms-data.yml（运行时数据文件，打包脚本默认不带上传）。
+     */
+    private void migrateLegacyVendingMachines() {
+        List<Location> legacy = new ArrayList<>();
+        ConfigurationSection root = plugin.getConfig().getConfigurationSection("vending-machines");
+        if (root != null) {
+            for (String arena : root.getKeys(false)) {
+                for (Object o : root.getList(arena, List.of())) {
+                    if (o instanceof Location loc) {
+                        legacy.add(loc);
+                    }
+                }
+            }
+        } else {
+            List<?> list = plugin.getConfig().getList("vending-machines");
+            if (list != null) {
+                for (Object o : list) {
+                    if (o instanceof Location loc) {
+                        legacy.add(loc);
+                    }
+                }
+            }
+        }
+        if (legacy.isEmpty()) {
+            return;
+        }
+        int moved = mechanisms.importLegacyVendingMachines(legacy, this::arenaAt);
+        if (moved > 0) {
+            plugin.getConfig().set("vending-machines", null);
+            plugin.saveConfig();
+            plugin.getLogger().info("已把 " + moved + " 个旧售货机坐标从 config.yml 迁移到 mechanisms-data.yml。");
+        }
+    }
+
+    // ---------- 传送器（拉杆机关） ----------
+
+    /** 某个场地的传送器拉杆；arena 为 null 时返回全部场地的。 */
+    public List<Location> teleporterLevers(String arena) {
+        return mechanisms.teleporterLevers(arena);
+    }
+
+    /** 某个场地的传送落点；arena 为 null 时返回全部场地的。 */
+    public List<Location> teleporterPoints(String arena) {
+        return mechanisms.teleporterPoints(arena);
+    }
+
+    /** 对准拉杆登记为传送器（必须放在某个场地的选区里）。 */
+    public boolean addTeleporterLever(Player p) {
+        Block target = p.getTargetBlockExact(8);
+        if (target == null || target.getType() != Material.LEVER) {
+            msg(p, "&c请对准一个拉杆。");
+            return false;
+        }
+        String arena = arenaAt(target.getLocation());
+        if (arena == null) {
+            msg(p, "&c这个拉杆不在任何场地选区内：机关必须先放进场地范围（pos1/pos2）。");
+            return false;
+        }
+        if (!mechanisms.addLever(MurderMysteryMechanisms.TELEPORTER, arena, target.getLocation())) {
+            msg(p, "&e这个拉杆已经登记过机关了。");
+            return false;
+        }
+        msg(p, "&a已登记传送器拉杆（场地「" + arena + "」）：&f" + shortLoc(target.getLocation()) + "&a。");
+        return true;
+    }
+
+    /** 取消对准拉杆的登记。 */
+    public boolean removeTeleporterLever(Player p) {
+        Block target = p.getTargetBlockExact(8);
+        if (target == null || target.getType() != Material.LEVER) {
+            msg(p, "&c请对准要取消的拉杆。");
+            return false;
+        }
+        if (!mechanisms.isLeverOfType(MurderMysteryMechanisms.TELEPORTER, target.getLocation())) {
+            msg(p, "&c这个拉杆没有登记为传送器。");
+            return false;
+        }
+        if (!mechanisms.removeLever(target.getLocation())) {
+            msg(p, "&c取消失败：拉杆登记数据不存在。");
+            return false;
+        }
+        msg(p, "&a已取消登记拉杆：&f" + shortLoc(target.getLocation()) + "&a。");
+        return true;
+    }
+
+    /** 把玩家当前站的位置登记为所在场地的传送落点。 */
+    public void addTeleporterPoint(Player p) {
+        String arena = arenaAt(p.getLocation());
+        if (arena == null) {
+            msg(p, "&c你现在不在任何场地选区内：请站到场地的落点位置再执行。");
+            return;
+        }
+        Location loc = p.getLocation().clone();
+        mechanisms.addPoint(MurderMysteryMechanisms.TELEPORTER, arena, loc);
+        msg(p, "&a已为场地「" + arena + "」登记传送点 &f#"
+                + mechanisms.teleporterPoints(arena).size() + "&a：&f" + shortLoc(loc) + "&a。");
+    }
+
+    /** 按 1 开始的编号删除玩家所在场地的传送点。 */
+    public boolean removeTeleporterPoint(Player p, int indexOneBased) {
+        String arena = arenaAt(p.getLocation());
+        if (arena == null) {
+            msg(p, "&c你现在不在任何场地选区内：请站到场地里再删除。");
+            return false;
+        }
+        if (!mechanisms.removePoint(MurderMysteryMechanisms.TELEPORTER, arena, indexOneBased)) {
+            msg(p, "&c场地「" + arena + "」没有这个编号的传送点（用 &e/mm teleporter list&c 查看）。");
+            return false;
+        }
+        msg(p, "&a已删除场地「" + arena + "」的传送点 &f#" + indexOneBased + "&a。");
+        return true;
+    }
+
+    /**
+     * 右键拉杆的统一入口：按拉杆登记的类型分派（以后新增拉杆机关只需要在这里加一个 case）。
+     *
+     * @return true = 这个拉杆属于本插件（事件应取消）；false = 普通拉杆，放行
+     */
+    public boolean handleLeverUse(Player p, Block block) {
+        if (block == null || block.getType() != Material.LEVER) {
+            return false;
+        }
+        String type = mechanisms.leverTypeAt(block.getLocation());
+        if (type == null) {
+            return false;
+        }
+        return switch (type) {
+            case MurderMysteryMechanisms.TELEPORTER -> handleTeleporterUse(p, block);
+            case MurderMysteryMechanisms.SLOT_MACHINE -> handleSlotMachineUse(p, block);
+            default -> false;
+        };
+    }
+
+    /**
+     * 右键已登记的拉杆：随机传送到本场地内其他已登记落点。
+     *
+     * @return true = 这是本插件的传送器（事件应取消）；false = 不是传送器或不在对局中，放行普通拉杆
+     */
+    public boolean handleTeleporterUse(Player p, Block block) {
+        if (!mechanisms.teleporterEnabled()) {
+            return false;
+        }
+        if (block == null || block.getType() != Material.LEVER
+                || !mechanisms.isLeverOfType(MurderMysteryMechanisms.TELEPORTER, block.getLocation())) {
+            return false;
+        }
+        String leverArena = mechanisms.leverArenaAt(block.getLocation());
+        if (leverArena == null) {
+            return false;
+        }
+        MurderMysteryArena a = liveArena(keyOf(p.getUniqueId()));
+        if (a == null || a.getState() != MurderMysteryArena.State.RUNNING
+                || !a.getPlayers().contains(p.getUniqueId())) {
+            return false; // 不在对局里就当普通拉杆用
+        }
+        if (!leverArena.equals(a.getName())) {
+            return false; // 别的场地的拉杆在本局无效，跨图机关不会串
+        }
+        if (!a.contains(block.getLocation())) {
+            msg(p, "&c这个传送器不在这局场地范围内。");
+            return true;
+        }
+        UUID id = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        long ready = teleporterCooldown.getOrDefault(id, 0L);
+        if (now < ready) {
+            Chat.actionBar(p, "&d传送器冷却中（&f" + Math.max(1, (ready - now + 999) / 1000) + "s&d）");
+            return true;
+        }
+        int minDistance = mechanisms.teleporterMinDistance();
+        double minSq = (double) minDistance * minDistance;
+        Location leverCenter = block.getLocation().clone().add(0.5, 0.5, 0.5);
+        List<Location> candidates = new ArrayList<>();
+        for (Location point : mechanisms.teleporterPoints(a.getName())) {
+            if (point.getWorld() == null || !point.getWorld().equals(block.getWorld())) {
+                continue;
+            }
+            if (!a.contains(point)) {
+                continue;
+            }
+            // 离玩家太近（包括脚下）或离拉杆太近（从几格外点按钮）都跳过，保证是“去别处”
+            if (point.distanceSquared(p.getLocation()) < minSq
+                    || point.distanceSquared(leverCenter) < minSq) {
+                continue;
+            }
+            candidates.add(point);
+        }
+        if (candidates.isEmpty()) {
+            msg(p, mechanisms.teleporterNoTargetMessage());
+            return true;
+        }
+        int cost = mechanisms.teleporterCostGold();
+        if (cost > 0 && goldCount(p) < cost) {
+            msg(p, "&c金锭不足：传送器要 &e" + cost + " 金锭&c（你只有 &e" + goldCount(p) + "&c）。");
+            return true;
+        }
+        if (cost > 0) {
+            removeGold(p, cost);
+        }
+        Location dest = candidates.get(random.nextInt(candidates.size()));
+        animateLever(block);
+        p.teleport(dest);
+        Sound sound = parseSound(mechanisms.teleporterSound(), Sound.ENTITY_ENDERMAN_TELEPORT);
+        if (dest.getWorld() != null) {
+            dest.getWorld().playSound(dest, sound, 1f, 1f);
+            dest.getWorld().spawnParticle(Particle.PORTAL, dest.clone().add(0.0, 1.0, 0.0),
+                    40, 0.4, 0.8, 0.4, 0.1);
+        }
+        long cooldownMs = (long) Math.ceil(mechanisms.teleporterCooldownSeconds() * 1000.0);
+        if (cooldownMs > 0) {
+            teleporterCooldown.put(id, now + cooldownMs);
+        }
+        sendIfPresent(p, mechanisms.teleporterMessage()
+                + (cost > 0 ? "&7（花费 &f" + cost + "&7 金锭）" : ""));
+        return true;
+    }
+
+    /** 拉杆的视觉反馈：手动拉下，10 tick 后回弹（事件被取消，原版不会自己动）。 */
+    private void animateLever(Block block) {
+        if (!(block.getBlockData() instanceof Switch sw)) {
+            return;
+        }
+        sw.setPowered(true);
+        block.setBlockData(sw, false);
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (block.getType() != Material.LEVER || !(block.getBlockData() instanceof Switch back)) {
+                return;
+            }
+            back.setPowered(false);
+            block.setBlockData(back, false);
+        }, 10L);
+    }
+
+    // ---------- 老虎机 ----------
+
+    public List<Location> slotMachineLevers(String arena) {
+        return mechanisms.slotMachineLevers(arena);
+    }
+
+    /** 老虎机每次启动的金锭花费（命令显示用）。 */
+    public int slotCostGold() {
+        return mechanisms.slotCostGold();
+    }
+
+    public boolean addSlotMachineLever(Player p) {
+        Block target = p.getTargetBlockExact(8);
+        if (target == null || target.getType() != Material.LEVER) {
+            msg(p, "&c请对准一个拉杆。");
+            return false;
+        }
+        String arena = arenaAt(target.getLocation());
+        if (arena == null) {
+            msg(p, "&c这个拉杆不在任何场地选区内：机关必须先放进场地范围（pos1/pos2）。");
+            return false;
+        }
+        if (!mechanisms.addLever(MurderMysteryMechanisms.SLOT_MACHINE, arena, target.getLocation())) {
+            msg(p, "&e这个拉杆已经登记过机关了。");
+            return false;
+        }
+        msg(p, "&a已登记老虎机拉杆（场地「" + arena + "」）：&f" + shortLoc(target.getLocation()) + "&a。");
+        return true;
+    }
+
+    public boolean removeSlotMachineLever(Player p) {
+        Block target = p.getTargetBlockExact(8);
+        if (target == null || target.getType() != Material.LEVER) {
+            msg(p, "&c请对准要取消的拉杆。");
+            return false;
+        }
+        if (!mechanisms.isLeverOfType(MurderMysteryMechanisms.SLOT_MACHINE, target.getLocation())) {
+            msg(p, "&c这个拉杆没有登记为老虎机。");
+            return false;
+        }
+        if (!mechanisms.removeLever(target.getLocation())) {
+            msg(p, "&c取消失败：拉杆登记数据不存在。");
+            return false;
+        }
+        msg(p, "&a已取消登记老虎机拉杆：&f" + shortLoc(target.getLocation()) + "&a。");
+        return true;
+    }
+
+    /** 右键老虎机拉杆：扣金锭后按权重触发一个效果。 */
+    public boolean handleSlotMachineUse(Player p, Block block) {
+        if (!mechanisms.slotMachineEnabled()) {
+            return false;
+        }
+        if (block == null || block.getType() != Material.LEVER
+                || !mechanisms.isLeverOfType(MurderMysteryMechanisms.SLOT_MACHINE, block.getLocation())) {
+            return false;
+        }
+        String leverArena = mechanisms.leverArenaAt(block.getLocation());
+        MurderMysteryArena a = liveArena(keyOf(p.getUniqueId()));
+        if (a == null || a.getState() != MurderMysteryArena.State.RUNNING
+                || !a.getPlayers().contains(p.getUniqueId())) {
+            return false;
+        }
+        if (leverArena == null || !leverArena.equals(a.getName())) {
+            return false;
+        }
+        if (!a.contains(block.getLocation())) {
+            msg(p, "&c这个老虎机不在这局场地范围内。");
+            return true;
+        }
+        UUID id = p.getUniqueId();
+        long now = System.currentTimeMillis();
+        long ready = slotCooldown.getOrDefault(id, 0L);
+        if (now < ready) {
+            Chat.actionBar(p, "&6老虎机冷却中（&f" + Math.max(1, (ready - now + 999) / 1000) + "s&6）");
+            return true;
+        }
+        int cost = mechanisms.slotCostGold();
+        if (cost > 0 && goldCount(p) < cost) {
+            msg(p, "&c金锭不足：老虎机要 &e" + cost + " 金锭&c（你只有 &e" + goldCount(p) + "&c）。");
+            return true;
+        }
+        MurderMysteryItems.EffectDef effect = mechanisms.pickSlotEffect(random);
+        if (effect == null) {
+            msg(p, "&c老虎机里暂时没有可触发的效果（检查 mechanisms.yml 的 slot-machine.effects）。");
+            return true;
+        }
+        if (cost > 0) {
+            removeGold(p, cost);
+        }
+        animateLever(block);
+        p.getWorld().playSound(p.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1f, 1.2f);
+        long cooldownMs = (long) Math.ceil(mechanisms.slotCooldownSeconds() * 1000.0);
+        if (cooldownMs > 0) {
+            slotCooldown.put(id, now + cooldownMs);
+        }
+        applySlotMachineEffect(a, p, effect);
+        return true;
+    }
+
+    private void applySlotMachineEffect(MurderMysteryArena a, Player p, MurderMysteryItems.EffectDef effect) {
+        switch (effect.key()) {
+            case "double-gold" -> {
+                int before = goldCount(p);
+                int target = Math.max(before * 2, effect.getInt("min-reward", 6));
+                int gain = Math.max(0, target - before);
+                if (gain > 0) {
+                    giveGold(p, gain);
+                }
+                String text = effect.getString("message",
+                                "&6&l大奖！&f{player} 的金锭翻倍，现在有 &e{gold} &f金锭！")
+                        .replace("{player}", p.getName())
+                        .replace("{gold}", String.valueOf(before + gain))
+                        .replace("{amount}", String.valueOf(gain));
+                sendSlotMessage(a, p, effect, text);
+            }
+            case "gain-5", "gain-3" -> {
+                int amount = Math.max(1, effect.getInt("amount", effect.key().equals("gain-5") ? 5 : 3));
+                giveGold(p, amount);
+                String text = effect.getString("message", "&a你获得了 &e{amount}&a 金锭。")
+                        .replace("{player}", p.getName())
+                        .replace("{amount}", String.valueOf(amount))
+                        .replace("{gold}", String.valueOf(goldCount(p)));
+                sendSlotMessage(a, p, effect, text);
+            }
+            case "lose-2" -> {
+                int amount = Math.min(Math.max(1, effect.getInt("amount", 2)), goldCount(p));
+                removeGold(p, amount);
+                String text = effect.getString("message", "&c你失去了 &e{amount}&c 金锭……")
+                        .replace("{player}", p.getName())
+                        .replace("{amount}", String.valueOf(amount));
+                sendSlotMessage(a, p, effect, text);
+            }
+            case "hot-potato" -> giveHotPotato(a, p, effect);
+            default -> msg(p, "&7老虎机没有反应……（未知效果：" + effect.key() + "）");
+        }
+    }
+
+    private void sendSlotMessage(MurderMysteryArena a, Player p, MurderMysteryItems.EffectDef effect, String text) {
+        if (effect.getBoolean("broadcast", effect.key().equals("double-gold"))) {
+            broadcast(a, text);
+        } else {
+            msg(p, text);
+        }
+    }
+
+    private void giveGold(Player p, int amount) {
+        int left = amount;
+        while (left > 0) {
+            int stack = Math.min(64, left);
+            giveOrDrop(p, new ItemStack(Material.GOLD_INGOT, stack));
+            left -= stack;
+        }
+    }
+
+    // ---------- 烫手山芋 ----------
+
+    public boolean isHotPotato(ItemStack it) {
+        return it != null && it.hasItemMeta()
+                && it.getItemMeta().getPersistentDataContainer().has(hotPotatoKey, PersistentDataType.STRING);
+    }
+
+    private ItemStack hotPotatoItem() {
+        ItemStack it = new ItemStack(Material.BAKED_POTATO);
+        ItemMeta meta = it.getItemMeta();
+        if (meta != null) {
+            meta.displayName(Chat.noItalic(LEGACY.deserialize("&c烫手山芋")));
+            meta.lore(List.of(
+                    LEGACY.deserialize("&7拿着它攻击其他玩家可以转手"),
+                    LEGACY.deserialize("&c倒计时结束会爆炸，炸死持有者")));
+            meta.getPersistentDataContainer().set(hotPotatoKey, PersistentDataType.STRING, "1");
+            it.setItemMeta(meta);
+        }
+        return it;
+    }
+
+    private boolean hasHotPotatoItem(Player p) {
+        for (ItemStack it : p.getInventory().getContents()) {
+            if (isHotPotato(it)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void giveHotPotato(MurderMysteryArena a, Player p, MurderMysteryItems.EffectDef effect) {
+        int seconds = Math.max(1, effect.getInt("duration-seconds", 30));
+        UUID id = p.getUniqueId();
+        Long previous = hotPotatoDeadlines.put(id, System.currentTimeMillis() + seconds * 1000L);
+        if (!hasHotPotatoItem(p)) {
+            giveOrDrop(p, hotPotatoItem());
+        }
+        // 第一次拿到时才向全房间播报；持有中再抽到只刷新倒计时
+        if (previous == null) {
+            broadcast(a, effect.getString("broadcast-message", "&c&l有人获得了烫手山芋！"));
+        }
+        msg(p, effect.getString("message",
+                        "&c你拿到了烫手山芋！&7拿着它攻击别人可以转手，否则 &e{seconds}&7 秒后爆炸。")
+                .replace("{seconds}", String.valueOf(seconds)));
+        p.playSound(p.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1f, 0.8f);
+    }
+
+    /**
+     * 拿着烫手山芋攻击别人：把山芋和剩余倒计时一起转给对方（倒计时不重置）。
+     *
+     * @return true = 这次攻击被烫手山芋处理（事件应取消）
+     */
+    public boolean handleHotPotatoAttack(MurderMysteryArena a, Player attacker, Player victim) {
+        UUID aid = attacker.getUniqueId();
+        UUID vid = victim.getUniqueId();
+        if (aid.equals(vid) || !a.getPlayers().contains(aid) || !a.getPlayers().contains(vid)) {
+            return false;
+        }
+        ItemStack hand = attacker.getInventory().getItemInMainHand();
+        if (!isHotPotato(hand)) {
+            return false;
+        }
+        if (hotPotatoDeadlines.containsKey(vid)) {
+            msg(attacker, "&c" + victim.getName() + " 已经拿着烫手山芋了。");
+            return true;
+        }
+        Long deadline = hotPotatoDeadlines.get(aid);
+        if (deadline == null) {
+            deadline = System.currentTimeMillis() + 30_000L; // 异常兜底：没有记录时按 30 秒算
+        }
+        if (hand.getAmount() > 1) {
+            hand.setAmount(hand.getAmount() - 1);
+        } else {
+            attacker.getInventory().setItemInMainHand(null);
+        }
+        hotPotatoDeadlines.remove(aid);
+        hotPotatoDeadlines.put(vid, deadline);
+        giveOrDrop(victim, hotPotatoItem());
+        long left = Math.max(0, (deadline - System.currentTimeMillis() + 999) / 1000);
+        msg(attacker, "&a你把烫手山芋塞给了 &e" + victim.getName() + "&a！");
+        msg(victim, "&c" + attacker.getName() + " 把烫手山芋塞给了你！&7还有 &e" + left + "&7 秒爆炸！");
+        // 被传递者的受击反馈：红色受击动画 + 伤害粒子 + 受击音效
+        victim.playHurtAnimation(0);
+        World victimWorld = victim.getWorld();
+        victimWorld.spawnParticle(Particle.DAMAGE_INDICATOR,
+                victim.getLocation().add(0.0, 1.0, 0.0), 10, 0.35, 0.5, 0.35, 0.1);
+        victimWorld.playSound(victim.getLocation(), Sound.ENTITY_PLAYER_HURT, 1f, 0.8f);
+        attacker.playSound(attacker.getLocation(), Sound.ENTITY_PLAYER_ATTACK_CRIT, 1f, 1.0f);
+        return true;
+    }
+
+    private void explodeHotPotato(MurderMysteryArena a, Player p) {
+        UUID id = p.getUniqueId();
+        hotPotatoDeadlines.remove(id);
+        Location loc = p.getLocation().clone();
+        World world = loc.getWorld();
+        if (world != null) {
+            world.spawnParticle(Particle.EXPLOSION_EMITTER, loc, 1, 0, 0, 0, 0);
+            world.playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1f, 1f);
+        }
+        boolean wasMurderer = a.isMurderer(id);
+        msg(p, "&c&l烫手山芋爆炸了！");
+        a.noteKill(null, id); // 只淘汰本人，不算任何人的击杀
+        eliminate(a, p);
+        if (wasMurderer) {
+            endGame(a, true, "&f杀手 &c" + p.getName() + "&f 被烫手山芋炸死了。");
+        } else {
+            checkMurdererWin(a);
+        }
+    }
+
+    /** 经验栏上方（action bar）显示烫手山芋倒计时；到点则爆炸。返回 true = 本次 tick 应停止。 */
+    private boolean updateHotPotato(MurderMysteryArena a, Player p, long now) {
+        Long deadline = hotPotatoDeadlines.get(p.getUniqueId());
+        if (deadline == null) {
+            return false;
+        }
+        long left = (deadline - now + 999) / 1000;
+        if (left <= 0) {
+            explodeHotPotato(a, p);
+            return true;
+        }
+        Chat.actionBar(p, "&c烫手山芋：&f" + left + "&c 秒后爆炸（攻击别人可转手）");
+        return false;
+    }
+
+    public void notifyHotPotatoLocked(Player p) {
+        msg(p, "&c烫手山芋不能丢弃，只能拿着它攻击别人转手。");
+    }
+
+    // ---------- GT混沌汽水 ----------
+
+    /** 右键喝汽水：先抽事件，抽到了才消耗一瓶。 */
+    public void drinkGtSoda(Player p, EquipmentSlot hand) {
+        MurderMysteryArena a = liveArena(keyOf(p.getUniqueId()));
+        if (a == null || a.getState() != MurderMysteryArena.State.RUNNING
+                || !a.getPlayers().contains(p.getUniqueId())) {
+            msg(p, "&7汽水只在密室杀手对局中有效。");
+            return;
+        }
+        if (isChicken(p)) {
+            msg(p, "&c你现在是一只鸡，不能使用道具！");
+            return;
+        }
+        MurderMysteryItems.EffectDef effect = items.pickEffect(a.isMurderer(p.getUniqueId()), random);
+        if (effect == null) {
+            msg(p, "&7汽水没有反应……（items.yml 里没有可触发的事件）");
+            return;
+        }
+        if (!consumeOne(p, hand)) {
+            return;
+        }
+        p.getWorld().playSound(p.getLocation(), Sound.ENTITY_GENERIC_DRINK, 1f, 1f);
+        applyGtSodaEffect(a, p, effect);
+    }
+
+    private boolean consumeOne(Player p, EquipmentSlot hand) {
+        boolean off = hand == EquipmentSlot.OFF_HAND;
+        ItemStack item = off ? p.getInventory().getItemInOffHand() : p.getInventory().getItemInMainHand();
+        if (!isGtSoda(item)) {
+            return false;
+        }
+        if (item.getAmount() > 1) {
+            item.setAmount(item.getAmount() - 1);
+        } else if (off) {
+            p.getInventory().setItemInOffHand(null);
+        } else {
+            p.getInventory().setItemInMainHand(null);
+        }
+        return true;
+    }
+
+    private void applyGtSodaEffect(MurderMysteryArena a, Player p, MurderMysteryItems.EffectDef effect) {
+        switch (effect.key()) {
+            case "speed-burst", "speed-long" -> {
+                addPotion(p, PotionEffectType.SPEED,
+                        effect.getInt("duration-seconds", 3), effect.getInt("amplifier", 0));
+                sendIfPresent(p, effect.getString("message", ""));
+            }
+            case "speed-doom" -> applySpeedDoom(a, p, effect);
+            case "midas" -> applyMidas(p, effect);
+            case "faction-sound" -> playFactionSound(a, p, effect);
+            case "global-howl" -> playGlobalHowl(a, p, effect);
+            case "cola" -> sendIfPresent(p, effect.getString("message", "&e可乐真好喝木嘿嘿嘿"));
+            case "chicken" -> startChicken(a, p, effect);
+            case "inflate" -> applyInflate(p, effect);
+            case "invisibility" -> applyInvisibility(p, effect);
+            default -> msg(p, "&7汽水没有反应……（未知事件：" + effect.key() + "）");
+        }
+    }
+
+    private void sendIfPresent(Player p, String text) {
+        if (text != null && !text.isBlank()) {
+            msg(p, text);
+        }
+    }
+
+    private void addPotion(Player p, PotionEffectType type, int seconds, int amplifier) {
+        p.addPotionEffect(new PotionEffect(type, Math.max(1, seconds) * 20, Math.max(0, amplifier),
+                false, false, false));
+    }
+
+    /** 3. 迅捷 5，效果结束时死亡；广播给全场，本人收到紫色提示。 */
+    private void applySpeedDoom(MurderMysteryArena a, Player p, MurderMysteryItems.EffectDef effect) {
+        int seconds = effect.getInt("duration-seconds", 30);
+        addPotion(p, PotionEffectType.SPEED, seconds, effect.getInt("amplifier", 4));
+        broadcast(a, effect.getString("broadcast", "&e{player}：&f你跑不过我你信吗")
+                .replace("{player}", p.getName()));
+        sendIfPresent(p, effect.getString("message", "&5你觉得你的血条有点发紫"));
+        UUID id = p.getUniqueId();
+        cancelDoom(id);
+        doomTasks.put(id, Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            doomTasks.remove(id);
+            Player q = Bukkit.getPlayer(id);
+            if (q == null || !q.isOnline() || a.getState() != MurderMysteryArena.State.RUNNING
+                    || !a.getPlayers().contains(id)) {
+                return;
+            }
+            boolean wasMurderer = a.isMurderer(id);
+            a.noteKill(null, id);
+            eliminate(a, q);
+            if (wasMurderer) {
+                endGame(a, true, "&f杀手 &c" + q.getName() + "&f 死于汽水效果。");
+            } else {
+                checkMurdererWin(a);
+            }
+        }, seconds * 20L + 2L));
+    }
+
+    private void cancelDoom(UUID id) {
+        BukkitTask task = doomTasks.remove(id);
+        if (task != null) {
+            task.cancel();
+        }
+    }
+
+    /** 4. 迈达斯之手：记录到下一次近战攻击；子弹/箭不算。 */
+    private void applyMidas(Player p, MurderMysteryItems.EffectDef effect) {
+        String arenaName = playerArena.get(p.getUniqueId());
+        if (arenaName == null) {
+            return;
+        }
+        midasHands.put(p.getUniqueId(), arenaName);
+        sendIfPresent(p, effect.getString("message",
+                "&6你获得了迈达斯之手：下一次攻击（空手也行）会杀死对方，并把尸体变成金锭。"));
+        sendIfPresent(p, effect.getString("message-2", "&6你变得贪婪"));
+        p.playSound(p.getLocation(), Sound.BLOCK_NOTE_BLOCK_PLING, 1f, 0.8f);
+    }
+
+    public boolean hasMidas(UUID id) {
+        return midasHands.containsKey(id);
+    }
+
+    /**
+     * 迈达斯之手的下一次近战攻击结算：目标直接淘汰、尸体换成金锭。
+     * 好人误杀好人默认仍保留“两人一起淘汰”（items.yml 可关）。
+     */
+    public void handleMidasAttack(MurderMysteryArena a, Player attacker, Player victim) {
+        UUID aid = attacker.getUniqueId();
+        UUID vid = victim.getUniqueId();
+        if (aid.equals(vid)) {
+            return;
+        }
+        boolean attackerMurderer = a.isMurderer(aid);
+        boolean victimMurderer = a.isMurderer(vid);
+        // 多杀手局里杀手之间互相砍不消耗迈达斯（和普通规则一致）
+        if (attackerMurderer && victimMurderer) {
+            return;
+        }
+        if (midasHands.remove(aid) == null) {
+            return;
+        }
+        MurderMysteryItems.EffectDef effect = items.effect("midas");
+        int goldAmount = Math.max(1, effect == null ? 5 : effect.getInt("gold-amount", 5));
+        boolean mutual = effect == null || effect.getBoolean("friendly-fire-mutual-death", true);
+        // 金锭要掉在死亡位置：eliminate() 不再移动玩家位置，但出界死亡会被拉回场地中心，所以先记下来
+        Location deathLoc = victim.getLocation().clone();
+
+        recordKill(aid);
+        // 迈达斯之手按攻击者记录击杀；同归于尽时下面会把最后一条覆盖成"无凶手"
+        a.noteKill(aid, vid);
+        if (attackerMurderer) {
+            int kills = a.getKills().merge(aid, 1, Integer::sum);
+            upgradeSword(attacker, kills);
+            eliminate(a, victim, false); // 尸体直接变成金锭，不留尸体
+            dropGoldAt(deathLoc, goldAmount);
+            checkMurdererWin(a);
+            return;
+        }
+        if (victimMurderer) {
+            eliminate(a, victim, false);
+            dropGoldAt(deathLoc, goldAmount);
+            endGame(a, true, "&f杀手 &c" + victim.getName() + "&f 被 &e"
+                    + attacker.getName() + "&f 的迈达斯之手消灭了。");
+            return;
+        }
+        eliminate(a, victim, false);
+        dropGoldAt(deathLoc, goldAmount);
+        if (mutual) {
+            eliminate(a, attacker);
+            // 保留 a.noteKill(aid, vid) 这条记录：结算时两人正好是最后两条淘汰，写「同归于尽」
+        }
+        checkMurdererWin(a);
+    }
+
+    private void dropGoldAt(Location loc, int amount) {
+        if (loc == null || loc.getWorld() == null) {
+            return;
+        }
+        Item drop = loc.getWorld().dropItem(loc.clone().add(0.0, 0.5, 0.0),
+                new ItemStack(Material.GOLD_INGOT, Math.max(1, amount)));
+        drop.setVelocity(new Vector(0, 0, 0));
+    }
+
+    /** 5. 按阵营在玩家周围播放音效。 */
+    private void playFactionSound(MurderMysteryArena a, Player p, MurderMysteryItems.EffectDef effect) {
+        boolean murderer = a.isMurderer(p.getUniqueId());
+        Sound fallback = murderer ? Sound.ENTITY_WITHER_DEATH : Sound.ENTITY_VILLAGER_AMBIENT;
+        Sound sound = parseSound(effect.getString(murderer ? "murderer-sound" : "innocent-sound", fallback.name()), fallback);
+        double radius = Math.max(1.0, effect.getDouble("radius", 16.0));
+        p.getWorld().playSound(p.getLocation(), sound, (float) Math.max(1.0, radius / 16.0), 1f);
+    }
+
+    /** 6. 给场地内所有人播放“成为杀手”的音效，只有本人收到播报。 */
+    private void playGlobalHowl(MurderMysteryArena a, Player p, MurderMysteryItems.EffectDef effect) {
+        Sound sound = parseSound(effect.getString("sound", "ENTITY_WITHER_DEATH"), Sound.ENTITY_WITHER_DEATH);
+        for (UUID id : a.getPlayers()) {
+            Player q = Bukkit.getPlayer(id);
+            if (q != null && q.isOnline()) {
+                q.playSound(q.getLocation(), sound, 1f, 0.8f);
+            }
+        }
+        for (UUID id : a.getEliminated()) {
+            Player q = Bukkit.getPlayer(id);
+            if (q != null && q.isOnline()) {
+                q.playSound(q.getLocation(), sound, 1f, 0.8f);
+            }
+        }
+        sendIfPresent(p, effect.getString("message", "&6你突然想发出野性的呼喊"));
+    }
+
+    private Sound parseSound(String raw, Sound fallback) {
+        try {
+            return Sound.valueOf(String.valueOf(raw).toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            return fallback;
+        }
+    }
+
+    /** 8. 变成鸡：隐藏玩家本体、生成一只跟随的鸡，加速并禁用道具。 */
+    private void startChicken(MurderMysteryArena a, Player p, MurderMysteryItems.EffectDef effect) {
+        endChicken(p); // 重复抽到先恢复再重来，避免残留两只鸡
+        int seconds = Math.max(1, effect.getInt("duration-seconds", 10));
+        int speedAmplifier = Math.max(0, effect.getInt("speed-amplifier", 1));
+        Location loc = p.getLocation();
+        World world = loc.getWorld();
+        if (world == null) {
+            return;
+        }
+        Chicken chicken = world.spawn(loc, Chicken.class, ch -> {
+            ch.setAI(false);
+            ch.setInvulnerable(true);
+            ch.setSilent(true);
+            ch.setCollidable(false);
+            ch.setPersistent(false);
+            ch.setRemoveWhenFarAway(false);
+            ch.setAdult();
+            ch.getPersistentDataContainer().set(chickenOwnerKey, PersistentDataType.STRING,
+                    p.getUniqueId().toString());
+        });
+        for (Player other : Bukkit.getOnlinePlayers()) {
+            if (!other.getUniqueId().equals(p.getUniqueId())) {
+                other.hideEntity(plugin, p); // 别人只看到鸡，看不到玩家本体
+            }
+        }
+        p.hideEntity(plugin, chicken); // 本人视角保持正常，不看见跟在自己身上的鸡
+        addPotion(p, PotionEffectType.SPEED, seconds, speedAmplifier);
+
+        UUID id = p.getUniqueId();
+        BukkitTask task = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            if (!p.isOnline() || !chicken.isValid()) {
+                endChicken(p);
+                return;
+            }
+            String arenaName = playerArena.get(id);
+            MurderMysteryArena arena = arenaName == null ? null : arenas.get(arenaName);
+            if (arena == null || arena.getState() != MurderMysteryArena.State.RUNNING
+                    || !arena.getPlayers().contains(id)) {
+                endChicken(p);
+                return;
+            }
+            chicken.teleport(p.getLocation());
+            chicken.setRotation(p.getLocation().getYaw(), p.getLocation().getPitch());
+        }, 1L, 2L);
+        chickens.put(id, new ChickenRig(chicken, task));
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            ChickenRig rig = chickens.get(id);
+            if (rig != null && rig.entity.equals(chicken)) {
+                endChicken(p);
+            }
+        }, seconds * 20L);
+        sendIfPresent(p, effect.getString("message", "&e你变成了一只鸡！跑得快，但不能使用道具。"));
+    }
+
+    public boolean isChicken(Player p) {
+        return p != null && chickens.containsKey(p.getUniqueId());
+    }
+
+    /** 这只鸡对应的玩家 UUID；不是本插件生成的鸡返回 null。 */
+    public String chickenOwner(Chicken chicken) {
+        return chicken == null ? null
+                : chicken.getPersistentDataContainer().get(chickenOwnerKey, PersistentDataType.STRING);
+    }
+
+    private void endChicken(Player p) {
+        if (p == null) {
+            return;
+        }
+        ChickenRig rig = chickens.remove(p.getUniqueId());
+        if (rig == null) {
+            return;
+        }
+        rig.task.cancel();
+        if (rig.entity.isValid()) {
+            rig.entity.remove();
+        }
+        for (Player other : Bukkit.getOnlinePlayers()) {
+            if (!other.getUniqueId().equals(p.getUniqueId())) {
+                other.showEntity(plugin, p);
+            }
+        }
+    }
+
+    /** 杀手打到了“鸡”：按打中玩家本人处理（可以被杀手击杀）。 */
+    public void handleChickenHit(Chicken chicken, Entity damager) {
+        String raw = chickenOwner(chicken);
+        if (raw == null) {
+            return;
+        }
+        UUID id;
+        try {
+            id = UUID.fromString(raw);
+        } catch (IllegalArgumentException ex) {
+            return;
+        }
+        Player p = Bukkit.getPlayer(id);
+        if (p == null || !p.isOnline()) {
+            return;
+        }
+        String arenaName = playerArena.get(id);
+        MurderMysteryArena a = arenaName == null ? null : arenas.get(arenaName);
+        if (a == null || a.getState() != MurderMysteryArena.State.RUNNING || !a.getPlayers().contains(id)) {
+            endChicken(p);
+            return;
+        }
+        Player attacker = damager instanceof Player pl ? pl : null;
+        if (attacker == null && damager instanceof Projectile proj && proj.getShooter() instanceof Player shooter) {
+            attacker = shooter;
+        }
+        if (attacker == null || !a.getPlayers().contains(attacker.getUniqueId())) {
+            return;
+        }
+        if (!a.isMurderer(attacker.getUniqueId()) || a.isMurderer(id)) {
+            return; // 只有杀手能把鸡打死；好人打鸡无效
+        }
+        handleMurdererKill(a, attacker, p);
+    }
+
+    /** 9. 变大 + 缓慢。 */
+    private void applyInflate(Player p, MurderMysteryItems.EffectDef effect) {
+        int seconds = Math.max(1, effect.getInt("duration-seconds", 5));
+        addPotion(p, PotionEffectType.SLOWNESS, seconds, effect.getInt("slowness-amplifier", 1));
+        applyScale(p, effect.getDouble("scale", 1.6));
+        sendIfPresent(p, effect.getString("message", "&e胀气了，有点走不动道"));
+        Bukkit.getScheduler().runTaskLater(plugin, () -> restoreScale(p), seconds * 20L + 2L);
+    }
+
+    /** 10. 隐身：不显示药水粒子；可选隐藏手中物品（到时自动恢复）。 */
+    private void applyInvisibility(Player p, MurderMysteryItems.EffectDef effect) {
+        int seconds = Math.max(1, effect.getInt("duration-seconds", 7));
+        restoreHiddenHeld(p); // 连续抽到时先把上一件放回去，避免物品被覆盖丢失
+        // addPotion 的 ambient/particles/icon 都是 false，所以不会冒粒子
+        addPotion(p, PotionEffectType.INVISIBILITY, seconds, 0);
+        if (effect.getBoolean("hide-held-item", true)) {
+            int slot = p.getInventory().getHeldItemSlot();
+            ItemStack hand = p.getInventory().getItem(slot);
+            if (hand != null && !hand.getType().isAir()) {
+                hiddenHeldItems.put(p.getUniqueId(), new HiddenHeld(slot, hand.clone()));
+                p.getInventory().setItem(slot, null);
+                Bukkit.getScheduler().runTaskLater(plugin, () -> restoreHiddenHeld(p), seconds * 20L + 2L);
+            }
+        }
+        sendIfPresent(p, effect.getString("message", "&f你变得透明"));
+    }
+
+    /** 隐身结束：把临时收起来的物品放回原槽（背包操过就丢回背包/脚下）。 */
+    private void restoreHiddenHeld(Player p) {
+        if (p == null) {
+            return;
+        }
+        HiddenHeld hidden = hiddenHeldItems.remove(p.getUniqueId());
+        if (hidden == null || !p.isOnline()) {
+            return;
+        }
+        if (playerArena.get(p.getUniqueId()) == null) {
+            return; // 已经离开对局/被淘汰，物品不应再带出来
+        }
+        ItemStack current = p.getInventory().getItem(hidden.slot());
+        if (current == null || current.getType().isAir()) {
+            p.getInventory().setItem(hidden.slot(), hidden.item());
+        } else {
+            giveOrDrop(p, hidden.item());
+        }
+    }
+
+    private void applyScale(Player p, double scale) {
+        AttributeInstance attr = p.getAttribute(Attribute.SCALE);
+        if (attr == null) {
+            return;
+        }
+        originalScale.putIfAbsent(p.getUniqueId(), attr.getBaseValue());
+        attr.setBaseValue(Math.max(0.5, scale));
+    }
+
+    private void restoreScale(Player p) {
+        if (p == null) {
+            return;
+        }
+        Double base = originalScale.remove(p.getUniqueId());
+        if (base == null) {
+            return;
+        }
+        AttributeInstance attr = p.getAttribute(Attribute.SCALE);
+        if (attr != null) {
+            attr.setBaseValue(base);
+        }
+    }
+
+    /** 清理一名玩家身上所有汽水状态（淘汰/离开/局末/关服）。 */
+    private void cleanupSodaState(Player p) {
+        if (p == null) {
+            return;
+        }
+        endChicken(p);
+        restoreScale(p);
+        cancelDoom(p.getUniqueId());
+        midasHands.remove(p.getUniqueId());
+        teleporterCooldown.remove(p.getUniqueId()); // 机关冷却也一起清掉
+        slotCooldown.remove(p.getUniqueId());
+        hotPotatoDeadlines.remove(p.getUniqueId());
+        rpgCooldown.remove(p.getUniqueId());
+        hiddenHeldItems.remove(p.getUniqueId());
+        frozenUntil.remove(p.getUniqueId());
+    }
+
+    /** 局末/离开时把汽水和售货机货物从背包清掉，避免带出对局世界。 */
+    private void removeEventItems(Player p) {
+        ItemStack[] contents = p.getInventory().getContents();
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack it = contents[i];
+            if (it != null && (isGtSoda(it) || isVendingItem(it) || isHotPotato(it) || isRpg(it))) {
+                p.getInventory().setItem(i, null);
+            }
+        }
+    }
+
+    /** 关服兜底：恢复所有鸡形态/体型/致命倒计时。 */
+    public void clearGtSodaStates() {
+        for (UUID id : new ArrayList<>(chickens.keySet())) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null) {
+                endChicken(p);
+            } else {
+                ChickenRig rig = chickens.remove(id);
+                if (rig != null) {
+                    rig.task.cancel();
+                    if (rig.entity.isValid()) {
+                        rig.entity.remove();
+                    }
+                }
+            }
+        }
+        for (BukkitTask task : doomTasks.values()) {
+            task.cancel();
+        }
+        doomTasks.clear();
+        for (UUID id : new ArrayList<>(originalScale.keySet())) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null) {
+                restoreScale(p);
+            }
+        }
+        originalScale.clear();
+        midasHands.clear();
+        vendingCooldown.clear();
+        teleporterCooldown.clear();
+        slotCooldown.clear();
+        hotPotatoDeadlines.clear();
+        rpgCooldown.clear();
+        hiddenHeldItems.clear();
+        frozenUntil.clear();
+        clearRpgMissiles();
+    }
+
+
     // ---------- 杀手的追踪指南针 ----------
 
     /** 杀手的追踪指南针：右键显示最近的存活玩家有多远，并把指针指向 TA。 */
@@ -3090,7 +4898,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
      * {@link #updateCompassTargets(MurderMysteryArena)} 每 5 tick 刷新。
      */
     public void handleTrackCompass(Player p) {
-        String name = playerArena.get(p.getUniqueId());
         MurderMysteryArena a = liveArena(keyOf(p.getUniqueId()));
         if (a == null || a.getState() != MurderMysteryArena.State.RUNNING) {
             msg(p, "&7指南针只在密室杀手对局中有效。");
@@ -3342,7 +5149,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     // ---------- 杀手飞剑 ----------
 
-    /** 杀手右键铁剑：投掷飞剑（冷却 THROW_COOLDOWN_MS）。 */
+    /** 杀手右键铁剑：投掷飞剑（剑气）；近战刀无冷却，剑气有 5 秒冷却。 */
     public void handleSwordThrow(Player p) {
         String name = playerArena.get(p.getUniqueId());
         if (name == null) {
@@ -3361,9 +5168,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             return;
         }
         long now = System.currentTimeMillis();
-        long cd = a.getThrowCooldown().getOrDefault(id, 0L);
-        if (now < cd) {
-            msg(p, "&c飞剑冷却中（&e" + Math.max(0, (cd - now) / 1000 + 1) + "s&c）。");
+        Long readyAt = a.getThrowCooldown().get(id);
+        if (readyAt != null && now < readyAt) {
+            Chat.actionBar(p, "&c飞剑冷却中（&e" + Math.max(1, (readyAt - now + 999) / 1000) + "s&c）。");
             return;
         }
         a.getThrowCooldown().put(id, now + THROW_COOLDOWN_MS);
@@ -3552,17 +5359,26 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             t.cancel();
         }
         compassTasks.clear();
+        for (BukkitTask t : lobbyReturnTasks.values()) {
+            t.cancel();
+        }
+        lobbyReturnTasks.clear();
         goldScans.clear();
         clearFlyingSwords();
+        clearGtSodaStates();
+        clearRpgMissiles();
     }
 
     // ---------- 场内金锭定时刷新 ----------
 
     /** 按间隔在场地范围内随机生成掉落金锭（玩家可拾取）。 */
     private void maybeSpawnGold(MurderMysteryArena a) {
+        if (!goldSpawnEnabled(a)) {
+            return;
+        }
         long now = System.currentTimeMillis();
         long last = lastGoldSpawn.getOrDefault(a.getName(), 0L);
-        if (now - last < goldSpawnInterval() * 1000L) {
+        if (now - last < goldSpawnInterval(a) * 1000L) {
             return;
         }
         lastGoldSpawn.put(a.getName(), now);
@@ -3593,7 +5409,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         // 主逻辑：按顺序从上次的位置往后找，补满 want 个（最多绕一圈）
         List<Location> golds = goldBlocks.get(a.getName());
         if (golds != null && !golds.isEmpty()) {
-            int want = Math.max(1, goldSpawnAmount());
+            int want = Math.max(1, goldSpawnAmount(a));
             int cursor = goldCursor.getOrDefault(a.getName(), 0);
             int placed = 0;
             for (int step = 0; step < golds.size() && placed < want; step++) {
@@ -3624,7 +5440,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         }
 
         // 兜底：地图里没有金块 / 还没扫完 → 随机柱子从 maxY 往下找可到达的地面
-        for (int i = 0; i < Math.max(1, goldSpawnAmount()); i++) {
+        for (int i = 0; i < Math.max(1, goldSpawnAmount(a)); i++) {
             for (int attempt = 0; attempt < 10; attempt++) {
                 int x = minX + (int) (Math.random() * (maxX - minX + 1));
                 int z = minZ + (int) (Math.random() * (maxZ - minZ + 1));
@@ -3785,7 +5601,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             plugin.getLogger().warning("config.yml 有语法错误，本次重载已取消（原配置继续生效）：" + e.getMessage());
             return -1;
         }
-        // 场地列表也来自 config.yml，所以顺手重读一遍；有对局在跑时先不动场地，免得把进行中的对局换掉
+        // items.yml 与售货机登记随时可以重载，进行中的对局也会立刻用上新配置
         boolean running = false;
         for (MurderMysteryArena a : arenas.values()) {
             if (a.getState() == MurderMysteryArena.State.RUNNING) {
@@ -3794,9 +5610,13 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             }
         }
         if (running) {
-            plugin.getLogger().info("有对局正在进行：本次只重载规则数值，场地列表等这局结束再重载。");
+            plugin.getLogger().info("有对局正在进行：本次只重载规则数值、items.yml 与 mechanisms.yml，场地列表等这局结束再重载。");
+            items.load();
+            migrateLegacyVendingMachines();
+            mechanisms.load(this::arenaAt);
+            rooms.load();
         } else {
-            load(); // 重读场地/告示牌/战绩
+            load(); // 重读场地/告示牌/战绩/items.yml/mechanisms.yml
         }
         invalidateGoldScan();
         int count = 0;
@@ -4008,6 +5828,30 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     }
 
     // ---------- 战绩（胜场 / 击杀） ----------
+
+    /**
+     * 头衔「无声之刃」：杀手阵营获胜，且该杀手本局没有用近战刀/飞剑击杀过人。
+     * 头衔由头衔插件（PlayerTitles）持有；没装头衔插件时 GameTitles 返回 false，不影响结算。
+     */
+    private void grantNoKnifeTitle(MurderMysteryArena a, boolean innocentsWin) {
+        if (innocentsWin) {
+            return;
+        }
+        for (UUID id : new ArrayList<>(a.getPlayers())) {
+            if (!a.isMurderer(id) || a.getKnifeUsers().contains(id)) {
+                continue;
+            }
+            boolean unlocked = GameTitles.grantOrCreate(id, TITLE_NO_KNIFE, TITLE_NO_KNIFE_NAME,
+                    TITLE_NO_KNIFE_COLOR, TITLE_NO_KNIFE_DESC);
+            if (!unlocked) {
+                continue;
+            }
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline()) {
+                Chat.send(p, "&6你用刀以外的手段赢下了这一局——获得头衔 &4[无声之刃]&6！");
+            }
+        }
+    }
 
     public void recordWin(UUID id) {
         if (data == null) {

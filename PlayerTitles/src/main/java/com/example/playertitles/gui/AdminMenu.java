@@ -18,7 +18,14 @@ public final class AdminMenu {
     }
 
     public static void open(PlayerTitlesPlugin plugin, Player player, int page) {
-        List<Title> titles = plugin.getTitleManager().getTitles();
+        List<Title> titles = new ArrayList<>();
+        for (Title title : plugin.getTitleManager().getTitles()) {
+            // 感谢名单玩家的专属头衔收进单独的子菜单，避免混在常规头衔里。
+            if (!plugin.getTitleManager().isDonorTitle(title.id())) {
+                titles.add(title);
+            }
+        }
+        int donorCount = plugin.getTitleManager().getDonorTitles().size();
         int pages = Math.max(1, (titles.size() + TitleMenu.PER_PAGE - 1) / TitleMenu.PER_PAGE);
         int current = Math.max(0, Math.min(page, pages - 1));
 
@@ -38,7 +45,7 @@ public final class AdminMenu {
             lore.add(Component.text("ID: ", NamedTextColor.GRAY)
                     .append(Component.text(entry.id(), NamedTextColor.WHITE)));
             lore.add(Component.text("颜色: ", NamedTextColor.GRAY)
-                    .append(Text.parse(entry.color() + entry.name())));
+                    .append(entry.nameComponent()));
             lore.add(Component.text("未拥有者可见: ", NamedTextColor.GRAY)
                     .append(Component.text(entry.visible() ? "是" : "否",
                             entry.visible() ? NamedTextColor.GREEN : NamedTextColor.RED)));
@@ -61,6 +68,8 @@ public final class AdminMenu {
         inventory.setItem(48, GuiItems.icon(Material.BARRIER, "&c关闭菜单", List.of("&7关闭当前界面")));
         inventory.setItem(49, GuiItems.icon(Material.EMERALD, "&a新建头衔",
                 List.of("&7点击后在聊天栏输入 ID 与名称", "&7创建后可继续设置颜色和描述")));
+        inventory.setItem(47, GuiItems.icon(Material.NAME_TAG, "&6募捐者自定义头衔",
+                List.of("&7共 " + donorCount + " 个", "&7点击查看并管理")));
         if (current < pages - 1) {
             inventory.setItem(53, GuiItems.icon(Material.ARROW, "&e下一页",
                     List.of("&7前往第 " + (current + 2) + " 页")));
@@ -101,7 +110,9 @@ public final class AdminMenu {
                                     open(plugin, player, 0);
                                     return;
                                 }
-                                String display = name.length() > 32 ? name.substring(0, 32) : name;
+                                String display = name.length() > Title.MAX_NAME_LENGTH
+                                        ? name.substring(0, Title.MAX_NAME_LENGTH)
+                                        : name;
                                 plugin.getTitleManager().create(id, display, "&f", "&7暂无描述");
                                 player.sendMessage(Text.parse("&a已创建头衔 &f" + id
                                         + "&a，可继续在编辑面板中修改颜色与描述"));

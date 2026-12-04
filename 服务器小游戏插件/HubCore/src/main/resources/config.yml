@@ -54,10 +54,55 @@ menu-item-slot: 4
 
 # tab 列表设置
 tab:
+  # 头部是否显示「■ 大厅 (人数) + 玩家名」「■ 游戏 (人数) + 名单」这一整块。
+  # false = 不显示（默认）：头部只留 header-title / header-extra，
+  #         玩家名只在下面的玩家列表里出现（人少时 tab 更干净）
+  # true  = 显示分区名单
+  show-player-sections: false
   # 是否显示没有人在玩的游戏分区
   # true  = 所有已登记游戏始终显示（含人数 0），游戏多时会把玩家列表挤出屏幕
   # false = 只显示有人的分区（大厅玩家名不会被挤掉；完整游戏列表用主城菜单查看）
   show-empty-games: false
+  # 玩家名字后面显示数字延迟（绿色 <100ms / 黄色 <200 / 金色 <400 / 红色）
+  show-ping: true
+  # 头部第一行（可以用 {anim:名字} 播放动画，也支持下面的占位符）
+  header-title: '{anim:title}'
+  # 逐帧动画：interval 单位 tick（20 tick = 1 秒），frames 是一帧一行文本
+  # 原理和 TAB 一样：只是逐帧换文本（改颜色、加 &n、让字符移动），
+  # 真正的“字体上下抖动”需要资源包里的自定义字体，服务端做不到
+  animations:
+    title:
+      interval: 12
+      frames:
+        - '&6&l========== 小游戏服 =========='
+        - '&e&l========== 小游戏服 =========='
+        - '&f&l========== 小游戏服 =========='
+        - '&e&l========== 小游戏服 =========='
+  # 头部附加文字：数组，每项一行，插在分区名单上面
+  # 占位符（头部/底部通用）：{time} 时间  {date} 日期  {online} 在线人数  {max} 上限
+  #                        {mem-used}/{mem-max} 已用/最大内存(MB)  {tps} 服务器TPS  {ping} 该玩家延迟(ms)
+  header-extra: []
+  # 底部文字：数组，每项一行
+  footer:
+    - '&7时间 &f{time} &8| &7在线 &f{online}&8/&f{max} &8| &7延迟 &f{ping}ms'
+    - '&7内存 &f{mem-used}&8/&f{mem-max} MB'
+  # TAB 式固定格子玩家列表：用假条目占满格子，强制排成 columns 列（会多出空白行）
+  # 默认关闭 = 只显示真实玩家，人数少时就是「一列不满」的普通列表（与 TAB 默认一致）
+  layout:
+    enabled: false
+    # 列数（1-4）与每列行数（1-20），总数就是 tab 的格子数（默认 4×20=80）
+    columns: 4
+    rows: 20
+    # 空格子显示的文字（留空 = 空白行）
+    empty-slot-text: ''
+    # 所有格子的 ping 值（0 = 满格信号）
+    empty-slot-ping: 0
+    # 固定槽位文字：槽位 1-80，列优先（1-20 是第一列，从上到下）
+    # 这些槽位不安排玩家，可以写公告 / 服务器地址 / 列标题
+    # fixed-slots:
+    #   '1': '&6&l小游戏服'
+    #   '2': '&7play.example.com'
+
 
 # 菜单里的游戏入口（同时登记到 tab 分区）
 # icon:   默认图标（menu.items 空时首次生成的图标；OP 改过菜单后以 menu 段为准）

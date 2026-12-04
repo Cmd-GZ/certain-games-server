@@ -33,6 +33,8 @@ transition:
   freeze: true
 # 单个小游戏最长等多久（秒）：超时按“无人得分”进入下一局，防止卡死
 round-timeout-seconds: 600
+# 一局结束后先展示前三名多少秒，再进入下一局（0 = 立即进入）
+round-end-delay-seconds: 3
 
 # ---------- 星星 ----------
 stars:
@@ -208,6 +210,35 @@ games:
     max-players: 16
     join-command: 'arrowrain join'
     start-command: 'arrowrain start'
+  bombard:
+    display: 轰炸区
+    # 需要先建好海岛并配好场地；建好后在 /arcade menu 里启用
+    enabled: false
+    arena-aware: false
+    max-players: 16
+    join-command: 'bombard join'
+    start-command: 'bombard start'
+  redlight:
+    display: 一二三木头人
+    enabled: true
+    arena-aware: false
+    max-players: 16
+    join-command: 'redlight join'
+    start-command: 'redlight start'
+  seatgrab:
+    display: 抢位占座
+    enabled: false
+    arena-aware: false
+    max-players: 16
+    join-command: 'seatgrab join'
+    start-command: 'seatgrab start'
+  deathswap:
+    display: 死亡交换
+    enabled: true
+    arena-aware: false
+    max-players: 16
+    join-command: 'ds party join'
+    start-command: 'ds party start'
 
 # 配置版本（迁移用，不要手改）
 config-version: 1

@@ -274,6 +274,9 @@ public final class RegionEvents implements Listener {
      */
     @EventHandler(priority = EventPriority.LOWEST)
     public void onInteract(org.bukkit.event.player.PlayerInteractEvent event) {
+        if (com.hub.util.ReadyItems.handleInteract(event)) {
+            return;
+        }
         GameSession owner = ownerOfPlayer(event.getPlayer());
         if (owner == null) {
             // **公共区兜底**：建场工具这类"还没有对局"的交互，派给声明 wantsPublicEvents 的会话

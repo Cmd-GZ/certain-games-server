@@ -12,4 +12,5 @@ join:
 quit:
   # 玩家退出时是否播报
   enabled: true
+  # 转服（主城 NPC 切服）造成的退出不播报：HubNPC 会在切服前给玩家打标记，这里不用改
   message: "&c[-] %title%%player% &7离开了服务器 &8| &7在线: &f%online%"

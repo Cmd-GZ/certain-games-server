@@ -81,6 +81,7 @@ public final class SessionEvents implements Listener {
     public void onQuitSafetyNet(PlayerQuitEvent event) {
         Player p = event.getPlayer();
         UUID id = p.getUniqueId();
+        com.hub.util.ReadyItems.playerQuit(id);
         int depth = PlayerSessions.chainOf(id).size();
         if (depth == 0) {
             return;

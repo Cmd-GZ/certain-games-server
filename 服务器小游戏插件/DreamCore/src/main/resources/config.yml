@@ -1,0 +1,15 @@
+# DreamCore —— 梦核探索世界
+# 世界由自定义区块生成器实时生成；下面的 border-size 决定地图大小。
+# 320 = 20x20 区块；1600 = 100x100 区块。改大之后重新 /dream pregen 即可扩展。
+
+world-name: world_dream
+seed: 20261201
+
+# 世界边界边长（格）。必须是 32 的倍数（每个区块 16 格，半宽 = border-size / 32）。
+border-size: 320
+
+# 固定时间：0 午夜 / 6000 白天 / 12000 黄昏 / 18000 夜晚。
+fixed-time: 6000
+
+# 预生成每 tick 处理多少个区块；机器慢就调小。
+pregen-chunks-per-tick: 3

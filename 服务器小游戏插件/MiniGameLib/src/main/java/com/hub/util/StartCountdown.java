@@ -54,18 +54,6 @@ public final class StartCountdown {
     private final Set<String> finishing = new HashSet<>();
     private final Set<UUID> frozen = new HashSet<>();
 
-    /** 街机派对接管时置 true：所有游戏不再播自己的开局倒计时。 */
-    private static volatile boolean suppressed;
-
-    public static void setGloballySuppressed(boolean value) {
-        suppressed = value;
-    }
-
-    /** 街机派对是否正在接管（自带倒计时的游戏用它决定要不要直接开局）。 */
-    public static boolean isSuppressed() {
-        return suppressed;
-    }
-
     private static final class Job {
         BukkitTask task;
         int remaining;
@@ -138,7 +126,7 @@ public final class StartCountdown {
      * false = 倒计时刚结束（这次继续执行真正的开局逻辑）。
      */
     public boolean begin(String key, Collection<UUID> players, Runnable onFinish) {
-        if (suppressed) {
+        if (com.hub.room.GameDelegation.includesPlayers(players)) {
             return false;
         }
         if (!plugin.getConfig().getBoolean(PATH_ENABLED, true)) {

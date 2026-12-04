@@ -7,6 +7,7 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ThreadLocalRandom;
@@ -215,6 +216,41 @@ public final class KnockbackArena {
 
     public List<Location> getSpawns() {
         return spawns;
+    }
+
+    /** 开局分配用：去掉坐标重复的出生点并打乱顺序，保证同批玩家不撞点。 */
+    public List<Location> spawnPool() {
+        List<Location> unique = new ArrayList<>();
+        for (Location spawn : spawns) {
+            boolean duplicated = false;
+            for (Location kept : unique) {
+                if (sameSpot(kept, apply(spawn))) {
+                    duplicated = true;
+                    break;
+                }
+            }
+            if (!duplicated) {
+                Location resolved = apply(spawn);
+                if (resolved != null) {
+                    unique.add(resolved);
+                }
+            }
+        }
+        java.util.Collections.shuffle(unique);
+        if (unique.isEmpty() && getLobby() != null) {
+            unique.add(getLobby());
+        }
+        return unique;
+    }
+
+    private static boolean sameSpot(Location a, Location b) {
+        if (b == null || a.getWorld() == null || b.getWorld() == null
+                || !a.getWorld().getName().equals(b.getWorld().getName())) {
+            return false;
+        }
+        return Math.round(a.getX() * 100) == Math.round(b.getX() * 100)
+                && Math.round(a.getY() * 100) == Math.round(b.getY() * 100)
+                && Math.round(a.getZ() * 100) == Math.round(b.getZ() * 100);
     }
 
     public void addSpawn(Location loc) {

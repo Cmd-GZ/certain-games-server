@@ -3,6 +3,7 @@ package com.hub;
 import com.hub.data.PlayerStats;
 import com.hub.region.RegionRegistry;
 import com.hub.util.SetupMode;
+import com.hub.voice.VoiceChat;
 import org.bukkit.Bukkit;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -28,6 +29,7 @@ public class MiniGameLibPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onEnable() {
+        VoiceChat.init(this);
         getLogger().info("MiniGameLib 已启用（公共库：HubAPI / RegionRegistry / Failures / Chat / SetupMode / WaitCountdown / PlayerStats）。");
         // 唯一的玩家记录文件（各小游戏共用一个）：启动日志就是“线上有没有带对文件”的证据
         getLogger().info("玩家记录 " + PlayerStats.file().getPath() + " -> " + PlayerStats.summary());
@@ -70,5 +72,6 @@ public class MiniGameLibPlugin extends JavaPlugin implements Listener {
         RegionRegistry.clear();
         com.hub.session.Sessions.clear();
         com.hub.session.PlayerSessions.clear();
+        VoiceChat.shutdown();
     }
 }

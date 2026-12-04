@@ -605,12 +605,17 @@ public final class KnockbackManager {
         clearWindCharges();
         secondsLeft = gameSeconds();
         lastAmmoRefill = System.currentTimeMillis();
+        List<Location> spawnPool = arena.spawnPool();
+        int spawnIndex = 0;
         for (UUID id : playing) {
             Player p = Bukkit.getPlayer(id);
             if (p == null) {
                 continue;
             }
-            preparePlayer(p);
+            Location spawn = spawnPool.isEmpty()
+                    ? null
+                    : spawnPool.get(spawnIndex++ % spawnPool.size());
+            preparePlayer(p, spawn);
             HubAPI.setPlaying(id, GAME_NAME);
             HubAPI.setArenaSpectator(GAME_NAME, arenaLabel(), arena().center());
             Chat.title(p, "&b&l" + GAME_NAME, "&f把别人打下去，活到最后！", 2);
@@ -995,17 +1000,19 @@ public final class KnockbackManager {
     // ---------- 物品 ----------
 
     private void giveWaitItems(Player player) {
-        player.getInventory().setItem(returnSlot(), waitReturnItem());
+        if (!com.hub.room.GameDelegation.includesPlayer(player.getUniqueId())) {
+            player.getInventory().setItem(returnSlot(), waitReturnItem());
+        }
+        countdown.giveReadyItem(player);
         if (isAdmin(player)) {
             player.getInventory().setItem(startSlot(), waitStartItem());
         }
     }
 
-    private void preparePlayer(Player player) {
+    private void preparePlayer(Player player, Location spawn) {
         player.getInventory().clear();
         player.setGameMode(GameMode.SURVIVAL);
         resetPlayer(player);
-        Location spawn = arena.randomSpawn();
         if (spawn != null) {
             player.teleport(spawn);
         }

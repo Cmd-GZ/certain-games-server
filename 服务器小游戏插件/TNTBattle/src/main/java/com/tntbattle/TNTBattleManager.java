@@ -9,6 +9,7 @@ import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
 import com.hub.util.StartCountdown;
 import com.hub.util.WaitCountdown;
+import com.hub.voice.VoiceChat;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.Color;
@@ -117,6 +118,10 @@ public final class TNTBattleManager {
     private final Map<UUID, PlayerState> states = new LinkedHashMap<>();
     private final Map<UUID, String> names = new LinkedHashMap<>();
     private final Map<UUID, TNTBattleArena.Team> teams = new HashMap<>();
+    /** 语音：红/蓝队各自的隔离组 id；没装 Simple Voice Chat 时为空。 */
+    private final Map<TNTBattleArena.Team, UUID> voiceGroups = new HashMap<>();
+    /** 语音：已淘汰玩家的旁观组，避免死人跟活人说话。 */
+    private UUID voiceSpectatorGroup;
     private final Set<UUID> eliminated = new HashSet<>();
     private final Set<UUID> spawnedTnt = new HashSet<>();
     private final Map<UUID, Long> tntReadyAt = new HashMap<>();
@@ -650,6 +655,7 @@ public final class TNTBattleManager {
         core.unbind(id);
         names.remove(id);
         teams.remove(id);
+        VoiceChat.leave(id);
         eliminated.remove(id);
         tntReadyAt.remove(id);
         steakReadyAt.remove(id);
@@ -757,6 +763,7 @@ public final class TNTBattleManager {
             TNTBattleArena.Team team = (i % 2 == 0) ? TNTBattleArena.Team.RED : TNTBattleArena.Team.BLUE;
             teams.put(ids.get(i), team);
         }
+        startVoiceGroups();
 
         Map<TNTBattleArena.Team, Integer> spawnCursor = new HashMap<>();
         for (UUID id : ids) {
@@ -768,6 +775,7 @@ public final class TNTBattleManager {
             if (player != null && player.isOnline()) {
                 preparePlaying(player, team, arena.spawn(team, index));
             }
+            VoiceChat.join(id, voiceGroups.get(team));
         }
 
         broadcastGame("&c&l===== TNT 对战 开始 =====");
@@ -800,6 +808,54 @@ public final class TNTBattleManager {
             }
         }
         return sb.length() == 0 ? "&7(无)" : sb.toString();
+    }
+
+    /**
+     * 开局：每队一个隔离语音组（组内不受距离影响、也听不到对面队）。
+     * voice-chat.distance-based = true 时不建组，改回原版接近语音（受服务器距离衰减）；
+     * voice-chat.hear-eliminated = false 时另建一个「观众」组收容淘汰玩家。
+     */
+    private void startVoiceGroups() {
+        voiceGroups.clear();
+        voiceSpectatorGroup = null;
+        if (voiceDistanceBased()) {
+            return;
+        }
+        if (!plugin.getConfig().getBoolean("voice-chat.enabled", true) || !VoiceChat.available()) {
+            return;
+        }
+        for (TNTBattleArena.Team team : TNTBattleArena.Team.values()) {
+            UUID groupId = VoiceChat.createIsolatedGroup("TNT" + team.display() + "-" + arena.name());
+            if (groupId != null) {
+                voiceGroups.put(team, groupId);
+            }
+        }
+        if (!voiceHearEliminated()) {
+            voiceSpectatorGroup = VoiceChat.createIsolatedGroup("TNT观众-" + arena.name());
+        }
+    }
+
+    /** 队伍语音是否按原版距离衰减（true = 不建隔离组）。 */
+    private boolean voiceDistanceBased() {
+        return plugin.getConfig().getBoolean("voice-chat.distance-based", false);
+    }
+
+    /** 淘汰玩家是否留在本队语音组里（活人还能听见他们说话）。 */
+    private boolean voiceHearEliminated() {
+        return plugin.getConfig().getBoolean("voice-chat.hear-eliminated", true);
+    }
+
+    /** 结算：先把人放出组，再删组。 */
+    private void cleanupVoice() {
+        for (UUID id : new ArrayList<>(states.keySet())) {
+            VoiceChat.leave(id);
+        }
+        for (UUID groupId : voiceGroups.values()) {
+            VoiceChat.deleteGroup(groupId);
+        }
+        voiceGroups.clear();
+        VoiceChat.deleteGroup(voiceSpectatorGroup);
+        voiceSpectatorGroup = null;
     }
 
     private void prepareWaiting(Player player) {
@@ -1089,6 +1145,9 @@ public final class TNTBattleManager {
         changed |= setDefault("music.trigger-team-alive", 1);
         changed |= setDefault("music.tail-ticks", 20);
         changed |= setDefault("music.max-record-seconds", 600);
+        changed |= setDefault("voice-chat.enabled", true);
+        changed |= setDefault("voice-chat.distance-based", false);
+        changed |= setDefault("voice-chat.hear-eliminated", true);
         if (!plugin.getConfig().isConfigurationSection("wait-items")) {
             plugin.getConfig().set("wait-items.return.material", "CLOCK");
             plugin.getConfig().set("wait-items.return.name", "&a&l回主城 &7(右键)");
@@ -1290,6 +1349,7 @@ public final class TNTBattleManager {
                     waitingItem("wait-items.start", startKey, Material.PAPER,
                             "&a&l开始游戏 &7(右键)", List.of("&7点击立刻开始本局")));
         }
+        countdown.giveReadyItem(player);
     }
 
     /** 等待室的音符盒道具：默认关闭；右键只开启自己的背景音乐，不影响别人。 */
@@ -1425,6 +1485,35 @@ public final class TNTBattleManager {
 
     public void rememberBlock(Block block) {
         if (!arena.contains(block.getLocation())) {
+            return;
+        }
+        String key = block.getWorld().getName() + "," + block.getX() + "," + block.getY() + "," + block.getZ();
+        changedBlocks.putIfAbsent(key, block.getBlockData().clone());
+    }
+
+    /**
+     * 支撑方块被炸掉/挖掉时，贴在旁边的梯子、火把、告示牌等会自己掉落。
+     * 它们不在爆炸的破坏列表里，必须提前记下原始方块，否则结算时还原不回来。
+     */
+    public void rememberAdjacentAttachments(Block block) {
+        if (block == null) {
+            return;
+        }
+        World world = block.getWorld();
+        int x = block.getX();
+        int y = block.getY();
+        int z = block.getZ();
+        rememberAttachment(world.getBlockAt(x + 1, y, z));
+        rememberAttachment(world.getBlockAt(x - 1, y, z));
+        rememberAttachment(world.getBlockAt(x, y + 1, z));
+        rememberAttachment(world.getBlockAt(x, y - 1, z));
+        rememberAttachment(world.getBlockAt(x, y, z + 1));
+        rememberAttachment(world.getBlockAt(x, y, z - 1));
+    }
+
+    /** 只记需要支撑的非固体方块；液体和固体方块不会因为邻居消失而掉落。 */
+    private void rememberAttachment(Block block) {
+        if (block == null || block.getType().isAir() || block.getType().isSolid() || block.isLiquid()) {
             return;
         }
         String key = block.getWorld().getName() + "," + block.getX() + "," + block.getY() + "," + block.getZ();
@@ -2443,6 +2532,12 @@ public final class TNTBattleManager {
         specialReadyAt.remove(id);
         fallImmune.remove(id);
         clearTeamGlow(player);
+        // 淘汰后转旁观：默认留在本队语音组，活着的队友还能听见；关掉 hear-eliminated 才挪进观众组
+        if (voiceHearEliminated()) {
+            VoiceChat.join(id, voiceGroups.get(teams.get(id)));
+        } else {
+            VoiceChat.join(id, voiceSpectatorGroup);
+        }
         refreshTitle(player);
         // 旁观期间也保留无粒子夜视
         giveNightVision(player);
@@ -2641,6 +2736,7 @@ public final class TNTBattleManager {
     private void finishEnd() {
         restoring = true;
         music.stopPlayback();
+        cleanupVoice();
         removeTnt();
         restoreChangedBlocks();
         for (UUID id : new ArrayList<>(states.keySet())) {

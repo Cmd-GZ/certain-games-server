@@ -19,12 +19,18 @@
 - **1.3.9 修复**：
   - 有些小游戏上报结果后还会**延迟 teleportToLobby**，回城会触发所有游戏的 lobby 回调，把已经加入下一局等待区的玩家踢掉 → 派对误判「没人/没回报」跳过下一局。现在**每局 `start-command` 前重新 join 一次**，并在派对进行中**拦截小游戏发起的回城传送**（玩家主动 `/hub` 不受影响）。
   - 派对进行中玩家 `/hub`（或右键回城道具）现在会**退出整个派对**，不再只是退出当前小游戏、随后又被传送到下一局场地。
+- **1.3.16 观战与播报**：
+  - 派对拉人进迷你小游戏时**不再全服播报「某某加入了游戏」**（HubCore 的 `announceJoin` 查 `ArcadeBridge.isInRound` 跳过）；玩家自己在等待室 `/arcade join` 仍会播报。
+  - **超员观战者整场派对保持旁观模式**：局间不再被切回生存，下一局开始后由 `syncPartySpectators` 送到当前小游戏的观战落点；单场游戏（记忆翻牌 / One Shot 等）用空场地名取整场落点，并每秒重试最多 10 秒等小游戏上报。
+  - **主城观战者跟着派对换局**：观战的是派对当前这一局的小游戏时，该局结束后改挂到「街机派对」观战点（`ArcadeBridge` 新增 `isPartyRunning/currentGameDisplay/partyGameName/partyArenaName`），不会送回大厅。
+  - **局间展示 3 秒**：新增 `round-end-delay-seconds`（默认 3），一局结束先播完前三名，隔 3 秒再进下一局过渡；0 = 立即进入。
 - **命令**：
   - 玩家：`/arcade join`、`leave`、`list`、`stars [玩家]`
   - OP：`menu`（设置菜单）、**`flow <party|single> [小游戏key|-]`**（编排属性）、`start`、`stop`、`setlobby`、`setaudience`、`setpodium <first|second|third>`、**`addfirework`**（把脚下这格设为烟花发射点，可多次添加）、`clearfireworks`、`fireworks`（查看已配置的点）、`save`、`reload`
 - **设置菜单**（`/arcade menu`，管理员；也可以挂在 Hub 菜单里）：
-  - 每局小游戏个数、派对最多玩家、过渡准备时间：左键 +1 / 右键 -1（Shift = ±5）
-  - 每个小游戏一格：点击启用/禁用；显示房间上限与 join/start 命令
+  - 第 1 行：每局小游戏个数、派对最多玩家、过渡准备时间：左键 +1 / 右键 -1（Shift = ±5）；最右是关闭
+  - 中间 4 行：小游戏网格，**每页 36 个**；每个小游戏一格，点击启用/禁用，显示房间上限与 join/start 命令
+  - 最下一行：`← 上一页` / 页码（第 x/y 页、共 N 个小游戏）/ `下一页 →`；到头的箭头变灰、点了不生效
   - 改动立刻写回 `config.yml`
 - **配置**：`server/plugins/ArcadeParty/config.yml`
   - `flow`（`party`/`single`）/ `flow-game`（只玩哪个小游戏）
@@ -38,7 +44,7 @@
   - `scoreboard.enabled/title/line`
   - `games.<key>`：`display` / `enabled` / `arena-aware` / `max-players` / `join-command` / `start-command`
   - **多场地游戏**：`arena-aware: true` 时命令里写 `{arena}`（如 `dig join {arena}` / `dig start {arena}`）；派对会自动查主城登记的空场（状态为等待中）并替换。**抽到的游戏如果当时没有空场，会从本局清单里去掉并换下一个**，不会把带 `{arena}` 的命令空跑；开局前也会再检查一次。
-- **已接入的小游戏**（会通过 `ArcadeBridge` 回报前三名）：`digtobottom`（一掘到底）、`anvilbattle`（铁砧掘战）、`animalslaughter`（动物屠宰）、`snakeparty`（蛇行派对）、`hotpotato`（烫手山芋）、`tntrun`（雪塔大作战）、`colorparty`（色盲派对）、`grouprace`（群友竞速）、`knockback`（击退大战）、`landclaim`（占地风云1）、`jumpfill`（花落水家）、`memoryflip`（记忆翻牌）、`hillking`（高台之王）、`oneshot`（One Shot）、`firejumper`（跃火者）、`arrowrain`（万箭齐发）。
+- **已接入的小游戏**（会通过 `ArcadeBridge` 回报前三名）：`digtobottom`（一掘到底）、`anvilbattle`（铁砧掘战）、`animalslaughter`（动物屠宰）、`snakeparty`（蛇行派对）、`hotpotato`（烫手山芋）、`tntrun`（雪塔大作战）、`colorparty`（色盲派对）、`grouprace`（群友竞速）、`knockback`（击退大战）、`landclaim`（占地风云1）、`jumpfill`（花落水家）、`memoryflip`（记忆翻牌）、`hillking`（高台之王）、`oneshot`（One Shot）、`firejumper`（跃火者）、`arrowrain`（万箭齐发）、`bombard`（轰炸区）、`redlight`（一二三木头人）、`seatgrab`（抢位占座）。
 - **接入一个新小游戏**：
   1. 在它的结算处（算好前三名之后）调用
      `com.hub.api.ArcadeBridge.report("<key>", firsts, seconds, thirds);`
@@ -55,8 +61,12 @@
   - **`stop` 不颁奖**：管理员中止是直接回大厅；正常打完才有颁奖与烟花。
   - **派对进行中所有游戏自带的开局倒计时会被关掉**（`StartCountdown` 全局抑制；AnimalSlaughter / SnakeParty 用的是自带倒计时，会读 `StartCountdown.isSuppressed()` 直接开局），避免派对过渡计时之后又等 3 秒。
   - **对局中玩家回主城不会退出派对**：小游戏结算会把人 `HubAPI.teleportToLobby` 传回主城，派对只在 `WAITING` 阶段响应 lobby handler；对局/过渡/颁奖阶段的回城传送会被忽略（要退出请用等待室床或 `/arcade leave`）。
+  - **换局前强制归零玩家状态**（1.3.13）：进下一局 `join` 之前统一 `normalizePlayer`——旁观/创造模式改回生存、`setInvisible(false)`、去发光、关飞行、恢复碰撞。小游戏会把淘汰者切成旁观模式（万箭齐发、色盲派对等），不清掉就会带进下一局，表现是「除了上一局赢家以外的人全都隐身」。
+  - **换局前补回派对归属**（1.3.14）：小游戏结算会 `HubAPI.clearGame(id)`，把「这个人在街机派对里」的信息清掉；派对在每次过渡 `join` 前重新 `HubAPI.setPlaying(id, 街机派对)`，下一个游戏（例如轰炸区）才认得出这是派对的对局，不会结算时自己把人送回大厅。
+  - **过渡/颁奖计时不会再被异常卡死**（1.3.15）：过渡计时任务改成**在任何 `join`/传送之前**挂上（`beginTransition` 先 `cancelTransition()`，防止旧任务按 `state` 把新任务 cancel 掉），`startRound` 的守护/超时任务也提到 `dispatchCommand(start)` 之前——小游戏的开局处理器一抛异常，本局照样会被推进。颁奖 Tick 整段包了 try/catch，出错直接 `endParty`。这两处正是「所有人能转头、走不动」的冻结来源：`state` 一旦卡在 `TRANSITION`（或前三名卡在 `podiumFrozen`），冻结就永远不解。
   - **Hub 菜单入口**：先在产品目录的 HubCore `games` 段加 `name: 街机派对 / icon: FIREWORK_ROCKET / color: 'e' / command: arcade join / join-prefix: arcade join`，再用 `/hub menu set <槽位> FIREWORK_ROCKET game:街机派对 &e&l街机派对`；管理员菜单可直接用 `/arcade menu`，要挂到 Hub 菜单就再加一个动作 `cmd arcade menu` 的物品。
 - **验证**：
+  - 在**别的游戏**的等待室右键退出床/开始纸：本插件不应有任何反应、不刷「你不在此派对中」（右键处理先查 `isInParty`；回主城时钟不受影响）。
   1. `/arcade list` 看到等待区已配置、4 个小游戏启用；`/arcade menu` 能打开并改数值。
   2. 2 人 `/arcade join` → OP 右键开始纸：进入准备阶段，右侧显示星星榜，15 秒后自动开局。
   3. 一局小游戏结束 → 播报前三名带 ★，星星累加；过渡阶段计分板更新。

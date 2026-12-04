@@ -172,6 +172,7 @@ final class TNTBattleSession extends GameSession {
         e.blockList().removeIf(block -> !manager.insideArena(block));
         for (org.bukkit.block.Block block : e.blockList()) {
             manager.rememberBlock(block);
+            manager.rememberAdjacentAttachments(block);
         }
         sweepWool(e.getLocation());
                 return;
@@ -184,6 +185,7 @@ final class TNTBattleSession extends GameSession {
         e.blockList().removeIf(block -> !manager.insideArena(block));
         for (org.bukkit.block.Block block : e.blockList()) {
             manager.rememberBlock(block);
+            manager.rememberAdjacentAttachments(block);
         }
         sweepWool(e.getBlock().getLocation());
                 return;
@@ -248,6 +250,7 @@ final class TNTBattleSession extends GameSession {
             return;
         }
         manager.rememberBlock(block);
+        manager.rememberAdjacentAttachments(block);
         // 羊毛正常掉落，玻璃类破坏不掉落
         e.setDropItems(wool);
         // 建筑猜猜乐对所有非 OP 玩家的方块破坏做了全局拦截，这里对场地内的羊毛/玻璃放行
