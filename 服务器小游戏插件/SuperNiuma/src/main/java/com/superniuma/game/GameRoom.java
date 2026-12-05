@@ -2,6 +2,9 @@ package com.superniuma.game;
 
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
+import com.hub.room.RoomContext;
+import com.hub.room.RoomManager.Room;
+import com.hub.session.EndReason;
 import com.hub.util.Chat;
 import com.superniuma.Msg;
 import com.superniuma.SuperNiumaPlugin;
@@ -31,7 +34,6 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
-import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.Team;
 
@@ -55,10 +57,13 @@ public final class GameRoom {
         WAITING, SELECTING, PLACING, OBSERVING, STARTING, RUNNING, SCORING, ENDED
     }
 
+    public static final String GAME_KEY = "superniuma";
     public static final String GAME_NAME = "超级牛马";
 
     private final SuperNiumaPlugin plugin;
     private final String id;
+    private final Room instance;
+    private final SuperNiumaSession gameSession;
     private final Arena arena;
     private final GameMode mode;
     private final int teamCount;
@@ -92,7 +97,6 @@ public final class GameRoom {
 
     private Scoreboard scoreboard;
     private Team noCollision;
-    private BukkitTask task;
     private BossBar bossBar;
     private Phase bossBarPhase;
     private int bossBarTotalTicks = -1;
@@ -109,12 +113,12 @@ public final class GameRoom {
     private RoundData roundData = new RoundData();
     private double lastClearRate = 1.0;
     private UUID host;
-    private boolean ending;
 
-    public GameRoom(SuperNiumaPlugin plugin, String id, Arena arena, GameMode mode, int teamCount,
-                    int winScore, int maxRounds, int maxPlayers, Player host) {
+    GameRoom(SuperNiumaPlugin plugin, String id, Room instance, Arena arena, GameMode mode,
+             int teamCount, int winScore, int maxRounds, int maxPlayers, Player host) {
         this.plugin = plugin;
         this.id = id;
+        this.instance = instance;
         this.arena = arena;
         this.mode = mode;
         this.teamCount = Math.max(1, Math.min(4, teamCount));
@@ -127,8 +131,15 @@ public final class GameRoom {
                 teams.put(team.id(), team);
             }
         }
-        addParticipant(host);
-        this.task = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+        gameSession = new SuperNiumaSession(plugin, this, instance.roomId);
+    }
+
+    SuperNiumaSession gameSession() {
+        return gameSession;
+    }
+
+    void beginTicking() {
+        gameSession.beginTicking(this::tick);
     }
 
     // ---------- 基本信息 ----------
@@ -266,11 +277,18 @@ public final class GameRoom {
 
     // ---------- 加入 / 离开 ----------
 
-    public boolean addParticipant(Player player) {
-        if (phase == Phase.ENDED || participants.size() >= maxPlayers) {
+    boolean addParticipant(Player player) {
+        Participant existing = participant(player);
+        if (phase == Phase.ENDED || (existing == null && participants.size() >= maxPlayers)) {
             return false;
         }
-        Participant existing = participant(player);
+        if (gameSession.has(player.getUniqueId())) {
+            return true;
+        }
+        if (!gameSession.join(player)) {
+            return false;
+        }
+        RoomContext.bindPlayer(player.getUniqueId(), instance);
         if (existing != null) {
             return rejoin(player, existing);
         }
@@ -303,9 +321,6 @@ public final class GameRoom {
 
     /** 断线重连：沿用原来的分数和回合状态，直接回到当前环节。 */
     private boolean rejoin(Player player, Participant participant) {
-        if (phase == Phase.ENDED) {
-            return false;
-        }
         saveInventory(player);
         setupCollisionBoard(player);
         HubAPI.setGame(player.getUniqueId(), GAME_NAME);
@@ -465,7 +480,7 @@ public final class GameRoom {
         }
         HubAPI.clearGame(player.getUniqueId());
         if (host.equals(player.getUniqueId())) {
-            Player next = firstOnlineParticipant();
+            Player next = firstOnlineParticipant(player.getUniqueId());
             if (next != null) {
                 host = next.getUniqueId();
                 broadcast("&e房主已转移给 " + next.getName() + "。");
@@ -476,10 +491,10 @@ public final class GameRoom {
         return true;
     }
 
-    private Player firstOnlineParticipant() {
+    private Player firstOnlineParticipant(UUID departing) {
         for (Participant participant : participants) {
             Player player = Bukkit.getPlayer(participant.uuid());
-            if (player != null) {
+            if (player != null && player.isOnline() && !departing.equals(participant.uuid())) {
                 return player;
             }
         }
@@ -514,7 +529,7 @@ public final class GameRoom {
         return best;
     }
 
-    public void removeParticipant(Player player) {
+    private void removeParticipant(Player player) {
         Participant participant = participant(player);
         if (participant == null) {
             return;
@@ -543,8 +558,7 @@ public final class GameRoom {
         }
         HubAPI.clearGame(player.getUniqueId());
         if (participants.isEmpty()) {
-            cleanup();
-            plugin.rooms().removeRoom(this);
+            gameSession.end(EndReason.ABORT);
             return;
         }
         if (host.equals(player.getUniqueId())) {
@@ -568,12 +582,13 @@ public final class GameRoom {
 
     // ---------- 开局 ----------
 
-    public boolean startGame(Player starter) {
+    public boolean startGame(org.bukkit.command.CommandSender starter) {
         if (phase != Phase.WAITING) {
             Msg.send(starter, "&c房间已经开始了。");
             return false;
         }
-        if (!starter.getUniqueId().equals(host) && !starter.hasPermission("sn.admin")) {
+        if (starter instanceof Player player
+                && !player.getUniqueId().equals(host) && !player.hasPermission("sn.admin")) {
             Msg.send(starter, "&c只有房主或管理员能开始游戏。");
             return false;
         }
@@ -606,6 +621,10 @@ public final class GameRoom {
             broadcast("&c人数不足，已取消开局。");
             return;
         }
+        gameSession.start();
+    }
+
+    void startRounds() {
         assignTeamsBalanced();
         round = 0;
         startRound();
@@ -825,11 +844,7 @@ public final class GameRoom {
 
     public void refreshSelectionMenus() {
         for (Player player : onlinePlayers()) {
-            if (player.getOpenInventory().getTopInventory().getHolder()
-                    instanceof com.superniuma.menu.MenuHolder holder
-                    && holder.type() == com.superniuma.menu.MenuHolder.Type.SELECT) {
-                SelectMechanismMenu.refresh(plugin, this, player);
-            }
+            SelectMechanismMenu.refresh(this, player);
         }
     }
 
@@ -1504,43 +1519,39 @@ public final class GameRoom {
     }
 
     private void endGame(List<Participant> winners) {
-        phase = Phase.ENDED;
         String names = winners.stream().map(Participant::name).reduce((a, b) -> a + "、" + b).orElse("?");
         broadcast("");
         broadcast("&6&l游戏结束！冠军：" + names);
         for (Player player : onlinePlayers()) {
             player.playSound(player.getLocation(), Sound.UI_TOAST_CHALLENGE_COMPLETE, 1.0f, 1.0f);
         }
-        cleanup();
-        plugin.rooms().removeRoom(this);
+        gameSession.end(EndReason.ROUND_END);
     }
 
     private void abort(String reason) {
         broadcast("&c" + reason);
-        cleanup();
-        plugin.rooms().removeRoom(this);
+        gameSession.end(EndReason.ABORT);
     }
 
-    public void leave(Player player, boolean toLobby) {
+    void leave(Player player, boolean toLobby) {
         removeParticipant(player);
+        detach(player);
         if (toLobby && player.isOnline()) {
             HubAPI.teleportToLobby(player);
         }
     }
 
-    /** 移除机关、还原方块、恢复玩家状态。可重复调用。 */
-    public void cleanup() {
-        if (ending) {
-            return;
-        }
-        ending = true;
+    void detach(Player player) {
+        gameSession.clearInputs(player.getUniqueId());
+        RoomContext.clearPlayer(player.getUniqueId());
+        gameSession.leave(player);
+    }
+
+    /** 唯一的收场回调。框架随后回收实例世界。 */
+    void cleanup() {
         phase = Phase.ENDED;
         plugin.startCountdown().cancel("room:" + id);
         hideBossBar();
-        if (task != null) {
-            task.cancel();
-            task = null;
-        }
         for (PlacementSession session : sessions.values()) {
             plugin.mechanismManager().clearPreview(session);
         }
@@ -1550,8 +1561,10 @@ public final class GameRoom {
         awayParticipants.clear();
         for (Participant participant : new ArrayList<>(participants)) {
             Player player = Bukkit.getPlayer(participant.uuid());
-            if (player != null) {
+            if (player != null && savedInventory.containsKey(participant.uuid())) {
+                RoomContext.clearPlayer(participant.uuid());
                 player.closeInventory();
+                plugin.mechanismManager().clearPlayerEffects(player);
                 restore(player);
                 HubAPI.clearGame(player.getUniqueId());
                 if (player.isOnline()) {
@@ -1559,11 +1572,17 @@ public final class GameRoom {
                 }
             }
         }
-        updateArenaStatus();
+        participants.clear();
+        RoomContext.pushRoom(instance.roomId);
+        try {
+            HubAPI.removeArena(GAME_NAME, arena.getName());
+        } finally {
+            RoomContext.popRoom();
+        }
     }
 
     public void shutdown() {
-        cleanup();
+        gameSession.end(EndReason.ADMIN_STOP);
     }
 
     private void restore(Player player) {
@@ -1716,14 +1735,16 @@ public final class GameRoom {
     // ---------- 状态 ----------
 
     public void updateArenaStatus() {
-        if (arena == null) {
-            return;
-        }
         GameState state = phase == Phase.WAITING ? GameState.WAITING : GameState.PLAYING;
         String extra = phase == Phase.WAITING
                 ? null
                 : "第 " + Math.max(1, round) + "/" + maxRounds + " 回合";
-        HubAPI.setArena(GAME_NAME, arena.getName(), state, participants.size(), extra);
+        RoomContext.pushRoom(instance.roomId);
+        try {
+            HubAPI.setArena(GAME_NAME, arena.getName(), state, participants.size(), extra);
+        } finally {
+            RoomContext.popRoom();
+        }
     }
 
     public String statusText() {
@@ -1746,7 +1767,7 @@ public final class GameRoom {
     // ---------- 心跳 ----------
 
     private void tick() {
-        if (ending) {
+        if (phase == Phase.ENDED) {
             return;
         }
         if (phase != Phase.WAITING && onlinePlayers().isEmpty()) {
@@ -1754,11 +1775,10 @@ public final class GameRoom {
             if (++emptyTicks >= secondsToTicks(
                     plugin.getConfig().getInt("room.empty-grace-seconds", 120))) {
                 abort("所有玩家都已离线，房间已关闭。");
-                return;
             }
-        } else {
-            emptyTicks = 0;
+            return;
         }
+        emptyTicks = 0;
         tickPhase();
         updateBossBar();
     }

@@ -1,13 +1,10 @@
 package com.superniuma;
 
 import com.superniuma.arena.ArenaManager;
-import com.superniuma.arena.RoomCopyManager;
 import com.superniuma.command.SnCommand;
 import com.superniuma.game.RoomManager;
-import com.superniuma.listener.GameListener;
 import com.superniuma.mechanism.MechanismManager;
 import com.superniuma.mechanism.MechanismRegistry;
-import com.superniuma.menu.MenuListener;
 import com.hub.util.StartCountdown;
 import org.bukkit.NamespacedKey;
 import org.bukkit.command.PluginCommand;
@@ -19,7 +16,6 @@ import java.io.File;
 public final class SuperNiumaPlugin extends JavaPlugin {
 
     private ArenaManager arenas;
-    private RoomCopyManager copies;
     private MechanismRegistry mechanisms;
     private MechanismManager mechanismManager;
     private RoomManager rooms;
@@ -42,9 +38,6 @@ public final class SuperNiumaPlugin extends JavaPlugin {
         arenas = new ArenaManager(this);
         arenas.load();
 
-        copies = new RoomCopyManager(this);
-        copies.load();
-
         mechanisms = new MechanismRegistry(this);
         mechanisms.load();
 
@@ -58,9 +51,6 @@ public final class SuperNiumaPlugin extends JavaPlugin {
             command.setExecutor(executor);
             command.setTabCompleter(executor);
         }
-
-        getServer().getPluginManager().registerEvents(new GameListener(this), this);
-        getServer().getPluginManager().registerEvents(new MenuListener(this), this);
 
         // 掉线重连的玩家登录时主城也会发一次"回主城"：保留席位的那次交给重连流程。
         com.hub.api.HubAPI.registerLobbyHandler(player -> {
@@ -83,17 +73,10 @@ public final class SuperNiumaPlugin extends JavaPlugin {
         if (mechanismManager != null) {
             mechanismManager.shutdown();
         }
-        if (arenas != null) {
-            arenas.save();
-        }
     }
 
     public ArenaManager arenas() {
         return arenas;
-    }
-
-    public RoomCopyManager copies() {
-        return copies;
     }
 
     public MechanismRegistry mechanisms() {

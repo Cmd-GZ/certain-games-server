@@ -3,7 +3,7 @@ package com.superniuma.menu;
 import com.superniuma.Msg;
 import com.superniuma.SuperNiumaPlugin;
 import com.superniuma.arena.Arena;
-import com.superniuma.arena.RoomCopyManager;
+import com.superniuma.game.RoomManager.CreateException;
 import com.superniuma.game.GameMode;
 import com.superniuma.game.GameRoom;
 import org.bukkit.Bukkit;
@@ -57,7 +57,7 @@ public final class CreateRoomMenu {
             RoomMenu.open(plugin, player);
             return;
         }
-        MenuHolder holder = new MenuHolder(MenuHolder.Type.CREATE);
+        MenuHolder holder = new MenuHolder(plugin, MenuHolder.Type.CREATE);
         Inventory inventory = Bukkit.createInventory(holder, 27, Msg.c("&e创建房间 - " + draft.arena.getName()));
         holder.setInventory(inventory);
 
@@ -143,7 +143,7 @@ public final class CreateRoomMenu {
         try {
             room = plugin.rooms().create(draft.arena, draft.mode, draft.teamCount,
                     draft.winScore, draft.maxRounds, player);
-        } catch (RoomCopyManager.CopyException ex) {
+        } catch (CreateException ex) {
             Msg.send(player, "&c无法创建房间副本：" + ex.getMessage());
             return;
         }

@@ -1,9 +1,10 @@
 package com.superniuma.command;
 
+import com.hub.room.RoomContext;
 import com.superniuma.Msg;
 import com.superniuma.SuperNiumaPlugin;
 import com.superniuma.arena.Arena;
-import com.superniuma.arena.RoomCopyManager;
+import com.superniuma.game.RoomManager.CreateException;
 import com.superniuma.game.GameMode;
 import com.superniuma.game.GameRoom;
 import com.superniuma.menu.RoomMenu;
@@ -60,16 +61,12 @@ public final class SnCommand implements CommandExecutor, TabCompleter {
                 Msg.send(player, "&7已离开房间。");
             }
             case "start" -> {
-                if (!(sender instanceof Player player)) {
-                    Msg.send(sender, "&c只有玩家能开始游戏。");
-                    return true;
-                }
-                GameRoom room = plugin.rooms().roomOf(player);
+                GameRoom room = commandRoom(sender);
                 if (room == null) {
-                    Msg.send(player, "&c你不在任何房间里。");
-                    return true;
+                    Msg.send(sender, "&c没有可开始的房间。");
+                } else {
+                    room.startGame(sender);
                 }
-                room.startGame(player);
             }
             case "stop" -> stop(sender);
             case "list" -> list(sender);
@@ -125,7 +122,7 @@ public final class SnCommand implements CommandExecutor, TabCompleter {
         GameRoom room;
         try {
             room = plugin.rooms().create(arena, mode, teams, win, rounds, player);
-        } catch (RoomCopyManager.CopyException ex) {
+        } catch (CreateException ex) {
             Msg.send(player, "&c无法创建房间副本：" + ex.getMessage());
             return;
         }
@@ -142,27 +139,23 @@ public final class SnCommand implements CommandExecutor, TabCompleter {
             Msg.send(player, "&c用法：/sn join <房间号>");
             return;
         }
-        GameRoom room = plugin.rooms().byId(args[1]);
-        if (room == null) {
-            Msg.send(player, "&c房间不存在或已结束：&e" + args[1]
-                    + "&c。这里要填 /sn create 返回的 4 位房间号，不是地图名；用 /sn list 查看当前房间。");
+        if (!plugin.rooms().join(args[1], player)) {
+            Msg.send(player, "&c加入失败。请检查房间是否仍可加入，以及你是否还在另一局游戏。");
             return;
         }
-        GameRoom current = plugin.rooms().roomOf(player);
-        if (current != null && current != room) {
-            Msg.send(player, "&c你已经在一个房间里了。");
-            return;
-        }
-        if (!plugin.rooms().join(room.id(), player)) {
-            Msg.send(player, "&c加入失败（房间已结束或已满）。");
-            return;
-        }
+        GameRoom room = plugin.rooms().roomOf(player);
         Msg.send(player, "&a已加入房间 &e" + room.id() + "&a。");
+    }
+
+    private GameRoom commandRoom(CommandSender sender) {
+        return sender instanceof Player player
+                ? plugin.rooms().roomOf(player)
+                : plugin.rooms().byId(RoomContext.currentRoomId());
     }
 
     private void stop(CommandSender sender) {
         Player player = sender instanceof Player p ? p : null;
-        GameRoom room = player == null ? null : plugin.rooms().roomOf(player);
+        GameRoom room = commandRoom(sender);
         if (room == null) {
             Msg.send(sender, "&c没有可停止的房间。");
             return;
@@ -173,7 +166,6 @@ public final class SnCommand implements CommandExecutor, TabCompleter {
             return;
         }
         room.shutdown();
-        plugin.rooms().removeRoom(room);
         Msg.send(sender, "&7房间已停止并还原场地。");
     }
 
@@ -230,7 +222,7 @@ public final class SnCommand implements CommandExecutor, TabCompleter {
                 for (Arena arena : plugin.arenas().all()) {
                     Msg.raw(sender, "&f" + arena.getName() + " &7- " + arena.getWorldName()
                             + (arena.isReady() ? " &a✓" : " &c未完成")
-                            + " &7副本 " + plugin.copies().activeCount(arena.getName()));
+                            + " &7副本 " + plugin.rooms().activeCount(arena.getName()));
                 }
             }
             case "create" -> {
@@ -274,8 +266,7 @@ public final class SnCommand implements CommandExecutor, TabCompleter {
                     Msg.raw(sender, "&7蓝本大小：" + sizeX + "×" + sizeY + "×" + sizeZ
                             + "（" + ((long) sizeX * sizeY * sizeZ) + " 格）");
                 }
-                Msg.raw(sender, "&7副本世界：" + plugin.copies().worldName()
-                        + "&7，当前副本：" + plugin.copies().activeCount(arena.getName()));
+                Msg.raw(sender, "&7当前房间：" + plugin.rooms().activeCount(arena.getName()));
                 Msg.raw(sender, "&7终点范围：" + fmt(arena.getFinishMin()) + " ~ " + fmt(arena.getFinishMax()));
                 Msg.raw(sender, "&7虚空高度：" + arena.getVoidY());
                 Msg.raw(sender, arena.isReady() ? "&a状态：可用" : "&c状态：配置不完整");

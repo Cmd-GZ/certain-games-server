@@ -8,7 +8,7 @@
 它能做的事很有限，但够用：
   * 按真实协议登录（离线模式，无加密），停在某个点不动；
   * 应答 keep-alive / ping（不然 30 秒被踢）；
-  * 按时间表发聊天命令或选择快捷栏格子（如 `arcade join;12:@slot=9`）。
+  * 按时间表发聊天命令、选择快捷栏格子或重连（如 `arcade join;12:@slot=9;5:@reconnect`）。
 
 协议号/包 ID 不是猜的：从 `server.jar` 里 `net/minecraft/network/protocol/**` 的
 `*Protocols.class` 按注册顺序读出来（见 AGENTS.md 硬规则第 6 条"机制不确定就读字节码"）。
@@ -103,11 +103,14 @@ SB_CFG_ACCEPT_CODE_OF_CONDUCT = 0x09
 CB_PLAY_DISCONNECT = 0x20
 CB_PLAY_KEEPALIVE = 0x2C
 CB_PLAY_PING = 0x3D
+CB_PLAY_PLAYER_POSITION = 0x48
 CB_PLAY_START_CONFIGURATION = 0x76
 # 游戏阶段 客户端 → 服务端
+SB_PLAY_ACCEPT_TELEPORTATION = 0x00
 SB_PLAY_CHAT_COMMAND = 0x07
 SB_PLAY_CONFIG_ACK = 0x10
 SB_PLAY_KEEPALIVE = 0x1C
+SB_PLAY_MOVE_PLAYER_POS = 0x1E
 SB_PLAY_PONG = 0x2D
 SB_PLAY_SET_CARRIED_ITEM = 0x35
 
@@ -413,6 +416,9 @@ class Bot:
             self.conn.send(SB_PLAY_KEEPALIVE, payload[:8])
         elif pid == CB_PLAY_PING:
             self.conn.send(SB_PLAY_PONG, payload[:4])
+        elif pid == CB_PLAY_PLAYER_POSITION:
+            teleport_id, _ = read_varint(payload)
+            self.conn.send(SB_PLAY_ACCEPT_TELEPORTATION, write_varint(teleport_id))
         elif pid == CB_PLAY_START_CONFIGURATION:
             self.conn.send(SB_PLAY_CONFIG_ACK)      # SERVERBOUND_CONFIGURATION_ACKNOWLEDGED
             self.state = STATE_CONFIG
@@ -431,6 +437,10 @@ class Bot:
     def select_hotbar(self, slot):
         self.conn.send(SB_PLAY_SET_CARRIED_ITEM, struct.pack(">h", slot - 1))
         log(f"[{self.name}] 选中快捷栏第 {slot} 格")
+
+    def move(self, coordinates):
+        self.conn.send(SB_PLAY_MOVE_PLAYER_POS, struct.pack(">dddB", *coordinates, 1))
+        log(f"[{self.name}] 移动到 {coordinates}")
 
 
 # ---------------- 就绪闸门 ----------------
@@ -490,6 +500,15 @@ def run_schedule(args, bot, t0, actions):
             action = actions[idx][1]
             if action.startswith("@slot="):
                 bot.select_hotbar(int(action.removeprefix("@slot=")))
+            elif action.startswith("@move="):
+                bot.move(tuple(map(float, action.removeprefix("@move=").split(","))))
+            elif action == "@reconnect":
+                log(f"[{bot.name}] 按脚本断线重连")
+                bot.close()
+                time.sleep(args.retry_gap)
+                bot.open()
+                bot.login(args.login_stall)
+                log(f"[{bot.name}] 重连后进入游戏阶段")
             else:
                 bot.send_command(action)
             idx += 1
@@ -669,6 +688,9 @@ def main():
             if item:
                 if item.startswith("@slot=") and not re.fullmatch(r"@slot=[1-9]", item):
                     ap.error("快捷栏格子必须写成 @slot=1 到 @slot=9")
+                if item.startswith("@move=") and not re.fullmatch(
+                        r"@move=-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?", item):
+                    ap.error("移动坐标必须写成 @move=x,y,z")
                 commands.append((delay, item))
         out = []
         offset = args.delay

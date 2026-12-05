@@ -7,7 +7,7 @@ import org.bukkit.World;
 public final class Arena {
 
     private final String name;
-    private String worldName;
+    private final String worldName;
     private Location spawn;
     private Location start;
     private Location buildMin;
@@ -30,17 +30,9 @@ public final class Arena {
         return worldName;
     }
 
-    public void setWorldName(String worldName) {
-        this.worldName = worldName;
-    }
-
-    public World getWorld() {
-        return worldName == null ? null : org.bukkit.Bukkit.getWorld(worldName);
-    }
 
     public boolean isReady() {
-        return getWorld() != null && spawn != null && start != null
-                && buildMin != null && buildMax != null
+        return spawn != null && start != null && buildMin != null && buildMax != null
                 && finishMin != null && finishMax != null;
     }
 
@@ -90,29 +82,24 @@ public final class Arena {
         return voidY;
     }
 
-    /** 生成同一张蓝本在目标世界里的副本：所有坐标平移，名字保持不变。 */
-    public Arena translated(World target, int dx, int dy, int dz) {
+    /** 把地图坐标绑定到当前房间的模板副本。 */
+    public Arena inWorld(World target) {
         Arena out = new Arena(name, target.getName());
-        out.spawn = shift(spawn, target, dx, dy, dz);
-        out.start = shift(start, target, dx, dy, dz);
-        out.buildMin = shift(buildMin, target, dx, dy, dz);
-        out.buildMax = shift(buildMax, target, dx, dy, dz);
-        out.finishMin = shift(finishMin, target, dx, dy, dz);
-        out.finishMax = shift(finishMax, target, dx, dy, dz);
-        out.voidY = voidY + dy;
+        out.spawn = inWorld(spawn, target);
+        out.start = inWorld(start, target);
+        out.buildMin = inWorld(buildMin, target);
+        out.buildMax = inWorld(buildMax, target);
+        out.finishMin = inWorld(finishMin, target);
+        out.finishMax = inWorld(finishMax, target);
+        out.voidY = voidY;
         return out;
     }
 
-    private static Location shift(Location loc, World target, int dx, int dy, int dz) {
+    private static Location inWorld(Location loc, World target) {
         if (loc == null) {
             return null;
         }
-        Location out = loc.clone();
-        out.setWorld(target);
-        out.setX(out.getX() + dx);
-        out.setY(out.getY() + dy);
-        out.setZ(out.getZ() + dz);
-        return out;
+        return new Location(target, loc.getX(), loc.getY(), loc.getZ(), loc.getYaw(), loc.getPitch());
     }
 
     public void setVoidY(double voidY) {

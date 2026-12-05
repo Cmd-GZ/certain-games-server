@@ -701,15 +701,27 @@ public class HubManager implements HubService {
                 .put(roomKey, new ArenaInfo(state, players, extra));
     }
 
-    /** 游戏插件删除场地时移除其状态。 */
+    /** 清除当前房间的场地状态。管理场地时没有房间上下文，清除整张地图的状态。 */
     public void removeArena(String game, String arena) {
         if (game == null || arena == null) {
             return;
         }
         String canon = plugin.getRegistry().canonicalName(game);
-        Map<String, Map<String, ArenaInfo>> m = arenaInfos.get(canon);
-        if (m != null) {
-            m.remove(arena);
+        Map<String, Map<String, ArenaInfo>> byArena = arenaInfos.get(canon);
+        if (byArena == null) {
+            return;
+        }
+        String roomId = com.hub.room.RoomContext.currentRoomId();
+        if (roomId == null) {
+            byArena.remove(arena);
+        } else {
+            Map<String, ArenaInfo> byRoom = byArena.get(arena);
+            if (byRoom != null) {
+                byRoom.remove(roomId);
+                if (byRoom.isEmpty()) {
+                    byArena.remove(arena);
+                }
+            }
         }
     }
 
@@ -1136,6 +1148,20 @@ public class HubManager implements HubService {
 
     /** 点游戏图标：只有 1 个场地才直接进，多个（或还没有场地信息）都打开场地子菜单。 */
     private void clickGame(Player p, String game) {
+        var gameInfo = plugin.getRegistry().get(game);
+        if (gameInfo != null) {
+            String menuCommand = gamesCfg().getString("games." + gameInfo.id() + ".menu-command", "").trim();
+            if (!menuCommand.isEmpty()) {
+                p.closeInventory();
+                // 游戏自己的创建菜单可能需要打开新库存，等当前点击事件收尾后再执行。
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (p.isOnline()) {
+                        com.hub.room.RoomContext.dispatch(p, menuCommand);
+                    }
+                });
+                return;
+            }
+        }
         // R3：房间化分流要放在**这一层**，不能只在 joinArena 里做 ——
         // 因为"只有 1 个场地"的游戏会走到下面的 bestJoinCommand + dispatchCommand，
         // 那条路径**根本不经过 joinArena**（曾经因此让房间流程在最常见的入口上失效）。

@@ -1413,12 +1413,14 @@ public final class MechanismManager {
         }
     }
 
-    public void handleArrowHit(ProjectileHitEvent event) {
-        ArrowShot shot = arrows.remove(event.getEntity().getUniqueId());
-        if (shot == null) {
+    public void handleArrowHit(GameRoom room, ProjectileHitEvent event) {
+        UUID id = event.getEntity().getUniqueId();
+        ArrowShot shot = arrows.get(id);
+        if (shot == null || shot.room() != room) {
             return;
         }
-        if (shot.room().inSpawnProtection(event.getEntity().getLocation())) {
+        arrows.remove(id);
+        if (room.inSpawnProtection(event.getEntity().getLocation())) {
             return;
         }
         if (event.getHitEntity() instanceof Player player) {

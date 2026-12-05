@@ -200,7 +200,7 @@ public final class RegionEvents implements Listener {
         bridgeLocation(event, event.getBlock().getLocation());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onInventoryOpen(org.bukkit.event.inventory.InventoryOpenEvent event) {
         if (event.getPlayer() instanceof Player p) {
             bridgePlayer(event, p);
@@ -431,8 +431,23 @@ public final class RegionEvents implements Listener {
         bridgeLocation(event, event.getBlock().getLocation());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onBucketEmpty(org.bukkit.event.player.PlayerBucketEmptyEvent event) {
+        bridgePlayer(event, event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBucketFill(org.bukkit.event.player.PlayerBucketFillEvent event) {
+        bridgePlayer(event, event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onPickItem(io.papermc.paper.event.player.PlayerPickItemEvent event) {
+        bridgePlayer(event, event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onPortal(org.bukkit.event.player.PlayerPortalEvent event) {
         bridgePlayer(event, event.getPlayer());
     }
 

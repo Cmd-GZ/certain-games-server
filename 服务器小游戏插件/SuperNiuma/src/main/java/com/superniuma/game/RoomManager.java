@@ -1,12 +1,13 @@
 package com.superniuma.game;
 
-import com.hub.api.GameState;
-import com.hub.api.HubAPI;
+import com.hub.diagnostics.Failures;
+import com.hub.room.GameMaps;
+import com.hub.room.RoomContext;
+import com.hub.session.EndReason;
+import com.hub.session.PlayerSessions;
 import com.superniuma.Msg;
 import com.superniuma.SuperNiumaPlugin;
 import com.superniuma.arena.Arena;
-import com.superniuma.arena.RoomCopy;
-import com.superniuma.arena.RoomCopyManager;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
@@ -20,15 +21,16 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 
-/** 所有房间的登记表。 */
+import com.hub.room.RoomManager.Room;
+
+/** 登记框架房间与游戏状态，保留短房间号和离线席位。 */
 public final class RoomManager {
 
     private final SuperNiumaPlugin plugin;
     private final Map<String, GameRoom> rooms = new LinkedHashMap<>();
-    private final Map<UUID, GameRoom> byPlayer = new HashMap<>();
-    private final Map<String, RoomCopy> leases = new HashMap<>();
-    /** 登录后还留着对局席位、等待自动送回房间的玩家。 */
+    private final Map<UUID, GameRoom> reserved = new HashMap<>();
     private final Set<UUID> rejoiningSoon = new HashSet<>();
 
     public RoomManager(SuperNiumaPlugin plugin) {
@@ -36,134 +38,180 @@ public final class RoomManager {
     }
 
     public GameRoom create(Arena arena, GameMode mode, int teamCount, int winScore,
-                           int maxRounds, Player host) throws RoomCopyManager.CopyException {
-        String id = newId();
-        RoomCopy copy = plugin.copies().allocate(id, arena);
-        int maxPlayers = plugin.getConfig().getInt("room.default-max-players", 8);
-        GameRoom room;
+                           int maxRounds, Player host) throws CreateException {
+        if (PlayerSessions.sessionOf(host.getUniqueId()) != null || reserved.containsKey(host.getUniqueId())) {
+            throw new CreateException("请先退出当前对局");
+        }
+        var map = GameMaps.get(GameRoom.GAME_KEY, arena.getName());
+        if (map == null) {
+            throw new CreateException("地图尚未登记到 MiniGameLib/maps.yml");
+        }
+        String code = newCode();
+        Room instance = com.hub.room.RoomManager.createForMap(map, "room_sn_" + code.toLowerCase(Locale.ROOT));
+        if (instance == null) {
+            throw new CreateException("框架房间创建失败，请查看控制台");
+        }
         try {
-            room = new GameRoom(plugin, id, copy.arena(), mode, teamCount, winScore,
-                    maxRounds, maxPlayers, host);
-        } catch (RuntimeException ex) {
-            plugin.copies().release(copy);
+            return open(instance, arena, code, mode, teamCount, winScore, maxRounds, host);
+        } catch (CreateException ex) {
+            com.hub.room.RoomManager.deleteOwnedBy(instance.roomId, GameRoom.GAME_KEY);
             throw ex;
         }
-        rooms.put(id, room);
-        leases.put(id, copy);
-        byPlayer.put(host.getUniqueId(), room);
-        return room;
     }
 
-    private String newId() {
-        String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-        java.util.Random random = new java.util.Random();
-        for (int attempt = 0; attempt < 100; attempt++) {
-            StringBuilder builder = new StringBuilder(4);
-            for (int i = 0; i < 4; i++) {
-                builder.append(alphabet.charAt(random.nextInt(alphabet.length())));
+    private GameRoom open(Room instance, Arena arena, String code, GameMode mode,
+                          int teamCount, int winScore, int maxRounds, Player host) throws CreateException {
+        GameRoom room = null;
+        try {
+            var slot = instance.arenasOf(GameRoom.GAME_KEY).stream()
+                    .filter(candidate -> arena.getName().equals(candidate.arenaName()))
+                    .findFirst().orElseThrow(() -> new CreateException("房间缺少地图区域 " + arena.getName()));
+            int maxPlayers = Math.max(1, plugin.getConfig().getInt("room.default-max-players", 8));
+            room = new GameRoom(plugin, code, instance, arena.inWorld(slot.world()), mode,
+                    teamCount, winScore, maxRounds, maxPlayers, host);
+            rooms.put(instance.roomId, room);
+            if (!add(room, host)) {
+                throw new CreateException("房主未能加入对局");
             }
-            String id = builder.toString();
-            if (!rooms.containsKey(id)) {
+            room.beginTicking();
+            return room;
+        } catch (RuntimeException | CreateException ex) {
+            if (room != null) {
+                room.gameSession().end(EndReason.ERROR);
+            }
+            if (ex instanceof CreateException problem) {
+                throw problem;
+            }
+            Failures.recordAndWarn("SuperNiuma.创建/" + instance.roomId, ex);
+            throw new CreateException("房间初始化失败，请查看 /hub doctor");
+        }
+    }
+
+    private String newCode() {
+        String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        var random = ThreadLocalRandom.current();
+        while (true) {
+            StringBuilder code = new StringBuilder(4);
+            for (int i = 0; i < 4; i++) {
+                code.append(alphabet.charAt(random.nextInt(alphabet.length())));
+            }
+            String id = code.toString();
+            if (byId(id) == null && com.hub.room.RoomManager.room("room_sn_" + id.toLowerCase(Locale.ROOT)) == null) {
                 return id;
             }
         }
-        return "R" + System.currentTimeMillis() % 1000;
     }
 
     public GameRoom byId(String id) {
-        return id == null ? null : rooms.get(id.toUpperCase(Locale.ROOT));
+        if (id == null) {
+            return null;
+        }
+        GameRoom room = rooms.get(id.toLowerCase(Locale.ROOT));
+        if (room != null) {
+            return room;
+        }
+        return rooms.values().stream().filter(candidate -> candidate.id().equalsIgnoreCase(id))
+                .findFirst().orElse(null);
     }
 
     public GameRoom roomOf(Player player) {
-        return player == null ? null : rooms.get(roomIdOf(player));
+        return player != null && PlayerSessions.sessionOf(player.getUniqueId()) instanceof SuperNiumaSession session
+                ? session.room() : null;
     }
 
-    private String roomIdOf(Player player) {
-        GameRoom room = byPlayer.get(player.getUniqueId());
-        return room == null ? null : room.id();
-    }
-
-    public boolean join(String roomId, Player player) {
-        GameRoom room = byId(roomId);
-        if (room == null) {
+    public boolean join(String id, Player player) {
+        GameRoom room = byId(id);
+        if (room != null) {
+            return add(room, player);
+        }
+        String roomId = RoomContext.currentRoomId();
+        if (roomId == null || !roomId.equalsIgnoreCase(id) || PlayerSessions.sessionOf(player.getUniqueId()) != null
+                || reserved.containsKey(player.getUniqueId())) {
             return false;
         }
-        GameRoom current = byPlayer.get(player.getUniqueId());
-        if (current != null && current != room) {
+        Room instance = com.hub.room.RoomManager.room(roomId);
+        if (instance == null || !GameRoom.GAME_KEY.equals(instance.game())) {
+            return false;
+        }
+        Arena arena = plugin.arenas().get(instance.arena());
+        if (arena == null || !arena.isReady()) {
+            Msg.send(player, "&c这张地图还没有配置完整。");
+            return false;
+        }
+        var config = plugin.getConfig();
+        try {
+            open(instance, arena, newCode(), GameMode.SOLO, config.getInt("room.default-team-count", 2),
+                    config.getInt("room.default-win-score", 10), config.getInt("room.default-max-rounds", 8), player);
+            return true;
+        } catch (CreateException ex) {
+            Msg.send(player, "&c无法加入房间：" + ex.getMessage());
+            return false;
+        }
+    }
+
+    private boolean add(GameRoom room, Player player) {
+        GameRoom held = reserved.get(player.getUniqueId());
+        if (held != null && held != room) {
             return false;
         }
         if (!room.addParticipant(player)) {
             return false;
         }
-        byPlayer.put(player.getUniqueId(), room);
+        reserved.remove(player.getUniqueId(), room);
         return true;
     }
 
     public void leave(Player player, boolean toLobby) {
-        GameRoom room = byPlayer.remove(player.getUniqueId());
+        GameRoom room = roomOf(player);
         if (room != null) {
             room.leave(player, toLobby);
         }
     }
 
-    /** 掉线：对局中保留席位等重连，等待室直接退出。 */
-    public void quit(Player player) {
-        GameRoom room = byPlayer.get(player.getUniqueId());
-        if (room == null) {
-            return;
+    void disconnect(GameRoom room, Player player) {
+        if (room.handleQuit(player)) {
+            reserved.put(player.getUniqueId(), room);
         }
-        if (!room.handleQuit(player)) {
-            byPlayer.remove(player.getUniqueId());
-        }
+        room.detach(player);
     }
 
-    /** 玩家登录时先记下：如果还留着对局席位，稍后自动送回对局。 */
-    public void onLogin(Player player) {
-        if (byPlayer.containsKey(player.getUniqueId())) {
+    void onLogin(GameRoom room, Player player) {
+        if (reserved.get(player.getUniqueId()) == room) {
             rejoiningSoon.add(player.getUniqueId());
         }
     }
 
-    /**
-     * 玩家登录后主城会自动把玩家传回大厅（这会调用"回主城"回调）。
-     * 保留席位的玩家这次不算退出对局，改为稍后送回房间。
-     *
-     * @return true 表示拦下了这次回主城
-     */
+    /** 等 Hub 恢复大厅背包后，再恢复玩家当时所处的游戏阶段。 */
     public boolean resumeAfterLogin(Player player) {
-        if (!rejoiningSoon.remove(player.getUniqueId())) {
+        UUID id = player.getUniqueId();
+        if (!rejoiningSoon.remove(id)) {
             return false;
         }
-        GameRoom room = byPlayer.get(player.getUniqueId());
+        GameRoom room = reserved.get(id);
         if (room == null) {
             return false;
         }
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (!player.isOnline()) {
-                return;
-            }
-            GameRoom current = byPlayer.get(player.getUniqueId());
-            if (current != null) {
-                Msg.send(player, "&a正在把你送回房间 &e" + current.id() + "&a…");
-                current.addParticipant(player);
+            if (player.isOnline() && reserved.get(id) == room && add(room, player)) {
+                Msg.send(player, "&a已送回房间 &e" + room.id() + "&a。");
             }
         }, 5L);
         return true;
     }
 
-    public void removeRoom(GameRoom room) {
-        if (room == null) {
-            return;
-        }
-        rooms.remove(room.id());
-        byPlayer.entrySet().removeIf(entry -> entry.getValue() == room);
-        RoomCopy copy = leases.remove(room.id());
-        if (copy != null) {
-            plugin.copies().release(copy);
-        }
-        if (room.arena() != null) {
-            HubAPI.setArena(GameRoom.GAME_NAME, room.arena().getName(), GameState.WAITING, 0, null);
-        }
+    void removeRoom(GameRoom room) {
+        rooms.remove(room.gameSession().roomId(), room);
+        reserved.entrySet().removeIf(entry -> {
+            if (entry.getValue() != room) {
+                return false;
+            }
+            rejoiningSoon.remove(entry.getKey());
+            return true;
+        });
+    }
+
+    public long activeCount(String arenaName) {
+        return rooms.values().stream().filter(room -> room.arena().getName().equals(arenaName)).count();
     }
 
     public Collection<GameRoom> all() {
@@ -171,17 +219,18 @@ public final class RoomManager {
     }
 
     public List<String> ids() {
-        return new ArrayList<>(rooms.keySet());
+        return rooms.values().stream().map(GameRoom::id).toList();
     }
 
     public void shutdown() {
         for (GameRoom room : new ArrayList<>(rooms.values())) {
             room.shutdown();
         }
-        plugin.copies().releaseAll();
-        leases.clear();
-        rooms.clear();
-        byPlayer.clear();
-        rejoiningSoon.clear();
+    }
+
+    public static final class CreateException extends Exception {
+        CreateException(String message) {
+            super(message);
+        }
     }
 }

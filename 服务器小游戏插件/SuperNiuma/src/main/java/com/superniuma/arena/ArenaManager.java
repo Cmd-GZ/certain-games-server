@@ -1,5 +1,6 @@
 package com.superniuma.arena;
 
+import com.hub.diagnostics.Failures;
 import com.superniuma.SuperNiumaPlugin;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -42,15 +43,15 @@ public final class ArenaManager {
                 continue;
             }
             Arena arena = new Arena(name, sec.getString("world"));
-            arena.setSpawn(sec.getLocation("spawn"));
-            arena.setStart(sec.getLocation("start"));
-            Location b1 = sec.getLocation("build.pos1");
-            Location b2 = sec.getLocation("build.pos2");
+            arena.setSpawn(readLocation(sec, "spawn"));
+            arena.setStart(readLocation(sec, "start"));
+            Location b1 = readLocation(sec, "build.pos1");
+            Location b2 = readLocation(sec, "build.pos2");
             if (b1 != null && b2 != null) {
                 arena.setBuildCorner(b1, b2);
             }
-            Location f1 = sec.getLocation("finish.pos1");
-            Location f2 = sec.getLocation("finish.pos2");
+            Location f1 = readLocation(sec, "finish.pos1");
+            Location f2 = readLocation(sec, "finish.pos2");
             if (f1 != null && f2 != null) {
                 arena.setFinishCorner(f1, f2);
             }
@@ -66,12 +67,12 @@ public final class ArenaManager {
         for (Arena arena : arenas.values()) {
             ConfigurationSection sec = root.createSection(arena.getName());
             sec.set("world", arena.getWorldName());
-            sec.set("spawn", arena.getSpawn());
-            sec.set("start", arena.getStart());
-            sec.set("build.pos1", arena.getBuildMin());
-            sec.set("build.pos2", arena.getBuildMax());
-            sec.set("finish.pos1", arena.getFinishMin());
-            sec.set("finish.pos2", arena.getFinishMax());
+            writeLocation(sec, "spawn", arena.getSpawn());
+            writeLocation(sec, "start", arena.getStart());
+            writeLocation(sec, "build.pos1", arena.getBuildMin());
+            writeLocation(sec, "build.pos2", arena.getBuildMax());
+            writeLocation(sec, "finish.pos1", arena.getFinishMin());
+            writeLocation(sec, "finish.pos2", arena.getFinishMax());
             sec.set("void-y", arena.getVoidY());
         }
         try {
@@ -81,7 +82,28 @@ public final class ArenaManager {
             }
             yml.save(file);
         } catch (IOException ex) {
-            plugin.getLogger().warning("保存 " + FILE + " 失败：" + ex.getMessage());
+            Failures.recordAndWarn("SuperNiuma.保存/" + FILE, ex);
+        }
+    }
+
+    private static Location readLocation(ConfigurationSection arena, String path) {
+        ConfigurationSection coordinates = arena.getConfigurationSection(path);
+        if (coordinates == null) {
+            return arena.getLocation(path);
+        }
+        if (!(coordinates.get("x") instanceof Number) || !(coordinates.get("y") instanceof Number)
+                || !(coordinates.get("z") instanceof Number)) {
+            return null;
+        }
+        return new Location(null, coordinates.getDouble("x"), coordinates.getDouble("y"),
+                coordinates.getDouble("z"), (float) coordinates.getDouble("yaw"),
+                (float) coordinates.getDouble("pitch"));
+    }
+
+    private static void writeLocation(ConfigurationSection arena, String path, Location location) {
+        if (location != null) {
+            arena.createSection(path, Map.of("x", location.getX(), "y", location.getY(), "z", location.getZ(),
+                    "yaw", location.getYaw(), "pitch", location.getPitch()));
         }
     }
 

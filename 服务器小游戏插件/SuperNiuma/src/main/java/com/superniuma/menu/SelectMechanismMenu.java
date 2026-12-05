@@ -23,16 +23,17 @@ public final class SelectMechanismMenu {
     }
 
     public static void open(SuperNiumaPlugin plugin, GameRoom room, Player player) {
-        MenuHolder holder = new MenuHolder(MenuHolder.Type.SELECT);
+        MenuHolder holder = new MenuHolder(plugin, MenuHolder.Type.SELECT);
+        holder.setSelectionRoom(room);
         Inventory inventory = Bukkit.createInventory(holder, 27, Msg.c("&e选择机关 - 第 " + room.round() + " 回合"));
         holder.setInventory(inventory);
         fill(room, player, inventory, holder);
         player.openInventory(inventory);
     }
 
-    public static void refresh(SuperNiumaPlugin plugin, GameRoom room, Player player) {
+    public static void refresh(GameRoom room, Player player) {
         if (!(player.getOpenInventory().getTopInventory().getHolder() instanceof MenuHolder holder)
-                || holder.type() != MenuHolder.Type.SELECT) {
+                || !holder.isSelectionFor(room)) {
             return;
         }
         Inventory inventory = holder.getInventory();

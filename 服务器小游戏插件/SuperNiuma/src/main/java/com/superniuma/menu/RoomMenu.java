@@ -22,7 +22,7 @@ public final class RoomMenu {
     }
 
     public static void open(SuperNiumaPlugin plugin, Player player) {
-        MenuHolder holder = new MenuHolder(MenuHolder.Type.MAIN);
+        MenuHolder holder = new MenuHolder(plugin, MenuHolder.Type.MAIN);
         Inventory inventory = Bukkit.createInventory(holder, 54, Msg.c("&e超级牛马 - 房间"));
         holder.setInventory(inventory);
 

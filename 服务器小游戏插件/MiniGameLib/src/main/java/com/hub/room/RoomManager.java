@@ -942,7 +942,14 @@ public final class RoomManager {
     public static synchronized List<String> reap() {
         List<String> reaped = new ArrayList<>();
         long now = System.currentTimeMillis();
+        var activeRooms = com.hub.session.GameSession.activeSessions().stream()
+                .map(com.hub.session.GameSession::roomId).filter(java.util.Objects::nonNull)
+                .collect(java.util.stream.Collectors.toSet());
         for (Room room : new ArrayList<>(ROOMS.values())) {
+            if (activeRooms.contains(room.roomId)) {
+                room.lastActiveAt = now;
+                continue;
+            }
             boolean empty = room.playerCount() == 0;
             if (!empty) {
                 room.lastActiveAt = now;   // 有人在就不算空置

@@ -1,7 +1,9 @@
-package com.superniuma.listener;
+package com.superniuma.game;
 
+import com.hub.diagnostics.Failures;
+import com.hub.session.EndReason;
+import com.hub.session.GameSession;
 import com.superniuma.SuperNiumaPlugin;
-import com.superniuma.game.GameRoom;
 import com.superniuma.mechanism.PlacementSession;
 import io.papermc.paper.event.player.PlayerPickBlockEvent;
 import io.papermc.paper.event.player.PlayerPickEntityEvent;
@@ -9,15 +11,12 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.block.BlockFace;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
+import org.bukkit.event.Event;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityPickupItemEvent;
-import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.inventory.InventoryOpenEvent;
 import org.bukkit.event.player.PlayerBucketEmptyEvent;
@@ -29,7 +28,6 @@ import org.bukkit.event.player.PlayerItemHeldEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerPortalEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 
@@ -38,31 +36,115 @@ import java.util.Map;
 import java.util.UUID;
 
 /** 对局内的玩家交互与机关运行事件。 */
-public final class GameListener implements Listener {
+final class SuperNiumaSession extends GameSession {
 
     private record RotationRequest(int tick, boolean left) {
     }
 
     private final SuperNiumaPlugin plugin;
+    private final GameRoom room;
     private final Map<UUID, RotationRequest> pendingRotation = new HashMap<>();
     private final Map<UUID, Integer> dropTick = new HashMap<>();
 
-    public GameListener(SuperNiumaPlugin plugin) {
+    SuperNiumaSession(SuperNiumaPlugin plugin, GameRoom room, String roomId) {
+        super(GameRoom.GAME_KEY, room.arena().getName());
         this.plugin = plugin;
+        this.room = room;
+        bindRoom(roomId);
+        enterWaiting();
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onInteract(PlayerInteractEvent event) {
-        Player player = event.getPlayer();
-        GameRoom room = plugin.rooms().roomOf(player);
-        if (room == null) {
-            return;
+    GameRoom room() {
+        return room;
+    }
+
+    void beginTicking(Runnable tick) {
+        ownTask(Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            try {
+                tick.run();
+            } catch (RuntimeException ex) {
+                Failures.recordAndWarn("SuperNiuma.推进对局/" + roomId(), ex);
+                end(EndReason.ERROR);
+            }
+        }, 1L, 1L));
+    }
+
+    void start() {
+        enterRunning();
+    }
+
+    @Override
+    protected void onStart() {
+        room.startRounds();
+    }
+
+    @Override
+    protected void onEnd(EndReason reason) {
+        pendingRotation.clear();
+        dropTick.clear();
+        plugin.rooms().removeRoom(room);
+        room.cleanup();
+    }
+
+    @Override
+    protected boolean endWhenEmpty() {
+        return room.phase() == GameRoom.Phase.WAITING;
+    }
+
+    @Override
+    protected void onPlayerQuit(Player player) {
+        plugin.rooms().disconnect(room, player);
+    }
+
+    void clearInputs(UUID id) {
+        pendingRotation.remove(id);
+        dropTick.remove(id);
+    }
+
+    @Override
+    protected void onGameEvent(Event event) {
+        switch (event) {
+            case PlayerInteractEntityEvent interact -> {
+                if (interact.getHand() == EquipmentSlot.HAND && room.phase() == GameRoom.Phase.PLACING) {
+                    interact.setCancelled(true);
+                }
+            }
+            case PlayerItemHeldEvent held -> onItemHeld(held);
+            case PlayerPickBlockEvent pick -> onPickBlock(pick);
+            case PlayerPickEntityEvent pick -> {
+                if (room.phase() == GameRoom.Phase.PLACING) {
+                    pick.setCancelled(true);
+                }
+            }
+            case InventoryOpenEvent open -> {
+                if (room.phase() == GameRoom.Phase.PLACING) {
+                    open.setCancelled(true);
+                }
+            }
+            case PlayerBucketEmptyEvent bucket -> bucket.setCancelled(true);
+            case PlayerBucketFillEvent bucket -> bucket.setCancelled(true);
+            // 机关传送门使用真实门方块，跨门由机关处理。
+            case PlayerPortalEvent portal -> portal.setCancelled(true);
+            case EntityPickupItemEvent pickup -> {
+                if (pickup.getEntity() instanceof Player player && has(player.getUniqueId())) {
+                    pickup.setCancelled(true);
+                }
+            }
+            case ProjectileHitEvent hit -> plugin.mechanismManager().handleArrowHit(room, hit);
+            case PlayerJoinEvent join -> plugin.rooms().onLogin(room, join.getPlayer());
+            default -> {
+            }
         }
+    }
+
+    @Override
+    protected void onPlayerInteract(PlayerInteractEvent event) {
+        Player player = event.getPlayer();
         if (event.getHand() != null && event.getHand() != EquipmentSlot.HAND) {
             return;
         }
         if (room.phase() == GameRoom.Phase.WAITING) {
-            handleWaitItem(event, player, room);
+            handleWaitItem(event, player);
             return;
         }
         if (room.phase() != GameRoom.Phase.PLACING) {
@@ -95,8 +177,7 @@ public final class GameListener implements Listener {
             if (dropTick.getOrDefault(id, -100) == request.tick()) {
                 return;
             }
-            GameRoom room = plugin.rooms().roomOf(player);
-            if (room == null || room.phase() != GameRoom.Phase.PLACING) {
+            if (!has(id) || room.phase() != GameRoom.Phase.PLACING) {
                 return;
             }
             if (left) {
@@ -108,7 +189,7 @@ public final class GameListener implements Listener {
     }
 
     /** 等待阶段：右键「开始游戏」/「退出房间」。 */
-    private void handleWaitItem(PlayerInteractEvent event, Player player, GameRoom room) {
+    private void handleWaitItem(PlayerInteractEvent event, Player player) {
         Action action = event.getAction();
         if (action != Action.RIGHT_CLICK_AIR && action != Action.RIGHT_CLICK_BLOCK) {
             return;
@@ -123,22 +204,9 @@ public final class GameListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onInteractEntity(PlayerInteractEntityEvent event) {
-        if (event.getHand() != EquipmentSlot.HAND) {
-            return;
-        }
-        GameRoom room = plugin.rooms().roomOf(event.getPlayer());
-        if (room != null && room.phase() == GameRoom.Phase.PLACING) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onItemHeld(PlayerItemHeldEvent event) {
+    private void onItemHeld(PlayerItemHeldEvent event) {
         Player player = event.getPlayer();
-        GameRoom room = plugin.rooms().roomOf(player);
-        if (room == null || room.phase() != GameRoom.Phase.PLACING) {
+        if (room.phase() != GameRoom.Phase.PLACING) {
             return;
         }
         PlacementSession session = room.session(player);
@@ -155,11 +223,9 @@ public final class GameListener implements Listener {
     }
 
     /** 摆放阶段中键（创造模式拾取方块）：把机关移动到准星位置。 */
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPickBlock(PlayerPickBlockEvent event) {
+    private void onPickBlock(PlayerPickBlockEvent event) {
         Player player = event.getPlayer();
-        GameRoom room = plugin.rooms().roomOf(player);
-        if (room == null || room.phase() != GameRoom.Phase.PLACING) {
+        if (room.phase() != GameRoom.Phase.PLACING) {
             return;
         }
         event.setCancelled(true);
@@ -169,47 +235,10 @@ public final class GameListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPickEntity(PlayerPickEntityEvent event) {
-        GameRoom room = plugin.rooms().roomOf(event.getPlayer());
-        if (room != null && room.phase() == GameRoom.Phase.PLACING) {
-            event.setCancelled(true);
-        }
-    }
-
-    /** 创造模式下拦截背包打开，避免玩家从创造物品栏拿东西。 */
-    @EventHandler
-    public void onInventoryOpen(InventoryOpenEvent event) {
-        if (event.getPlayer() instanceof Player player) {
-            GameRoom room = plugin.rooms().roomOf(player);
-            if (room != null && room.phase() == GameRoom.Phase.PLACING) {
-                event.setCancelled(true);
-            }
-        }
-    }
-
-    @EventHandler
-    public void onBucketEmpty(PlayerBucketEmptyEvent event) {
-        if (plugin.rooms().roomOf(event.getPlayer()) != null) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onBucketFill(PlayerBucketFillEvent event) {
-        if (plugin.rooms().roomOf(event.getPlayer()) != null) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onDrop(PlayerDropItemEvent event) {
+    @Override
+    protected void onPlayerDropItem(PlayerDropItemEvent event) {
         Player player = event.getPlayer();
         dropTick.put(player.getUniqueId(), Bukkit.getCurrentTick());
-        GameRoom room = plugin.rooms().roomOf(player);
-        if (room == null) {
-            return;
-        }
         if (room.phase() == GameRoom.Phase.WAITING) {
             ItemStack item = event.getItemDrop().getItemStack();
             if (room.isStartItem(item) || room.isExitItem(item)) {
@@ -224,12 +253,8 @@ public final class GameListener implements Listener {
         room.handleDrop(player);
     }
 
-    @EventHandler
-    public void onMove(PlayerMoveEvent event) {
-        GameRoom room = plugin.rooms().roomOf(event.getPlayer());
-        if (room == null) {
-            return;
-        }
+    @Override
+    protected void onPlayerMove(PlayerMoveEvent event) {
         if (room.phase() == GameRoom.Phase.STARTING
                 && event.getPlayer().getGameMode() != org.bukkit.GameMode.SPECTATOR) {
             // 跑酷倒计时期间锁住位置，只允许转头。
@@ -270,63 +295,23 @@ public final class GameListener implements Listener {
         room.handleMove(event.getPlayer());
     }
 
-    @EventHandler
-    public void onArrowHit(ProjectileHitEvent event) {
-        plugin.mechanismManager().handleArrowHit(event);
-    }
-
-    @EventHandler
-    public void onJoin(PlayerJoinEvent event) {
-        plugin.rooms().onLogin(event.getPlayer());
-    }
-
-    @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
-        plugin.rooms().quit(event.getPlayer());
-    }
-
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPortal(PlayerPortalEvent event) {
-        // 机关传送门是真实的地狱门方块，禁止原版把玩家送去下界；跨门由机关逻辑处理。
-        if (plugin.rooms().roomOf(event.getPlayer()) != null) {
+    @Override
+    protected void onEntityDamage(EntityDamageEvent event) {
+        if (event.getEntity() instanceof Player player && has(player.getUniqueId())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler
-    public void onDamage(EntityDamageEvent event) {
-        if (event.getEntity() instanceof Player player
-                && plugin.rooms().roomOf(player) != null) {
+    @Override
+    protected void onBlockBreak(BlockBreakEvent event) {
+        if (has(event.getPlayer().getUniqueId())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler
-    public void onFood(FoodLevelChangeEvent event) {
-        if (event.getEntity() instanceof Player player
-                && plugin.rooms().roomOf(player) != null) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onPickup(EntityPickupItemEvent event) {
-        if (event.getEntity() instanceof Player player
-                && plugin.rooms().roomOf(player) != null) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onBreak(BlockBreakEvent event) {
-        if (plugin.rooms().roomOf(event.getPlayer()) != null) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onPlace(BlockPlaceEvent event) {
-        if (plugin.rooms().roomOf(event.getPlayer()) != null) {
+    @Override
+    protected void onBlockPlace(BlockPlaceEvent event) {
+        if (has(event.getPlayer().getUniqueId())) {
             event.setCancelled(true);
         }
     }
