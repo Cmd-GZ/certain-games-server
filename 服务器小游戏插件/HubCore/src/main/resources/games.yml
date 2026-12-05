@@ -50,3 +50,4 @@ games:
   arcadeparty:   { join-command: "arcade join", start-command: "arcade start", stop-command: "arcade stop" }
   holdthefort:   { join-command: "htf join", start-command: "htf start" }
   gtb:           { join-command: "gtb join", start-command: "gtb start", stop-command: "gtb stop" }
+  dontdoit:      { join-command: "ddi join {arena}", start-command: "ddi start {room}", stop-command: "ddi stop {room}" }

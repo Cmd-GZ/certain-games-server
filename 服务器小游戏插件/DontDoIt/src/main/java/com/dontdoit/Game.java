@@ -6,6 +6,8 @@ import com.dontdoit.criteria.MatchContext;
 import com.dontdoit.criteria.PlayerState;
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
+import com.hub.diagnostics.Failures;
+import com.hub.session.EndReason;
 import com.hub.util.Chat;
 import com.hub.util.WaitCountdown;
 import org.bukkit.Bukkit;
@@ -19,7 +21,6 @@ import org.bukkit.World;
 import org.bukkit.WorldBorder;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
-import org.bukkit.event.entity.EntityPickupItemEvent;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.util.ArrayList;
@@ -39,6 +40,9 @@ public final class Game {
 
     private final DontDoItManager mgr;
     private final DontDoItArena arena;
+    private final String roomId;
+    private DontDoItSession session;
+    private boolean shuttingDown;
     private final Set<UUID> waiting = new LinkedHashSet<>();
     private final List<Team> teams = new ArrayList<>();
     private final Map<UUID, Team> teamOf = new HashMap<>();
@@ -76,8 +80,13 @@ public final class Game {
     private MapBaseline baseline;
 
     public Game(DontDoItManager mgr, DontDoItArena arena) {
+        this(mgr, arena, null);
+    }
+
+    Game(DontDoItManager mgr, DontDoItArena arena, String roomId) {
         this.mgr = mgr;
         this.arena = arena;
+        this.roomId = roomId;
         for (TeamColor color : TeamColor.first(mgr.maxTeams())) {
             teams.add(new Team(color, mgr.lives()));
         }
@@ -135,6 +144,25 @@ public final class Game {
                 return "&6" + seconds + "s 后自动开始…（每队至少 1 人，用选队菜单分配队伍）";
             }
         });
+    }
+
+    String roomId() {
+        return roomId;
+    }
+
+    String key() {
+        return roomId == null ? arena.getName() : roomId;
+    }
+
+    boolean attach(Player player) {
+        if (session == null) {
+            session = new DontDoItSession(mgr, this);
+        }
+        return session.join(player);
+    }
+
+    private BukkitTask track(BukkitTask task) {
+        return session == null ? task : session.track(task);
     }
 
     public DontDoItArena arena() {
@@ -244,6 +272,17 @@ public final class Game {
         countdown.update();
     }
 
+    public Team leaveTeam(Player player) {
+        Team current = teamOf.remove(player.getUniqueId());
+        if (current != null) {
+            current.remove(player);
+            HubAPI.setTabNameColor(player.getUniqueId(), null);
+            mgr.refreshWaitItems(player);
+            countdown.update();
+        }
+        return current;
+    }
+
     public Team teamByColor(TeamColor color) {
         for (Team t : teams) {
             if (t.getColor() == color) {
@@ -318,7 +357,7 @@ public final class Game {
         pendingStarter = starter;
         startSecondsLeft = seconds;
         announceStartCountdown(startSecondsLeft);
-        startTask = Bukkit.getScheduler().runTaskTimer(mgr.plugin(), this::tickStartCountdown, 20L, 20L);
+        startTask = track(Bukkit.getScheduler().runTaskTimer(mgr.plugin(), this::tickStartCountdown, 20L, 20L));
         return true;
     }
 
@@ -401,7 +440,7 @@ public final class Game {
         }
 
         groundY = center.getBlockY();
-        if (mgr.restoreMap()) {
+        if (roomId == null && mgr.restoreMap()) {
             if (baseline == null) {
                 baseline = mgr.loadBaseline(arena);
             }
@@ -431,7 +470,7 @@ public final class Game {
             }
             return false;
         }
-        if (mgr.restoreMap() && baseline == null) {
+        if (roomId == null && mgr.restoreMap() && baseline == null) {
             int bottom = ArenaGenerator.bedrockY(stoneY, mgr.bedrockDepth());
             int top = mgr.restoreTopFor(world, center.getBlockY(), stoneY);
             int width = restoreWidth();
@@ -476,6 +515,9 @@ public final class Game {
 
         countdown.cancel();
         state = State.RUNNING;
+        if (session != null) {
+            session.start();
+        }
         tick = 0;
         lastPeriodicMobSpawn = 0;
         states.clear();
@@ -513,8 +555,8 @@ public final class Game {
         broadcastGame("&a&l游戏开始！&7每个人会随机到自己不可见禁止词条，若做了词条内容则会扣除一点规则血量！");
         broadcastGame("&7每 " + mgr.criteriaChangeSeconds() + " 秒自动更换一次词条。");
 
-        tickTask = Bukkit.getScheduler().runTaskTimer(mgr.plugin(), this::tickTask, 5L, 5L);
-        actionTask = Bukkit.getScheduler().runTaskTimer(mgr.plugin(), this::actionTask, 20L, 20L);
+        tickTask = track(Bukkit.getScheduler().runTaskTimer(mgr.plugin(), this::tickTask, 5L, 5L));
+        actionTask = track(Bukkit.getScheduler().runTaskTimer(mgr.plugin(), this::actionTask, 20L, 20L));
         updateSidebar(true);
         mgr.reportArena(this);
         return true;
@@ -731,6 +773,9 @@ public final class Game {
             return;
         }
         state = State.ENDED;
+        if (session != null) {
+            session.settling();
+        }
         stopTasks();
         if (winner == null) {
             notifyGame("&7不要做挑战：&c无人获胜");
@@ -742,7 +787,10 @@ public final class Game {
             mgr.recordWin(winner);
         }
         updateSidebar(true);
-        Bukkit.getScheduler().runTaskLater(mgr.plugin(), () -> reset(), 100L);
+        if (session != null) {
+            DontDoItSession ending = session;
+            ending.track(Bukkit.getScheduler().runTaskLater(mgr.plugin(), () -> ending.end(EndReason.ROUND_END), 100L));
+        }
     }
 
     private void stopTasks() {
@@ -851,15 +899,16 @@ public final class Game {
         if (c == null || c.type.isPeriodic()) {
             return;
         }
+        if (!MATCHER.matchesEvent(player, team, c, event, context())) {
+            return;
+        }
         if (c.type == com.dontdoit.criteria.CritType.PLACE_BLOCK) {
             int need = c.intParam("count", 0);
             if (need > 0 && team.addPlace() < need) {
                 return;
             }
         }
-        if (MATCHER.matchesEvent(player, team, c, event, context())) {
-            trigger(team, player, c);
-        }
+        trigger(team, player, c);
     }
 
     public void onMove(Player player, Location from, Location to) {
@@ -1136,7 +1185,7 @@ public final class Game {
     }
 
     private String sidebarKey(Team team) {
-        return "dontdoit:" + arena.getName() + ":" + team.getColor().id;
+        return "dontdoit:" + key() + ":" + team.getColor().id;
     }
 
     private void hideSidebars() {
@@ -1148,23 +1197,37 @@ public final class Game {
     // ================== 结束 / 重置 ==================
 
     public void reset() {
+        if (session != null) {
+            session.end(EndReason.ADMIN_STOP);
+        } else {
+            finish();
+        }
+    }
+
+    void finish() {
+        session = null;
         stopTasks();
         cancelStartTask();
         countdown.cancel();
         restoreBorder();
         restoreWorldRules();
-        List<UUID> waitingCopy = new ArrayList<>(waiting);
+        Set<UUID> waitingCopy = new LinkedHashSet<>(waiting);
         waiting.clear();
+        pendingStarter = null;
         state = State.WAITING;
         hideSidebars();
         for (Team t : teams) {
             for (Player p : new ArrayList<>(t.members())) {
+                waitingCopy.remove(p.getUniqueId());
                 mgr.unmapPlayer(p);
                 p.setGameMode(GameMode.SURVIVAL);
                 p.getInventory().clear();
                 p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
+                HubAPI.setTabNameColor(p.getUniqueId(), null);
                 HubAPI.clearGame(p.getUniqueId());
-                HubAPI.teleportToLobby(p);
+                if (!shuttingDown) {
+                    HubAPI.teleportToLobby(p);
+                }
             }
             t.clearMembers();
             t.setEliminated(false);
@@ -1178,18 +1241,21 @@ public final class Game {
                 mgr.unmapPlayer(p);
                 p.setGameMode(GameMode.SURVIVAL);
                 HubAPI.clearGame(id);
-                HubAPI.teleportToLobby(p);
+                if (!shuttingDown) {
+                    HubAPI.teleportToLobby(p);
+                }
             }
         }
         teamOf.clear();
         states.clear();
+        grounded.clear();
         removeSpawnedMobs();
         arena.clearBorder();
-        if (mgr.restoreMap() && baseline == null) {
+        if (roomId == null && mgr.restoreMap() && baseline == null) {
             // 插件重载/服务器重启后 Game 是新建的，这里补加载一次基线
             baseline = mgr.loadBaseline(arena);
         }
-        if (mgr.restoreMap() && baseline != null) {
+        if (roomId == null && mgr.restoreMap() && baseline != null) {
             World world = arena.world();
             if (world != null) {
                 int changed = baseline.restore(world);
@@ -1202,14 +1268,15 @@ public final class Game {
         mgr.reportArena(this);
     }
 
-    /** 插件关闭：只收尾，不传送玩家。 */
+    /** 插件关闭时归还世界状态并结束会话。 */
     public void shutdown() {
-        stopTasks();
-        cancelStartTask();
-        countdown.cancel();
-        restoreBorder();
-        restoreWorldRules();
-        hideSidebars();
+        shuttingDown = true;
+        if (session != null) {
+            session.end(EndReason.ADMIN_STOP);
+        } else {
+            countdown.cancel();
+            hideSidebars();
+        }
     }
 
     /** 还原区域的水平宽度：世界边界留白也算在内，否则留白圈里放的方块清不掉。 */
@@ -1234,7 +1301,9 @@ public final class Game {
         prevPvp = world.getPVP();
         prevMobSpawning = Boolean.TRUE.equals(world.getGameRuleValue(org.bukkit.GameRule.DO_MOB_SPAWNING));
         prevKeepInventory = Boolean.TRUE.equals(world.getGameRuleValue(org.bukkit.GameRule.KEEP_INVENTORY));
-        mgr.saveWorldRules(arena, world, prevPvp, prevMobSpawning, prevKeepInventory);
+        if (roomId == null) {
+            mgr.saveWorldRules(arena, world, prevPvp, prevMobSpawning, prevKeepInventory);
+        }
         world.setPVP(mgr.pvpEnabled());
         world.setGameRule(org.bukkit.GameRule.DO_MOB_SPAWNING, mgr.mobSpawningEnabled());
         world.setGameRule(org.bukkit.GameRule.KEEP_INVENTORY, mgr.keepInventoryOnDeath());
@@ -1254,7 +1323,9 @@ public final class Game {
             world.setGameRule(org.bukkit.GameRule.DO_MOB_SPAWNING, prevMobSpawning);
             world.setGameRule(org.bukkit.GameRule.KEEP_INVENTORY, prevKeepInventory);
         }
-        mgr.clearWorldRules(arena);
+        if (roomId == null) {
+            mgr.clearWorldRules(arena);
+        }
         rulesApplied = false;
     }
 
@@ -1295,6 +1366,7 @@ public final class Game {
             broadcastGame("&c人数不足，开局倒计时已取消。");
         }
         states.remove(id);
+        grounded.remove(id);
         if (state == State.RUNNING) {
             player.setGameMode(GameMode.SURVIVAL);
             player.getInventory().clear();
@@ -1304,6 +1376,9 @@ public final class Game {
         }
         updateSidebar(true);
         countdown.update();
+        if (session != null) {
+            session.leave(player);
+        }
     }
 
     /** 本局消息的收件人：所有参赛/等待玩家 + 附近的观战者（去重）。 */
@@ -1328,8 +1403,8 @@ public final class Game {
                     out.add(p);
                 }
             }
-        } catch (Throwable ignored) {
-            // 没有主城/旧版主城时自动忽略
+        } catch (RuntimeException | LinkageError ex) {
+            Failures.recordAndWarn("dontdoit.查询观战者", ex);
         }
         return out;
     }

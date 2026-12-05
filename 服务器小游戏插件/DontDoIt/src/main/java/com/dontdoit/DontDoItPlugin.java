@@ -21,7 +21,6 @@ public class DontDoItPlugin extends JavaPlugin {
             cmd.setExecutor(command);
             cmd.setTabCompleter(command);
         }
-        getServer().getPluginManager().registerEvents(new DontDoItListener(this, manager), this);
 
         // 主城回城 / /hub 时把玩家踢出本游戏（silent=true：不在场中时不刷提示）
         HubAPI.registerLobbyHandler(p -> manager.leave(p, true));

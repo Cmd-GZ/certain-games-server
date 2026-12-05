@@ -5,6 +5,7 @@ import com.dontdoit.DontDoItPlugin;
 import com.dontdoit.Game;
 import com.dontdoit.Team;
 import com.dontdoit.TeamColor;
+import com.hub.session.GameMenu;
 import com.hub.util.Chat;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -18,11 +19,30 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** 等待室的选队菜单：所有队伍颜色一屏展示，点一下就能换队。 */
-public final class TeamSelectMenu {
+public final class TeamSelectMenu implements GameMenu {
 
     public static final String TITLE = "&8选队菜单";
 
-    private TeamSelectMenu() {
+    private final DontDoItManager manager;
+    private final Game game;
+    private final Inventory inventory;
+
+    private TeamSelectMenu(DontDoItManager manager, Game game, int size) {
+        this.manager = manager;
+        this.game = game;
+        inventory = Bukkit.createInventory(this, size, Chat.color(TITLE));
+    }
+
+    @Override
+    public Inventory getInventory() {
+        return inventory;
+    }
+
+    @Override
+    public void onClick(InventoryClickEvent event) {
+        if (event.getWhoClicked() instanceof Player player && manager.gameOf(player) == game) {
+            handleClick(manager, player, event);
+        }
     }
 
     public static ItemStack item(DontDoItManager manager, Game game, Player player) {
@@ -44,7 +64,7 @@ public final class TeamSelectMenu {
         List<Team> teams = game.teams();
         int rows = Math.max(2, (teams.size() + 1 + 8) / 9);
         rows = Math.min(6, rows);
-        Inventory inv = Bukkit.createInventory(null, rows * 9, Chat.color(TITLE));
+        Inventory inv = new TeamSelectMenu(manager, game, rows * 9).getInventory();
         List<Team> shown = teams.subList(0, Math.min(teams.size(), rows * 9 - 1));
 
         ItemStack filler = new ItemStack(Material.GRAY_STAINED_GLASS_PANE);
@@ -102,7 +122,7 @@ public final class TeamSelectMenu {
     }
 
     /** @return 是否处理了这次点击 */
-    public static boolean handleClick(DontDoItManager manager, Player player, InventoryClickEvent event) {
+    private static boolean handleClick(DontDoItManager manager, Player player, InventoryClickEvent event) {
         if (!(event.getView().title().equals(Chat.color(TITLE)))) {
             return false;
         }
@@ -118,13 +138,10 @@ public final class TeamSelectMenu {
             game.joinTeam(player, shown.get(slot).getColor());
             player.closeInventory();
         } else if (slot == shown.size()) {
-            Team team = game.teamOf(player);
+            Team team = game.leaveTeam(player);
             if (team != null) {
-                team.remove(player);
-                com.hub.api.HubAPI.setTabNameColor(player.getUniqueId(), null);
                 player.closeInventory();
                 Chat.send(player, "&7你退出了 " + team.displayName());
-                manager.refreshWaitItems(player);
             }
         }
         return true;

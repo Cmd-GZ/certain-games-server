@@ -1,6 +1,7 @@
 package com.dontdoit.menu;
 
 import com.dontdoit.DontDoItManager;
+import com.hub.session.GameMenu;
 import com.hub.util.Chat;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -14,18 +15,19 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** 游戏内设置菜单：玩法开关点一下立即生效，并写回 config.yml。 */
-public final class SettingsMenu {
+public final class SettingsMenu implements GameMenu {
 
     public static final String TITLE = "&8不要做挑战 · 设置";
 
     private final DontDoItManager manager;
+    private Inventory inventory;
 
     public SettingsMenu(DontDoItManager manager) {
         this.manager = manager;
     }
 
     public void open(Player player) {
-        Inventory inv = Bukkit.createInventory(null, 27, Chat.color(TITLE));
+        Inventory inv = inventory = Bukkit.createInventory(this, 27, Chat.color(TITLE));
         fill(inv);
         inv.setItem(10, toggle(Material.WRITABLE_BOOK, "&d自定义词条",
                 manager.customCriteriaEnabled(),
@@ -88,7 +90,19 @@ public final class SettingsMenu {
         }
     }
 
-    public boolean handleClick(Player player, InventoryClickEvent event) {
+    @Override
+    public Inventory getInventory() {
+        return inventory;
+    }
+
+    @Override
+    public void onClick(InventoryClickEvent event) {
+        if (event.getWhoClicked() instanceof Player player && (player.isOp() || player.hasPermission("ddi.admin"))) {
+            handleClick(player, event);
+        }
+    }
+
+    private boolean handleClick(Player player, InventoryClickEvent event) {
         if (!event.getView().title().equals(Chat.color(TITLE))) {
             return false;
         }

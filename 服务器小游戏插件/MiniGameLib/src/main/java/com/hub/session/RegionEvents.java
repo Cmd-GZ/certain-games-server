@@ -85,8 +85,13 @@ public final class RegionEvents implements Listener {
         bridgePlayer(event, event.getPlayer());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onGameModeChange(org.bukkit.event.player.PlayerGameModeChangeEvent event) {
+        bridgePlayer(event, event.getPlayer());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onBookEdit(org.bukkit.event.player.PlayerEditBookEvent event) {
         bridgePlayer(event, event.getPlayer());
     }
 

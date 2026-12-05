@@ -5,6 +5,8 @@ import com.dontdoit.menu.SettingsMenu;
 import com.dontdoit.menu.TeamSelectMenu;
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
+import com.hub.room.RoomContext;
+import com.hub.room.RoomManager;
 import com.hub.data.PlayerStats;
 import com.hub.util.Chat;
 import org.bukkit.Bukkit;
@@ -36,7 +38,8 @@ import java.util.function.Consumer;
 public final class DontDoItManager {
 
     public static final String GAME = "不要做挑战";
-    public static final String STATS_NAMESPACE = "dontdoit";
+    public static final String KEY = "dontdoit";
+    public static final String STATS_NAMESPACE = KEY;
 
     private final DontDoItPlugin plugin;
     private final Map<String, DontDoItArena> arenas = new LinkedHashMap<>();
@@ -250,7 +253,7 @@ public final class DontDoItManager {
     }
 
     public void shutdown() {
-        for (Game game : games.values()) {
+        for (Game game : new ArrayList<>(games.values())) {
             game.shutdown();
         }
         sidebar.hideAll();
@@ -598,6 +601,18 @@ public final class DontDoItManager {
         return games.get(name);
     }
 
+    Game gameForCommand(Player player, String name) {
+        String selected = RoomContext.currentRoomId();
+        if (selected != null) {
+            return games.get(selected);
+        }
+        Game standing = gameOf(player);
+        if (standing != null && (name == null || name.equals(standing.arena().getName()) || name.equals(standing.key()))) {
+            return standing;
+        }
+        return game(name);
+    }
+
     public Map<String, Game> games() {
         return games;
     }
@@ -624,12 +639,12 @@ public final class DontDoItManager {
     }
 
     public void removeArena(String name) {
-        Game game = games.remove(name);
         DontDoItArena arena = arenas.get(name);
-        if (game != null) {
-            // 先把人送回主城、还原地图与世界规则，再删场地
-            game.reset();
-            game.shutdown();
+        for (Game game : new ArrayList<>(games.values())) {
+            if (name.equals(game.arena().getName())) {
+                game.reset();
+                games.remove(game.key(), game);
+            }
         }
         if (arena != null) {
             java.io.File baseline = baselineFile(arena);
@@ -657,18 +672,38 @@ public final class DontDoItManager {
         if (game == null || game.arena() == null) {
             return;
         }
-        HubAPI.setArena(GAME, game.arena().getName(), game.hubState(),
-                game.playerCount() + game.playingCount(), game.hubExtra());
+        String room = game.roomId();
+        if (room != null) {
+            RoomContext.pushRoom(room);
+        }
+        try {
+            HubAPI.setArena(GAME, game.arena().getName(), game.hubState(),
+                    game.playerCount(), game.hubExtra());
+            HubAPI.setArenaSpectator(GAME, game.arena().getName(), game.arena().spectator());
+        } finally {
+            if (room != null) {
+                RoomContext.popRoom();
+            }
+        }
     }
 
     // ================== 加入 / 离开 ==================
 
     public String join(Player player, String arenaName) {
+        RoomManager.Room room = RoomContext.roomOfPlayer(player.getUniqueId());
+        if (room == null && RoomContext.currentRoomId() != null) {
+            room = RoomManager.room(RoomContext.currentRoomId());
+        }
+        if (room != null && KEY.equals(room.game())) {
+            arenaName = room.arena();
+        } else {
+            room = null;
+        }
         DontDoItArena arena = arenaName == null ? defaultArena() : arenas.get(arenaName);
         if (arena == null) {
             return "场地不存在：" + arenaName;
         }
-        Game game = games.get(arena.getName());
+        Game game = room == null ? games.get(arena.getName()) : roomGame(room, arena);
         if (game == null) {
             return "场地未加载。";
         }
@@ -676,12 +711,18 @@ public final class DontDoItManager {
             return "这个场地正在游戏中，等下一局。";
         }
         Game current = playerGame.get(player.getUniqueId());
-        if (current != null && current != game) {
-            leave(player, false);
+        if (current != null) {
+            return current == game ? "你已经在这个房间。" : "请先退出当前对局。";
         }
-        Location lobby = arena.lobby();
+        Location lobby = game.arena().lobby();
         if (lobby == null) {
             return "场地等待点未配置（/ddi setlobby）。";
+        }
+        if (lobby.getWorld() == null) {
+            return "请先用大厅菜单创建房间。";
+        }
+        if (!game.attach(player)) {
+            return "请先退出当前对局。";
         }
         playerGame.put(player.getUniqueId(), game);
         game.addWaiting(player);
@@ -694,6 +735,13 @@ public final class DontDoItManager {
         game.onJoinMessage(player);
         reportArena(game);
         return null;
+    }
+
+    private Game roomGame(RoomManager.Room room, DontDoItArena arena) {
+        return games.computeIfAbsent(room.roomId, key -> room.arenasOf(KEY).stream()
+                .filter(slot -> arena.getName().equals(slot.arenaName()))
+                .map(slot -> new Game(this, arena.forWorld(slot.world()), key))
+                .findFirst().orElse(null));
     }
 
     public void leave(Player player, boolean silent) {
@@ -717,15 +765,10 @@ public final class DontDoItManager {
     }
 
     public void forget(Game game) {
-        for (Team t : game.teams()) {
-            for (Player p : t.members()) {
-                playerGame.remove(p.getUniqueId());
-            }
+        playerGame.values().removeIf(current -> current == game);
+        if (game.roomId() != null) {
+            games.remove(game.roomId(), game);
         }
-        for (UUID id : new ArrayList<>(game.waitingIds())) {
-            playerGame.remove(id);
-        }
-        reportArena(game);
     }
 
     // ================== 等待室道具 ==================

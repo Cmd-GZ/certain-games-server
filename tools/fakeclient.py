@@ -8,7 +8,7 @@
 它能做的事很有限，但够用：
   * 按真实协议登录（离线模式，无加密），停在某个点不动；
   * 应答 keep-alive / ping（不然 30 秒被踢）；
-  * 到点往聊天栏发几条命令（如 `arcade join`），然后就一直挂着。
+  * 按时间表发聊天命令或选择快捷栏格子（如 `arcade join;12:@slot=9`）。
 
 协议号/包 ID 不是猜的：从 `server.jar` 里 `net/minecraft/network/protocol/**` 的
 `*Protocols.class` 按注册顺序读出来（见 AGENTS.md 硬规则第 6 条"机制不确定就读字节码"）。
@@ -109,6 +109,7 @@ SB_PLAY_CHAT_COMMAND = 0x07
 SB_PLAY_CONFIG_ACK = 0x10
 SB_PLAY_KEEPALIVE = 0x1C
 SB_PLAY_PONG = 0x2D
+SB_PLAY_SET_CARRIED_ITEM = 0x35
 
 MAX_PACKET = 32 * 1024 * 1024       # 26.2 的 registry 包很大，但不会这么大
 
@@ -427,6 +428,10 @@ class Bot:
         self.conn.send(SB_PLAY_CHAT_COMMAND, write_string(command))
         log(f"[{self.name}] 发送命令：/{command}")
 
+    def select_hotbar(self, slot):
+        self.conn.send(SB_PLAY_SET_CARRIED_ITEM, struct.pack(">h", slot - 1))
+        log(f"[{self.name}] 选中快捷栏第 {slot} 格")
+
 
 # ---------------- 就绪闸门 ----------------
 
@@ -482,7 +487,11 @@ def run_schedule(args, bot, t0, actions):
     while True:
         now = time.monotonic()
         while idx < len(actions) and now >= t0 + actions[idx][0]:
-            bot.send_command(actions[idx][1])
+            action = actions[idx][1]
+            if action.startswith("@slot="):
+                bot.select_hotbar(int(action.removeprefix("@slot=")))
+            else:
+                bot.send_command(action)
             idx += 1
         if idx >= len(actions) and now >= end:
             return
@@ -658,6 +667,8 @@ def main():
                 delay = float(head.strip())
                 item = tail.strip()
             if item:
+                if item.startswith("@slot=") and not re.fullmatch(r"@slot=[1-9]", item):
+                    ap.error("快捷栏格子必须写成 @slot=1 到 @slot=9")
                 commands.append((delay, item))
         out = []
         offset = args.delay

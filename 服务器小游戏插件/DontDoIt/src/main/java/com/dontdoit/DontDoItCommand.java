@@ -63,7 +63,7 @@ public final class DontDoItCommand implements CommandExecutor, TabCompleter {
             });
             case "reload" -> admin(sender, () -> {
                 for (Game g : manager.games().values()) {
-                    if (g.state() == Game.State.RUNNING) {
+                    if (g.state() != Game.State.WAITING || g.playerCount() > 0) {
                         Chat.send(sender, "&c有对局正在进行，先 /ddi stop 再重载。");
                         return;
                     }
@@ -444,11 +444,7 @@ public final class DontDoItCommand implements CommandExecutor, TabCompleter {
     // ---------- 对局控制 ----------
 
     private void start(CommandSender sender, String[] args) {
-        DontDoItArena arena = arenaArg(sender, args);
-        if (arena == null) {
-            return;
-        }
-        Game game = manager.game(arena.getName());
+        Game game = matchArg(sender, args);
         if (game == null) {
             return;
         }
@@ -460,15 +456,20 @@ public final class DontDoItCommand implements CommandExecutor, TabCompleter {
     }
 
     private void stop(CommandSender sender, String[] args) {
-        DontDoItArena arena = arenaArg(sender, args);
-        if (arena == null) {
-            return;
-        }
-        Game game = manager.game(arena.getName());
+        Game game = matchArg(sender, args);
         if (game != null) {
             game.reset();
             Chat.send(sender, "&a已结束并重置场地。");
         }
+    }
+
+    private Game matchArg(CommandSender sender, String[] args) {
+        Player player = sender instanceof Player p ? p : null;
+        Game game = manager.gameForCommand(player, args.length > 1 ? args[1] : null);
+        if (game == null) {
+            Chat.send(sender, "&c请指定有效的场地或房间。");
+        }
+        return game;
     }
 
     private void change(CommandSender sender, String[] args) {
@@ -624,7 +625,7 @@ public final class DontDoItCommand implements CommandExecutor, TabCompleter {
     private String teamGameName(Team team) {
         for (Game game : manager.games().values()) {
             if (game.teams().contains(team)) {
-                return game.arena().getName();
+                return game.key();
             }
         }
         return null;

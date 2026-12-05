@@ -54,8 +54,7 @@ python3 tools/fakeclient.py --port 25560 --name TestBot \
     --commands '2:hill join;5:arcade join'   # 每项可写 "<秒>:" 前缀 = 相对上一条的延迟
 ```
 
-它能做：登录、停在原地、应答 keep-alive/ping、按时间表发命令。
-它**不做**：移动、交互、看画面 —— 需要"点方块/看菜单"的验证还是得真人进服。
+假玩家可以登录、应答 keep-alive/ping，并按时间表发命令和选快捷栏。`5:@slot=9` 会在上一项执行 5 秒后切到第 9 格。需要走位、点方块或查看菜单时用 Minecraft 客户端进服。
 
 ### 人工测试服的三个注意点
 

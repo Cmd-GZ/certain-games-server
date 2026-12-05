@@ -46,6 +46,7 @@ public class MiniGameLibPlugin extends JavaPlugin implements Listener {
         getServer().getPluginManager().registerEvents(new com.hub.session.SessionEvents(), this);
         // C 类（伤害/破坏/放置）的区域裁决分发器，设计见 docs/区域裁决设计.md
         getServer().getPluginManager().registerEvents(new com.hub.session.RegionEvents(), this);
+        getServer().getPluginManager().registerEvents(new com.hub.session.ObservedActions(), this);
 
         // 主线程卡顿检测：回答"服务器为什么会突然卡一段"
         com.hub.diagnostics.TickWatchdog.start(this);

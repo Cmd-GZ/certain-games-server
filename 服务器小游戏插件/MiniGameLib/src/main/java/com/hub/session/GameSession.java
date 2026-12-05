@@ -450,6 +450,18 @@ public abstract class GameSession {
     protected void onGameEvent(org.bukkit.event.Event event) {
     }
 
+    /** 观察裁决后的原始事件，用于词条及动作计数。 */
+    protected void onObservedAction(Player player, org.bukkit.event.Event event) {
+    }
+
+    final void fireObservedAction(Player player, org.bukkit.event.Event event) {
+        try {
+            onObservedAction(player, event);
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn(gameKey + ".观察动作/" + event.getEventName(), ex);
+        }
+    }
+
     /**
      * **公共区事件要不要也派给本会话**（默认 false）。
      *

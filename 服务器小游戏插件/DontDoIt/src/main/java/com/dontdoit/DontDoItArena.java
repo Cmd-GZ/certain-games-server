@@ -1,9 +1,11 @@
 package com.dontdoit;
 
-import org.bukkit.Bukkit;
+import com.hub.world.Worlds;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
+
+import java.util.Locale;
 
 /** 一个场地：中心、边长、等待点、观战点；开局时用于定位石层与生成矿物。 */
 public final class DontDoItArena {
@@ -27,6 +29,16 @@ public final class DontDoItArena {
         this.areaSize = 64;
         this.lobbyText = "0,70,0,0,0";
         this.spectatorText = "0,90,0,0,0";
+    }
+
+    DontDoItArena forWorld(World world) {
+        DontDoItArena copy = new DontDoItArena(name);
+        copy.worldName = world.getName();
+        copy.centerText = centerText;
+        copy.areaSize = areaSize;
+        copy.lobbyText = lobbyText;
+        copy.spectatorText = spectatorText;
+        return copy;
     }
 
     public String getName() {
@@ -53,7 +65,7 @@ public final class DontDoItArena {
     }
 
     public World world() {
-        return Bukkit.getWorld(worldName);
+        return Worlds.resolve(worldName);
     }
 
     public String getWorldName() {
@@ -91,7 +103,7 @@ public final class DontDoItArena {
     }
 
     public void setCenter(Location loc) {
-        this.worldName = loc.getWorld().getName();
+        this.worldName = Worlds.tokenOf(loc.getWorld());
         this.centerText = fmt(loc);
     }
 
@@ -189,11 +201,11 @@ public final class DontDoItArena {
     }
 
     private static String fmt(Location loc) {
-        return String.format("%.1f,%.1f,%.1f", loc.getX(), loc.getY(), loc.getZ());
+        return String.format(Locale.ROOT, "%.1f,%.1f,%.1f", loc.getX(), loc.getY(), loc.getZ());
     }
 
     private static String fmtWithAngles(Location loc) {
-        return String.format("%.1f,%.1f,%.1f,%.1f,%.1f",
+        return String.format(Locale.ROOT, "%.1f,%.1f,%.1f,%.1f,%.1f",
                 loc.getX(), loc.getY(), loc.getZ(), loc.getYaw(), loc.getPitch());
     }
 }
