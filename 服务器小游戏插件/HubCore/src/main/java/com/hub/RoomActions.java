@@ -182,7 +182,7 @@ public final class RoomActions {
             }
             com.hub.room.RoomContext.pushRoom(room.roomId);
             try {
-                p.performCommand(join);
+                com.hub.room.RoomContext.dispatch(p, join);
             } finally {
                 com.hub.room.RoomContext.popRoom();
             }
@@ -201,7 +201,8 @@ public final class RoomActions {
                     org.bukkit.Bukkit.getPluginManager().getPlugin("HubCore"),
                     () -> {
                         Player online = org.bukkit.Bukkit.getPlayer(p.getUniqueId());
-                        if (online == null || !online.isOnline()) {
+                        if (online == null || !online.isOnline()
+                                || !roomId.equals(com.hub.room.RoomContext.roomIdOfPlayer(online.getUniqueId()))) {
                             return;
                         }
                         if (com.hub.session.PlayerSessions.sessionOf(online.getUniqueId()) == null) {
@@ -241,7 +242,7 @@ public final class RoomActions {
                 cmd = join.split("\\s+")[0] + " reload";
             }
             // 以**控制台身份**执行：不依赖玩家权限，也不产生"玩家执行了命令"的噪音
-            boolean ok = org.bukkit.Bukkit.dispatchCommand(
+            boolean ok = com.hub.room.RoomContext.dispatch(
                     org.bukkit.Bukkit.getConsoleSender(), cmd);
             log(hub, "[/hub join] 让 " + gameKey + " 重载配置：/" + cmd
                     + (ok ? "" : "（命令是否被识别？）"));
@@ -264,12 +265,16 @@ public final class RoomActions {
      * 立刻查会拿到 null。这里最多重试 3 次（1 tick / 5 tick / 20 tick）。
      */
     private static void stampRoomLater(Player p, String roomId, int attempt) {
-        if (p == null || roomId == null) {
+        if (p == null || !p.isOnline() || roomId == null
+                || !roomId.equals(com.hub.room.RoomContext.roomIdOfPlayer(p.getUniqueId()))) {
             return;
         }
         com.hub.session.GameSession session =
                 com.hub.session.PlayerSessions.sessionOf(p.getUniqueId());
         if (session != null) {
+            if (session.roomId() != null && !roomId.equals(session.roomId())) {
+                return;
+            }
             session.bindRoom(roomId);
             if (plugin != null) {
                 plugin.getLogger().info("[/hub join] " + p.getName() + " 的会话已绑定房间 "

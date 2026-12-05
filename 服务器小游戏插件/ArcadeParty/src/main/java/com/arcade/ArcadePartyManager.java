@@ -1226,7 +1226,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             for (UUID id : party().transitionParticipants) {
                 Player p = Bukkit.getPlayer(id);
                 if (p != null) {
-                    boolean ok = p.performCommand(joinCmd);
+                    boolean ok = com.hub.room.RoomContext.dispatch(p, joinCmd);
                     if (!ok) {
                         plugin.getLogger().warning("[派对] 关卡命令执行失败（未知命令？）：/" + joinCmd);
                     }
@@ -1319,7 +1319,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
                 for (UUID id : new ArrayList<>(party().roundParticipants)) {
                     Player p = Bukkit.getPlayer(id);
                     if (p != null) {
-                        p.performCommand(rejoinCmd);
+                        com.hub.room.RoomContext.dispatch(p, rejoinCmd);
                     }
                 }
             });
@@ -1334,7 +1334,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         // 控制台开局：**必须带上本派对的房间上下文**，否则子游戏会去开"最近加入的那一间"
         final String startCmd = start;
         withPartyRoom(() -> {
-            if (!Bukkit.dispatchCommand(Bukkit.getConsoleSender(), startCmd)) {
+            if (!com.hub.room.RoomContext.dispatch(Bukkit.getConsoleSender(), startCmd)) {
                 plugin.getLogger().warning("[派对] 开局命令没有插件处理：" + startCmd);
             }
         });

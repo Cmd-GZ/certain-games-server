@@ -1,5 +1,8 @@
 package com.hub.room;
 
+import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
+
 /**
  * **房间上下文**：玩家从 `/hub join <房间>` 进来时，框架告诉那个游戏的实例"你在哪个房间"。
  *
@@ -62,6 +65,14 @@ public final class RoomContext {
     public static String currentRoomId() {
         java.util.Deque<String> stack = CURRENT_ROOM.get();
         return stack.isEmpty() ? null : stack.peek();
+    }
+
+    /**
+     * 在当前房间上下文执行插件命令。Paper 的 Brigadier 会把嵌套命令加入当前执行队列，
+     * 等它运行时调用方可能已经弹出了房间；Bukkit 命令表直接执行注册的处理器。
+     */
+    public static boolean dispatch(CommandSender sender, String command) {
+        return Bukkit.getCommandMap().dispatch(sender, command);
     }
 
     private RoomContext() {

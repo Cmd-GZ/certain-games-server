@@ -74,7 +74,7 @@ public class MurderMysteryArena {
     }
 
     public Location getPos1() {
-        return  com.hub.room.RoomBinding.apply("murdermystery", pos1);
+        return roomLocation(pos1);
     }
 
     public void setPos1(Location pos1) {
@@ -82,7 +82,7 @@ public class MurderMysteryArena {
     }
 
     public Location getPos2() {
-        return  com.hub.room.RoomBinding.apply("murdermystery", pos2);
+        return roomLocation(pos2);
     }
 
     public void setPos2(Location pos2) {
@@ -90,7 +90,7 @@ public class MurderMysteryArena {
     }
 
     public Location getCenter() {
-        return  com.hub.room.RoomBinding.apply("murdermystery", center);
+        return roomLocation(center);
     }
 
     public void setCenter(Location center) {
@@ -98,11 +98,18 @@ public class MurderMysteryArena {
     }
 
     public Location getLobbyPoint() {
-        return  com.hub.room.RoomBinding.apply("murdermystery", lobbyPoint);
+        return roomLocation(lobbyPoint);
     }
 
     public void setLobbyPoint(Location lobbyPoint) {
         this.lobbyPoint = lobbyPoint;
+    }
+
+    private Location roomLocation(Location location) {
+        if (location == null) {
+            return null;
+        }
+        return roomKey == null ? com.hub.room.RoomBinding.apply("murdermystery", location.clone()) : location.clone();
     }
 
     public boolean isReady() {

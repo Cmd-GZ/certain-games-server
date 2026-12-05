@@ -961,13 +961,13 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                             if (com.hub.room.RoomContext.roomOfPlayer(p.getUniqueId()) == room
                                     && com.hub.session.PlayerSessions.sessionOf(p.getUniqueId()) == null
                                     && !p.getGameMode().equals(org.bukkit.GameMode.SPECTATOR)) {
-                                p.performCommand(roomCommand(join, room));
+                                com.hub.room.RoomContext.dispatch(p, roomCommand(join, room));
                             }
                         }
                     }
                 }
             }
-            org.bukkit.Bukkit.dispatchCommand(org.bukkit.Bukkit.getConsoleSender(), cmd);
+            com.hub.room.RoomContext.dispatch(org.bukkit.Bukkit.getConsoleSender(), cmd);
         } finally {
             com.hub.room.RoomContext.popRoom();
         }

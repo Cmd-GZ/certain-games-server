@@ -430,7 +430,7 @@ public class GameManager {
             p.setInvulnerable(true);
             Chat.send(p, "&a你已作为猜测者加入本局！&7本局不参与建造，下一局可正常参与建造。");
             broadcast("&e" + p.getName() + "&f 中途加入了本局（仅猜测，&e" + players.size() + "/" + max + "&f 人）");
-            plugin.getVoice().enter(p); // 语音频道：中途加入者立即进本局频道
+            plugin.getVoice().enter(roomKey, p); // 语音频道：中途加入者立即进本局频道
         } else {
             // ---- 等待阶段：正常加入，参与建造轮换 ----
             HubAPI.setGame(id, "猜猜乐");
@@ -463,7 +463,7 @@ public class GameManager {
         if (!players.contains(id)) {
             return;
         }
-        plugin.getVoice().exit(p); // 语音频道：退出即离开本局频道
+        plugin.getVoice().exit(roomKey, p); // 语音频道：退出即离开本局频道
         boolean wasPlaying = phase == Phase.PLAYING;
         players.remove(id);
         names.remove(id);
@@ -744,7 +744,7 @@ public class GameManager {
         for (UUID u : players) {
             Player voicePlayer = Bukkit.getPlayer(u);
             if (voicePlayer != null && voicePlayer.isOnline()) {
-                plugin.getVoice().enter(voicePlayer);
+                plugin.getVoice().enter(roomKey, voicePlayer);
             }
         }
         // 主城观战者与局内玩家共用一个频道：每秒把附近观战者拉进来，退出观战/走远的自动移出
@@ -1363,7 +1363,7 @@ public class GameManager {
         }
         boolean wasPlaying = phase == Phase.PLAYING;
         phase = Phase.WAITING;
-        plugin.getVoice().disband(); // 语音频道：游戏结束自动解散（不会残留到下一局）
+        plugin.getVoice().disband(roomKey); // 语音频道：游戏结束自动解散（不会残留到下一局）
         reportArena();
         currentWord = null;
         wordLen = 0;
@@ -1473,7 +1473,7 @@ public class GameManager {
         }
         cancelEndTask();
         cancelHintTask();
-        plugin.getVoice().disband(); // 关服兜底：删除语音频道
+        plugin.getVoice().disband(roomKey); // 关服兜底：删除语音频道
     }
 
     /**
@@ -1483,6 +1483,8 @@ public class GameManager {
      * 和一个等待倒计时；不取消就随"开一局建一个实例"无限增长。
      */
     public synchronized void shutdown() {
+        stopVoiceSpectatorTask();
+        plugin.getVoice().disband(roomKey);
         cancelEndTask();
         cancelHintTask();
         if (evalTask != null) {
@@ -2074,14 +2076,14 @@ public class GameManager {
         if (phase != Phase.PLAYING || players.isEmpty()) {
             return;
         }
-        Arena arena = plugin.getArenas().getActive();
+        Arena arena = arena();
         double radius = arena != null && arena.isReady() ? arena.getRadiusXZ() + 32.0 : 128.0;
         List<UUID> near = HubAPI.spectatorsNear(players, radius);
         for (UUID id : near) {
             if (voiceSpectators.add(id)) {
                 Player p = Bukkit.getPlayer(id);
                 if (p != null && p.isOnline()) {
-                    plugin.getVoice().enter(p);
+                    plugin.getVoice().enter(roomKey, p);
                 }
             }
         }
@@ -2090,7 +2092,7 @@ public class GameManager {
                 voiceSpectators.remove(id);
                 Player p = Bukkit.getPlayer(id);
                 if (p != null && p.isOnline()) {
-                    plugin.getVoice().exit(p);
+                    plugin.getVoice().exit(roomKey, p);
                 }
             }
         }

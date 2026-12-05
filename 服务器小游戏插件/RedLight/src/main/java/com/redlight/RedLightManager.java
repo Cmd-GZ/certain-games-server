@@ -85,6 +85,7 @@ public final class RedLightManager {
     private final Set<UUID> eliminated = new LinkedHashSet<>();
     /** 按到达终点线的先后顺序记录，结算时前三个就是前三名。 */
     private final List<UUID> finished = new ArrayList<>();
+    private final Set<UUID> disconnectedFinishers = new LinkedHashSet<>();
     private final Map<UUID, Location> snapshots = new HashMap<>();
     private final Map<UUID, Motion> motions = new HashMap<>();
 
@@ -401,7 +402,7 @@ public final class RedLightManager {
         boolean wasWaiting = waiting.remove(id);
         boolean wasPlaying = playing.remove(id);
         boolean wasEliminated = eliminated.remove(id);
-        boolean wasFinished = finished.remove(id);
+        boolean wasFinished = !disconnectedFinishers.contains(id) && finished.remove(id);
         if (!wasWaiting && !wasPlaying && !wasEliminated && !wasFinished) {
             if (!silent) {
                 Chat.send(player, "&e你不在此游戏中。");
@@ -427,7 +428,11 @@ public final class RedLightManager {
         waiting.remove(id);
         playing.remove(id);
         eliminated.remove(id);
-        finished.remove(id);
+        if (finished.contains(id)) {
+            disconnectedFinishers.add(id);
+        }
+        player.setCollidable(true);
+        clearNoCollision(player);
         snapshots.remove(id);
         motions.remove(id);
         removeFromSession(player);
@@ -472,6 +477,7 @@ public final class RedLightManager {
         playing.clear();
         eliminated.clear();
         finished.clear();
+        disconnectedFinishers.clear();
         snapshots.clear();
         motions.clear();
         for (UUID id : new ArrayList<>(waiting)) {
@@ -925,6 +931,7 @@ public final class RedLightManager {
         playing.clear();
         eliminated.clear();
         finished.clear();
+        disconnectedFinishers.clear();
         snapshots.clear();
         motions.clear();
         soloTest = false;
@@ -1102,7 +1109,8 @@ public final class RedLightManager {
             return false;
         }
         UUID id = player.getUniqueId();
-        return waiting.contains(id) || playing.contains(id) || eliminated.contains(id) || finished.contains(id);
+        return waiting.contains(id) || playing.contains(id) || eliminated.contains(id)
+                || (finished.contains(id) && !disconnectedFinishers.contains(id));
     }
 
     public int aliveCount() {
@@ -1127,6 +1135,7 @@ public final class RedLightManager {
         all.addAll(playing);
         all.addAll(eliminated);
         all.addAll(finished);
+        all.removeAll(disconnectedFinishers);
         return all;
     }
 

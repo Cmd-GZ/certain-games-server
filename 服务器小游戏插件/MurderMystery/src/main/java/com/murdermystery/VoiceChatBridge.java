@@ -39,7 +39,7 @@ interface VoiceChatBridge {
     void exit(UUID id);
 
     /** 被淘汰：保留局内标记，并拉进「死人组」（跨全图恒定音量的死者频道）。 */
-    void eliminated(UUID id);
+    void eliminated(UUID id, String roomKey);
 
     /** 关服 / 插件禁用时断开引用。 */
     void shutdown();
@@ -54,8 +54,8 @@ interface VoiceChatBridge {
             return (VoiceChatBridge) Class.forName("com.murdermystery.VoiceChatHook")
                     .getDeclaredConstructor(Plugin.class)
                     .newInstance(plugin);
-        } catch (Throwable t) {
-            plugin.getLogger().warning("Simple Voice Chat 集成加载失败，按未安装处理：" + t);
+        } catch (ReflectiveOperationException | LinkageError ex) {
+            com.hub.diagnostics.Failures.recordAndWarn("murdermystery.语音初始化", ex);
             return new Noop();
         }
     }
@@ -79,7 +79,7 @@ interface VoiceChatBridge {
         }
 
         @Override
-        public void eliminated(UUID id) {
+        public void eliminated(UUID id, String roomKey) {
         }
 
         @Override

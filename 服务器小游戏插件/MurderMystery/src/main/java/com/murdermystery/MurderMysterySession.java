@@ -38,10 +38,15 @@ import org.bukkit.event.player.PlayerDropItemEvent;
 final class MurderMysterySession extends GameSession {
 
     private final MurderMysteryManager manager;
+    private final String key;
 
-    MurderMysterySession(MurderMysteryManager manager, String arenaName) {
+    MurderMysterySession(MurderMysteryManager manager, String key, String arenaName) {
         super("murdermystery", arenaName);
         this.manager = manager;
+        this.key = key;
+        if (com.hub.room.RoomManager.room(key) != null) {
+            bindRoom(key);
+        }
         // I3 C1：局内禁改方块（原 `onBreak`/`onPlace` 的逐字等价搬运）
         arbiter()
                 .on(com.hub.session.EventKind.BLOCK_BREAK, ctx -> {
@@ -68,7 +73,7 @@ final class MurderMysterySession extends GameSession {
 
     @Override
     protected void onEnd(EndReason reason) {
-        manager.doEndGame(arenaName());
+        manager.doEndGame(key, reason);
     }
 
     // ---------- I3 A 批：从 listener 搬过来的处理器 ----------
@@ -85,7 +90,7 @@ final class MurderMysterySession extends GameSession {
         if (arenaName == null) {
             return;
         }
-        MurderMysteryArena a = manager.getArena(arenaName);
+        MurderMysteryArena a = manager.liveArena(key);
         if (a == null || a.getState() != MurderMysteryArena.State.RUNNING) {
             return;
         }
@@ -108,7 +113,7 @@ final class MurderMysterySession extends GameSession {
         if (arenaName == null) {
             return;
         }
-        MurderMysteryArena a = manager.getArena(arenaName);
+        MurderMysteryArena a = manager.liveArena(key);
         if (a == null) {
             return;
         }
@@ -238,12 +243,7 @@ final class MurderMysterySession extends GameSession {
 
     @Override
     protected void onGameEvent(org.bukkit.event.Event event) {
-        if (event instanceof EntityDamageEvent e) {
-        // 地图保护：对局中的玩家（或 TA 的弹射物）不能打坏地图上的盔甲架/展示框/装饰实体
-        if (!(e.getEntity() instanceof Player) && attackerInArena(e)) {
-            e.setCancelled(true);
-            return;
-        }
+        if (event instanceof EntityDamageEvent e && !(e instanceof EntityDamageByEntityEvent)) {
         EntityDamageEvent.DamageCause cause = e.getCause();
         if (cause == EntityDamageEvent.DamageCause.ENTITY_ATTACK
                 || cause == EntityDamageEvent.DamageCause.ENTITY_SWEEP_ATTACK
@@ -262,7 +262,7 @@ final class MurderMysterySession extends GameSession {
         if (vArena == null) {
             return;
         }
-        MurderMysteryArena arena = manager.plugin().getManager().getArena(vArena);
+        MurderMysteryArena arena = manager.liveArena(key);
         if (arena == null || arena.getState() != MurderMysteryArena.State.RUNNING) {
             return;
         }
@@ -273,6 +273,9 @@ final class MurderMysterySession extends GameSession {
         }
         if (event instanceof EntityDamageByEntityEvent e) {
         if (!(e.getEntity() instanceof Player victim)) {
+            if (attackerInArena(e)) {
+                e.setCancelled(true);
+            }
             return;
         }
         MurderMysteryManager m = manager.plugin().getManager();
@@ -281,11 +284,11 @@ final class MurderMysterySession extends GameSession {
             e.setCancelled(true);
             return;
         }
-        String vArena = m.arenaOf(victim.getUniqueId());
+        String vArena = m.keyOf(victim.getUniqueId());
         if (vArena == null) {
             return;
         }
-        MurderMysteryArena arena = m.getArena(vArena);
+        MurderMysteryArena arena = m.liveArena(key);
         if (arena == null || arena.getState() != MurderMysteryArena.State.RUNNING) {
             return;
         }
@@ -302,7 +305,7 @@ final class MurderMysterySession extends GameSession {
                 e.setCancelled(true);
                 return;
             }
-            String sArena = m.arenaOf(shooter.getUniqueId());
+            String sArena = m.keyOf(shooter.getUniqueId());
             if (sArena == null || !sArena.equals(vArena)) {
                 e.setCancelled(true); // 场外弹射物无效
                 return;
@@ -331,7 +334,7 @@ final class MurderMysterySession extends GameSession {
 
         // 近战
         if (e.getDamager() instanceof Player attacker) {
-            String dArena = m.arenaOf(attacker.getUniqueId());
+            String dArena = m.keyOf(attacker.getUniqueId());
             if (dArena == null || !dArena.equals(vArena)) {
                 e.setCancelled(true);
                 return;
@@ -449,7 +452,7 @@ final class MurderMysterySession extends GameSession {
             return;
         }
         String arenaName = m.arenaOf(p.getUniqueId());
-        MurderMysteryArena a = arenaName == null ? null : m.getArena(arenaName);
+        MurderMysteryArena a = arenaName == null ? null : m.liveArena(key);
         if (a == null || a.getState() != MurderMysteryArena.State.RUNNING
                 || !a.getPlayers().contains(p.getUniqueId())) {
             e.setCancelled(true);
@@ -575,7 +578,7 @@ final class MurderMysterySession extends GameSession {
         if (arenaName == null) {
             return false;
         }
-        MurderMysteryArena a = manager.plugin().getManager().getArena(arenaName);
+        MurderMysteryArena a = manager.liveArena(key);
         return a != null && a.getPlayers().contains(p.getUniqueId());
     }
 }

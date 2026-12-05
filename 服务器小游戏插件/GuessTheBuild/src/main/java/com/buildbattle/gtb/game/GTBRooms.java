@@ -296,8 +296,17 @@ public final class GTBRooms {
         return started;
     }
 
-    /** 控制台 {@code /gtb stop}：把**每个正在进行的房间实例**都结束掉。 */
+    /** {@code /hub stop} 传入房间上下文，直接执行 {@code /gtb stop} 时处理所有房间。 */
     public int stopAll() {
+        String context = RoomContext.currentRoomId();
+        if (context != null) {
+            GameManager room = liveArenas.get(context);
+            if (room != null && room.getPhase() == GameManager.Phase.PLAYING) {
+                room.stop(null);
+                return 1;
+            }
+            return 0;
+        }
         int stopped = 0;
         for (GameManager manager : allManagers()) {
             if (manager.getPhase() == GameManager.Phase.PLAYING) {

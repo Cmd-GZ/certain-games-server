@@ -17,13 +17,15 @@ public interface VoiceChatBridge {
     void load(Settings settings);
 
     /** 玩家进入语音频道（开局对全员调用，中途加入者单独调用）。 */
-    void enter(Player p);
+    void enter(String roomKey, Player p);
 
     /** 玩家离开语音频道（退出/被踢/断线）。 */
-    void exit(Player p);
+    void exit(String roomKey, Player p);
 
     /** 解散频道：所有人退出并删除该频道。 */
-    void disband();
+    void disband(String roomKey);
+
+    void disbandAll();
 
     /** config.yml 的 voice 段。 */
     record Settings(boolean enabled, boolean lock, boolean isolated, String channelName) {
@@ -35,15 +37,19 @@ public interface VoiceChatBridge {
         }
 
         @Override
-        public void enter(Player p) {
+        public void enter(String roomKey, Player p) {
         }
 
         @Override
-        public void exit(Player p) {
+        public void exit(String roomKey, Player p) {
         }
 
         @Override
-        public void disband() {
+        public void disband(String roomKey) {
+        }
+
+        @Override
+        public void disbandAll() {
         }
     };
 
@@ -70,8 +76,8 @@ public interface VoiceChatBridge {
         try {
             Class<?> hook = Class.forName("com.buildbattle.gtb.voice.VoiceChatHook");
             return (VoiceChatBridge) hook.getConstructor(Plugin.class).newInstance(plugin);
-        } catch (Throwable t) {
-            plugin.getLogger().warning("Simple Voice Chat 语音频道初始化失败，已跳过：" + t);
+        } catch (ReflectiveOperationException | LinkageError ex) {
+            com.hub.diagnostics.Failures.recordAndWarn("gtb.语音初始化", ex);
             return NOOP;
         }
     }

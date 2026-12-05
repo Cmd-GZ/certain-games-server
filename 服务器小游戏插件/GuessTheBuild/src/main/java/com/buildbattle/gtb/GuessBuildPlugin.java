@@ -161,7 +161,7 @@ public final class GuessBuildPlugin extends JavaPlugin {
             game.restoreAllOnDisable();
         }
         if (voice != null) {
-            voice.disband();
+            voice.disbandAll();
         }
         getLogger().info("建筑猜猜乐 已禁用。");
     }

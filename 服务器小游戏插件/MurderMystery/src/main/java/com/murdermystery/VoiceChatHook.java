@@ -10,10 +10,13 @@ import de.maxhenkel.voicechat.api.events.CreateGroupEvent;
 import de.maxhenkel.voicechat.api.events.EventRegistration;
 import de.maxhenkel.voicechat.api.events.JoinGroupEvent;
 import de.maxhenkel.voicechat.api.events.LeaveGroupEvent;
+import com.hub.diagnostics.Failures;
 import com.hub.voice.VoiceChat;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -49,11 +52,6 @@ final class VoiceChatHook implements VoiceChatBridge {
     /** 在本服 SVC 插件列表里唯一标识我们，不能和别的插件重名。 */
     private static final String PLUGIN_ID = "murdermystery";
 
-    /**
-     * 「死人组」的固定 ID：/mm reload 之后还认得同一个组，不会每局多出一堆同名组。
-     * 组本身不落盘（SVC 的 persistent 只保证不被自动回收），重启服务器后按需重建即可。
-     */
-    private static final UUID DEAD_GROUP_ID = UUID.fromString("8a6f0f4c-4b2a-4f8d-9d3e-2c5b1a7e6f10");
     /** 组名会显示在 SVC 客户端里；必须满足 SVC 的 GROUP_REGEX（无控制字符、不超过 24 字符）。 */
     private static final String DEAD_GROUP_NAME = "死者频道";
 
@@ -66,11 +64,13 @@ final class VoiceChatHook implements VoiceChatBridge {
     /** 还在等待室、尚未正式开局的玩家：这段时间放行主城公共语音组。 */
     private final Set<UUID> waiting = ConcurrentHashMap.newKeySet();
     /** 已淘汰、被拉进「死人组」的玩家；SVC 的事件线程也要读，同样必须并发。 */
-    private final Set<UUID> dead = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, UUID> dead = new ConcurrentHashMap<>();
+    private final Set<UUID> deadChannels = ConcurrentHashMap.newKeySet();
     private volatile VoicechatServerApi api;
     /** 是否已经把 {@link Hook} 注册进 SVC：SVC 不接受同 ID 重复注册，/mm reload 只能改开关不能重注册。 */
     private volatile boolean registered;
     /** {@code voice-chat.block-groups} 的当前值，/mm reload 后热更新（Hook 每次事件读它）。 */
+    private volatile boolean enabled;
     private volatile boolean blockGroups = true;
     /** {@code voice-chat.dead-group.enabled} 的当前值。 */
     private volatile boolean deadGroup = true;
@@ -83,7 +83,8 @@ final class VoiceChatHook implements VoiceChatBridge {
 
     /** 读配置并接入 SVC。 */
     public void load(Settings settings) {
-        blockGroups = settings.enabled() && settings.blockGroups();
+        enabled = settings.enabled();
+        blockGroups = enabled && settings.blockGroups();
         deadGroupIsolated = settings.deadGroupIsolated();
         boolean wantDeadGroup = settings.enabled() && settings.deadGroup();
         if (!wantDeadGroup) {
@@ -92,8 +93,6 @@ final class VoiceChatHook implements VoiceChatBridge {
         }
         deadGroup = wantDeadGroup;
         if (!settings.enabled()) {
-            api = null;
-            inGame.clear();
             return;
         }
         if (registered) {
@@ -116,7 +115,7 @@ final class VoiceChatHook implements VoiceChatBridge {
     public void enter(UUID id) {
         waiting.add(id);
         inGame.add(id);
-        dead.remove(id); // 重新进局：先摘掉死者标记，再做「活人的规矩」
+        removeDeadPlayer(id);
         release(id);
     }
 
@@ -124,7 +123,7 @@ final class VoiceChatHook implements VoiceChatBridge {
     public void play(UUID id) {
         waiting.remove(id);
         inGame.add(id);
-        dead.remove(id);
+        removeDeadPlayer(id);
         release(id);
     }
 
@@ -132,8 +131,7 @@ final class VoiceChatHook implements VoiceChatBridge {
     public void exit(UUID id) {
         waiting.remove(id);
         inGame.remove(id);
-        dead.remove(id); // 必须先摘标记：否则下面的 setGroup(null) 会被「死者不许退组」拦掉
-        release(id);
+        removeDeadPlayer(id);
     }
 
     /**
@@ -143,17 +141,20 @@ final class VoiceChatHook implements VoiceChatBridge {
      * <p>{@code voice-chat.dead-group.enabled: false} 时退回旧行为：只踢出语音组，
      * 靠 SVC 原生的旁观者语音范围。
      */
-    public void eliminated(UUID id) {
+    public void eliminated(UUID id, String roomKey) {
         if (!deadGroup) {
             release(id);
             return;
         }
-        dead.add(id);
-        putIntoDeadGroup(id);
+        UUID channel = UUID.nameUUIDFromBytes((PLUGIN_ID + ":" + roomKey).getBytes(StandardCharsets.UTF_8));
+        dead.put(id, channel);
+        deadChannels.add(channel);
+        putIntoDeadGroup(id, channel);
     }
 
     /** 关服 / 插件禁用时断开引用，避免 SVC 还在回调我们。 */
     public void shutdown() {
+        releaseAllDead();
         api = null;
         inGame.clear();
         waiting.clear();
@@ -162,29 +163,57 @@ final class VoiceChatHook implements VoiceChatBridge {
 
     /** 把玩家踢出当前语音组：null 即「退出当前组」。 */
     private void release(UUID id) {
+        if (enabled) {
+            release(id, null);
+        }
+    }
+
+    private void release(UUID id, UUID channel) {
         VoicechatServerApi a = api;
         if (a == null || id == null) {
             return;
         }
         try {
             VoicechatConnection c = a.getConnectionOf(id);
-            if (c != null && c.isInGroup()) {
+            if (c != null && c.isInGroup() && (channel == null || channel.equals(groupId(c.getGroup())))) {
                 c.setGroup(null);
             }
-        } catch (IllegalStateException ignored) {
-            // SVC 规定不能在「会修改该玩家自身状态」的事件里调 setGroup；
-            // 真遇到时它自己会处理，不该让异常冒到服务器主线程把事件打崩。
+        } catch (RuntimeException ex) {
+            Failures.record("murdermystery.退出语音频道", ex);
         }
     }
 
-    /** 把所有人从死人组里放出来（/mm reload 关掉死者组时用）。 */
-    private void releaseAllDead() {
-        if (dead.isEmpty()) {
+    private void removeDeadPlayer(UUID id) {
+        UUID channel = dead.remove(id);
+        if (channel == null) {
             return;
         }
-        Set<UUID> ids = Set.copyOf(dead);
+        release(id, channel);
+        if (!dead.containsValue(channel)) {
+            removeChannel(channel);
+        }
+    }
+
+    /** 关闭死者频道时先解除成员限制，再移除频道。 */
+    private void releaseAllDead() {
+        Map<UUID, UUID> members = Map.copyOf(dead);
         dead.clear();
-        ids.forEach(this::release);
+        members.forEach(this::release);
+        Set.copyOf(deadChannels).forEach(this::removeChannel);
+    }
+
+    private void removeChannel(UUID channel) {
+        VoicechatServerApi a = api;
+        if (!deadChannels.remove(channel) || a == null) {
+            return;
+        }
+        try {
+            if (findGroup(a, channel) != null) {
+                a.removeGroup(channel);
+            }
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn("murdermystery.移除死者频道", ex);
+        }
     }
 
     /**
@@ -194,7 +223,7 @@ final class VoiceChatHook implements VoiceChatBridge {
      * 那里会派发 {@link JoinGroupEvent}，也就是 {@code block-groups} 用来禁止局内入组的同一个事件——
      * 所以 {@link Hook#onJoinGroup} 里必须给「死人组 + 死者」留一条豁免，否则进不去。
      */
-    private void putIntoDeadGroup(UUID id) {
+    private void putIntoDeadGroup(UUID id, UUID channel) {
         VoicechatServerApi a = api;
         if (a == null) {
             return;
@@ -204,23 +233,23 @@ final class VoiceChatHook implements VoiceChatBridge {
             if (c == null) {
                 return;
             }
-            Group group = deadGroupOf(a);
+            Group group = deadGroupOf(a, channel);
             if (group != null) {
                 c.setGroup(group); // 已经在同一个组里时 SVC 自己会直接 return
             }
-        } catch (IllegalStateException ignored) {
-            // 同 release()：SVC 不允许在会修改该玩家状态的事件里调 setGroup
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn("murdermystery.加入死者频道", ex);
         }
     }
 
     /** 取「死人组」：组表里没有就按当前配置建一个（persistent → 人走光也不会被 SVC 回收）。 */
-    private Group deadGroupOf(VoicechatServerApi a) {
-        Group existing = findGroup(a);
+    private Group deadGroupOf(VoicechatServerApi a, UUID channel) {
+        Group existing = findGroup(a, channel);
         if (existing != null) {
             return existing;
         }
         return a.groupBuilder()
-                .setId(DEAD_GROUP_ID)
+                .setId(channel)
                 .setName(DEAD_GROUP_NAME)
                 .setPersistent(true) // 不算「持久化到磁盘」，只表示不随人走光被清掉
                 .setHidden(true)     // 不出现在客户端的组列表里，活人不会误入
@@ -234,15 +263,11 @@ final class VoiceChatHook implements VoiceChatBridge {
      * 不能用 {@code api.getGroup()}：voicechat-bukkit-2.6.25 在组不存在时也会返回
      * 内部 delegate 为 null 的 GroupImpl，setGroup 时直接 NPE。
      */
-    private static Group findGroup(VoicechatServerApi a) {
-        try {
-            for (Group group : a.getGroups()) {
-                if (group != null && DEAD_GROUP_ID.equals(group.getId())) {
-                    return group;
-                }
+    private static Group findGroup(VoicechatServerApi a, UUID channel) {
+        for (Group group : a.getGroups()) {
+            if (channel.equals(groupId(group))) {
+                return group;
             }
-        } catch (RuntimeException ignored) {
-            // 老版本组表异常时当作没有，交给本次重建
         }
         return null;
     }
@@ -251,8 +276,8 @@ final class VoiceChatHook implements VoiceChatBridge {
         return c != null && c.getPlayer() != null && inGame.contains(c.getPlayer().getUuid());
     }
 
-    private boolean isDead(VoicechatConnection c) {
-        return c != null && c.getPlayer() != null && dead.contains(c.getPlayer().getUuid());
+    private UUID deadChannel(VoicechatConnection c) {
+        return c == null || c.getPlayer() == null ? null : dead.get(c.getPlayer().getUuid());
     }
 
     private boolean isWaiting(VoicechatConnection c) {
@@ -265,8 +290,8 @@ final class VoiceChatHook implements VoiceChatBridge {
         return g != null && hub != null && hub.equals(g.getId());
     }
 
-    private static boolean isDeadGroup(Group g) {
-        return g != null && DEAD_GROUP_ID.equals(g.getId());
+    private static UUID groupId(Group group) {
+        return group == null ? null : group.getId();
     }
 
     /**
@@ -306,11 +331,15 @@ final class VoiceChatHook implements VoiceChatBridge {
          * 走的也是这条路径，必须放行，否则 {@code block-groups: true} 时死者进不了自己的频道。
          */
         private void onJoinGroup(JoinGroupEvent e) {
-            if (!blockGroups) {
+            UUID requested = groupId(e.getGroup());
+            if (requested != null && deadChannels.contains(requested)) {
+                if (!requested.equals(deadChannel(e.getConnection()))) {
+                    e.cancel();
+                }
                 return;
             }
-            if (isDeadGroup(e.getGroup()) && isDead(e.getConnection())) {
-                return; // 死人组豁免
+            if (!blockGroups) {
+                return;
             }
             if (isHubGroup(e.getGroup()) && isWaiting(e.getConnection())) {
                 return; // 等待阶段：主城公共组放行；开局 play() 后不再放行
@@ -325,8 +354,9 @@ final class VoiceChatHook implements VoiceChatBridge {
             if (!blockGroups) {
                 return;
             }
-            if (isDeadGroup(e.getGroup()) && (e.getConnection() == null || isDead(e.getConnection()))) {
-                return; // 死人组豁免（服务端懒建组时 connection 为 null）
+            UUID requested = groupId(e.getGroup());
+            if (requested != null && requested.equals(deadChannel(e.getConnection()))) {
+                return;
             }
             if (isInGame(e.getConnection())) {
                 e.cancel();
@@ -341,7 +371,8 @@ final class VoiceChatHook implements VoiceChatBridge {
          * 那条路径里我们先把 UUID 从 {@code dead} 里摘掉，这里就不会再拦。
          */
         private void onLeaveGroup(LeaveGroupEvent e) {
-            if (deadGroup && isDeadGroup(e.getGroup()) && isDead(e.getConnection())) {
+            UUID current = groupId(e.getGroup());
+            if (deadGroup && current != null && current.equals(deadChannel(e.getConnection()))) {
                 e.cancel();
             }
         }

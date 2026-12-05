@@ -1,5 +1,6 @@
 package com.buildbattle.gtb.voice;
 
+import com.hub.diagnostics.Failures;
 import de.maxhenkel.voicechat.api.BukkitVoicechatService;
 import de.maxhenkel.voicechat.api.Group;
 import de.maxhenkel.voicechat.api.VoicechatApi;
@@ -16,8 +17,9 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.scheduler.BukkitTask;
 
-import java.util.ArrayList;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,19 +42,13 @@ public final class VoiceChatHook implements VoiceChatBridge, VoicechatPlugin {
     /** 本插件的语音 ID（SVC 用来区分各插件的注册）。 */
     private static final String PLUGIN_ID = "guessthebuild";
 
-    /** 频道固定 ID：每局复用同一个频道，避免玩家列表里堆一堆历史频道。 */
-    private static final UUID GROUP_ID = UUID.fromString("7c1f5d2e-9a44-4b3e-8f60-1d2a6b9c0f35");
-
     private final Plugin plugin;
-
-    /** 本局应该在频道里的玩家。 */
-    private final Set<UUID> inGame = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, UUID> memberships = new ConcurrentHashMap<>();
+    private final Set<UUID> channels = ConcurrentHashMap.newKeySet();
 
     private volatile VoicechatServerApi api;
-    private volatile Group group;
     private volatile Settings settings = new Settings(false, true, true, "建筑猜猜乐");
-    private volatile boolean registered;
-    private volatile boolean disbanding;
+    private boolean registered;
     private BukkitTask keepTask;
 
     public VoiceChatHook(Plugin plugin) {
@@ -84,66 +80,78 @@ public final class VoiceChatHook implements VoiceChatBridge, VoicechatPlugin {
 
     @Override
     public void load(Settings newSettings) {
-        this.settings = newSettings == null ? new Settings(false, true, true, "建筑猜猜乐") : newSettings;
-        if (!this.settings.enabled()) {
-            disband();
+        this.settings = newSettings;
+        if (!newSettings.enabled()) {
+            stopKeepTask();
+            memberships.forEach(this::release);
+            List.copyOf(channels).forEach(this::removeChannel);
             return;
         }
         register();
-        if (!inGame.isEmpty()) {
+        if (!memberships.isEmpty()) {
+            channels.addAll(memberships.values());
             startKeepTask();
         }
     }
 
     @Override
-    public void enter(Player p) {
-        if (p == null) {
-            return;
+    public void enter(String roomKey, Player p) {
+        UUID channel = channelId(roomKey);
+        memberships.put(p.getUniqueId(), channel);
+        if (settings.enabled()) {
+            channels.add(channel);
+            assign(p.getUniqueId(), channel);
+            startKeepTask();
         }
-        inGame.add(p.getUniqueId());
-        assign(p.getUniqueId());
-        startKeepTask();
     }
 
     @Override
-    public void exit(Player p) {
-        if (p == null) {
-            return;
-        }
-        // 先摘掉标记再退组：否则会撞上自己注册的 LeaveGroupEvent 拦截，导致退不出去
-        inGame.remove(p.getUniqueId());
-        release(p.getUniqueId());
+    public void exit(String roomKey, Player p) {
+        exit(p.getUniqueId(), channelId(roomKey));
     }
 
     @Override
-    public void disband() {
-        disbanding = true;
+    public void disband(String roomKey) {
+        UUID channel = channelId(roomKey);
+        memberships.forEach((id, joined) -> {
+            if (channel.equals(joined)) {
+                exit(id, channel);
+            }
+        });
+        removeChannel(channel);
+    }
+
+    @Override
+    public void disbandAll() {
+        stopKeepTask();
+        memberships.forEach(this::exit);
+        List.copyOf(channels).forEach(this::removeChannel);
+    }
+
+    private static UUID channelId(String roomKey) {
+        return UUID.nameUUIDFromBytes((PLUGIN_ID + ":" + roomKey).getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void exit(UUID id, UUID channel) {
+        // 退组回调先读玩家归属，摘掉本局归属后再调用 SVC。
+        if (memberships.remove(id, channel)) {
+            release(id, channel);
+        }
+    }
+
+    private void removeChannel(UUID channel) {
+        VoicechatServerApi a = api;
+        if (!channels.remove(channel) || a == null) {
+            return;
+        }
         try {
-            VoicechatServerApi a = this.api;
-            List<UUID> ids = new ArrayList<>(inGame);
-            inGame.clear();
-            stopKeepTask();
-            if (a == null) {
-                group = null;
-                return;
+            if (findGroup(a, channel) != null) {
+                a.removeGroup(channel);
             }
-            for (UUID id : ids) {
-                release(id);
-            }
-            try {
-                if (findGroup(a) != null) {
-                    a.removeGroup(GROUP_ID);
-                }
-            } catch (RuntimeException ignored) {
-                // 频道已被 SVC 自己删掉时忽略
-            }
-            group = null;
-        } finally {
-            disbanding = false;
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn("gtb.移除语音频道", ex);
         }
     }
-
-    // ---------- 内部 ----------
 
     private void register() {
         if (registered) {
@@ -160,71 +168,47 @@ public final class VoiceChatHook implements VoiceChatBridge, VoicechatPlugin {
                 + settings.channelName() + "」（锁死=" + settings.lock() + "）。");
     }
 
-    /** 把一个玩家放进本局频道；连接还没建立时静默失败，由 keepTask 反复补。 */
-    private void assign(UUID id) {
-        VoicechatServerApi a = this.api;
+    private void assign(UUID id, UUID channel) {
+        VoicechatServerApi a = api;
         if (a == null || !settings.enabled()) {
             return;
         }
         VoicechatConnection connection = a.getConnectionOf(id);
         if (connection == null) {
-            return;
+            return;  // 语音客户端连接后由 keepAlive 补入。
         }
         try {
-            Group current = connection.getGroup();
-            if (current != null && GROUP_ID.equals(current.getId())) {
+            if (channel.equals(groupId(connection.getGroup()))) {
                 return;
             }
-            Group target = ensureGroup(a);
-            if (target != null) {
-                connection.setGroup(target);
+            Group target = findGroup(a, channel);
+            if (target == null) {
+                target = a.groupBuilder()
+                        .setId(channel)
+                        .setName(settings.channelName())
+                        .setPersistent(false)
+                        .setHidden(true)
+                        .setType(settings.isolated() ? Group.Type.ISOLATED : Group.Type.NORMAL)
+                        .build();
             }
-        } catch (IllegalStateException ignored) {
-            // SVC 不允许在部分回调里立刻改组：交给 keepTask 下一拍重试
+            connection.setGroup(target);
         } catch (RuntimeException ex) {
-            plugin.getLogger().warning("把玩家加入语音频道失败：" + ex);
+            Failures.record("gtb.加入语音频道", ex);
         }
     }
 
-    private Group ensureGroup(VoicechatServerApi a) {
-        Group g = this.group;
-        if (g != null && findGroup(a) != null) {
-            return g;
-        }
-        g = findGroup(a);
-        if (g == null) {
-            Group.Builder builder = a.groupBuilder()
-                    .setId(GROUP_ID)
-                    .setName(settings.channelName())
-                    .setPersistent(false)
-                    .setHidden(true)
-                    .setType(settings.isolated() ? Group.Type.ISOLATED : Group.Type.NORMAL);
-            try {
-                g = builder.build();
-            } catch (RuntimeException ex) {
-                plugin.getLogger().warning("创建语音频道失败：" + ex);
-                return null;
-            }
-        }
-        this.group = g;
-        return g;
-    }
-
-    private void release(UUID id) {
-        VoicechatServerApi a = this.api;
+    private void release(UUID id, UUID channel) {
+        VoicechatServerApi a = api;
         if (a == null) {
             return;
         }
-        VoicechatConnection connection = a.getConnectionOf(id);
-        if (connection == null) {
-            return;
-        }
         try {
-            if (connection.isInGroup()) {
+            VoicechatConnection connection = a.getConnectionOf(id);
+            if (connection != null && channel.equals(groupId(connection.getGroup()))) {
                 connection.setGroup(null);
             }
-        } catch (RuntimeException ignored) {
-            // 玩家正在断线时 SVC 可能拒绝改组：忽略
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn("gtb.退出语音频道", ex);
         }
     }
 
@@ -244,82 +228,57 @@ public final class VoiceChatHook implements VoiceChatBridge, VoicechatPlugin {
     }
 
     private void keepAlive() {
-        if (!settings.enabled() || inGame.isEmpty()) {
+        if (!settings.enabled() || memberships.isEmpty()) {
             stopKeepTask();
             return;
         }
-        for (UUID id : new ArrayList<>(inGame)) {
+        memberships.forEach((id, channel) -> {
             if (Bukkit.getPlayer(id) == null) {
-                exitById(id);
-                continue;
+                exit(id, channel);
+            } else {
+                assign(id, channel);
             }
-            assign(id);
-        }
-        if (api != null && group != null && findGroup(api) == null) {
-            group = null;
-        }
+        });
     }
 
-    /**
-     * 按固定 ID 在组表里找本局频道。
-     * <p>
-     * 不能用 {@code api.getGroup()}：voicechat-bukkit-2.6.25 在组不存在时也会返回
-     * 内部 delegate 为 null 的 GroupImpl，setGroup 时直接 NPE。
-     */
-    private static Group findGroup(VoicechatServerApi a) {
-        try {
-            for (Group group : a.getGroups()) {
-                if (group != null && GROUP_ID.equals(group.getId())) {
-                    return group;
-                }
+    /** SVC 2.6.25 的 getGroup 在组不存在时仍可能返回空包装，直接查询组表。 */
+    private static Group findGroup(VoicechatServerApi api, UUID channel) {
+        for (Group group : api.getGroups()) {
+            if (channel.equals(groupId(group))) {
+                return group;
             }
-        } catch (RuntimeException ignored) {
-            // 老版本组表异常时当作没有，交给调用方重建
         }
         return null;
     }
 
-    private void exitById(UUID id) {
-        inGame.remove(id);
-        release(id);
-    }
-
-    // ---------- 锁死频道 ----------
-
     private void onCreateGroup(CreateGroupEvent event) {
-        if (blocked(event.getConnection())) {
+        if (settings.enabled() && settings.lock() && expectedChannel(event.getConnection()) != null) {
             deny(event);
         }
     }
 
     private void onJoinGroup(JoinGroupEvent event) {
-        if (!blocked(event.getConnection())) {
+        UUID requested = groupId(event.getGroup());
+        UUID expected = expectedChannel(event.getConnection());
+        if (requested == null || requested.equals(expected)) {
             return;
         }
-        // 加入的就是本局频道（包括我们自己拉人进来）→ 放行
-        if (isOurGroup(event.getGroup())) {
-            return;
+        if (channels.contains(requested) || expected != null && settings.enabled() && settings.lock()) {
+            deny(event);
         }
-        deny(event);
     }
 
     private void onLeaveGroup(LeaveGroupEvent event) {
-        if (!blocked(event.getConnection())) {
-            return;
+        UUID current = groupId(event.getGroup());
+        if (settings.enabled() && settings.lock() && current != null
+                && current.equals(expectedChannel(event.getConnection()))) {
+            deny(event);
         }
-        if (!isOurGroup(event.getGroup())) {
-            return;
-        }
-        deny(event);
     }
 
-    /** 该连接对应的玩家是否正处于"游戏内且锁死频道"状态。 */
-    private boolean blocked(VoicechatConnection connection) {
-        if (disbanding || !settings.lock() || !settings.enabled()) {
-            return false;
-        }
+    private UUID expectedChannel(VoicechatConnection connection) {
         UUID id = playerId(connection);
-        return id != null && inGame.contains(id);
+        return id == null ? null : memberships.get(id);
     }
 
     private static UUID playerId(VoicechatConnection connection) {
@@ -329,8 +288,8 @@ public final class VoiceChatHook implements VoiceChatBridge, VoicechatPlugin {
         return connection.getPlayer().getUuid();
     }
 
-    private static boolean isOurGroup(Group g) {
-        return g != null && GROUP_ID.equals(g.getId());
+    private static UUID groupId(Group group) {
+        return group == null ? null : group.getId();
     }
 
     private static void deny(Event event) {
