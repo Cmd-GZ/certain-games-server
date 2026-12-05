@@ -66,25 +66,23 @@ public abstract class GameSession {
     private String roomId;
 
     protected GameSession(String gameKey, String arenaName) {
-        if (gameKey == null || gameKey.isBlank()) {
-            throw new IllegalArgumentException("GameSession 必须有 gameKey");
-        }
-        this.gameKey = gameKey;
-        this.arenaName = arenaName == null ? "" : arenaName;
-        this.parent = null;
-        this.roomId = com.hub.room.RoomContext.roomIdOf(gameKey);
-        Sessions.track(this);
+        this(gameKey, arenaName, null);
     }
 
     /** 创建子对局（框架内部用，负责挂 parent）。 */
     protected GameSession(String gameKey, String arenaName, GameSession parent) {
+        this(gameKey, arenaName, parent, com.hub.room.RoomContext.roomIdOf(gameKey));
+    }
+
+    /** 显式绑定房间。用 null 表示持久场地，不读取共享的命令上下文。 */
+    protected GameSession(String gameKey, String arenaName, GameSession parent, String roomId) {
         if (gameKey == null || gameKey.isBlank()) {
             throw new IllegalArgumentException("GameSession 必须有 gameKey");
         }
         this.gameKey = gameKey;
         this.arenaName = arenaName == null ? "" : arenaName;
         this.parent = parent;
-        this.roomId = com.hub.room.RoomContext.roomIdOf(gameKey);
+        this.roomId = roomId;
         Sessions.track(this);
     }
 
@@ -379,6 +377,11 @@ public abstract class GameSession {
      * 只是"一条简单规则"（如"本局禁交互"）时用 {@link #arbiter()} 更省事。
      */
     protected void onPlayerInteract(org.bukkit.event.player.PlayerInteractEvent event) {
+    }
+
+    /** 由场地会话判断局外玩家能否在其区域内放置或破坏方块。 */
+    protected boolean protectsArenaBlocks() {
+        return false;
     }
 
     /** 动态搭建设施可以保护自己正在跟踪的方块，包括路线边界外的方块。 */

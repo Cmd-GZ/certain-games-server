@@ -34,6 +34,7 @@ public final class LuckyBedWarsArena {
     }
 
     private final String name;
+    private com.hub.room.RoomManager.Room room;
     private String worldName;
     private Location center;
     private Location lobby;
@@ -73,6 +74,41 @@ public final class LuckyBedWarsArena {
 
     public LuckyBedWarsArena(String name) {
         this.name = name;
+    }
+
+    LuckyBedWarsArena inRoom(com.hub.room.RoomManager.Room instance, World world) {
+        LuckyBedWarsArena live = new LuckyBedWarsArena(name);
+        live.room = instance;
+        live.worldName = world.getName();
+        live.testMap = testMap;
+        live.center = copyIfSet(center, world);
+        live.lobby = copyIfSet(lobby, world);
+        live.regionPos1 = copyIfSet(regionPos1, world);
+        live.regionPos2 = copyIfSet(regionPos2, world);
+        for (Team team : Team.values()) {
+            if (spawns.containsKey(team)) {
+                live.spawns.put(team, copyTo(spawns.get(team), world));
+            }
+            if (bedFeet.containsKey(team)) {
+                live.bedFeet.put(team, copyTo(bedFeet.get(team), world));
+                live.bedFacing.put(team, bedFacing.get(team));
+                live.bedAlive.put(team, true);
+            }
+        }
+        live.ensureCenter();
+        return live;
+    }
+
+    private static Location copyIfSet(Location point, World world) {
+        return point == null ? null : copyTo(point, world);
+    }
+
+    com.hub.room.RoomManager.Room room() {
+        return room;
+    }
+
+    String runtimeKey() {
+        return room == null ? name : room.roomId;
     }
 
     // ---------------------------------------------------------------- 基本字段
@@ -144,9 +180,7 @@ public final class LuckyBedWarsArena {
     }
 
     public boolean hasRegion() {
-        return regionPos1 != null && regionPos2 != null
-                && regionPos1.getWorld() != null && regionPos2.getWorld() != null
-                && regionPos1.getWorld().equals(regionPos2.getWorld());
+        return regionPos1 != null && regionPos2 != null;
     }
 
     public int regionMinX() {
@@ -538,7 +572,9 @@ public final class LuckyBedWarsArena {
 
     public boolean inBox(Location loc) {
         BoundingBox box = box();
-        return box != null && loc != null && box.contains(loc.getX(), loc.getY(), loc.getZ());
+        return box != null && loc != null && loc.getWorld() != null
+                && loc.getWorld().getName().equals(worldName)
+                && box.contains(loc.getX(), loc.getY(), loc.getZ());
     }
 
     public int voidY() {

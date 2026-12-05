@@ -246,7 +246,7 @@ public final class RegionEvents implements Listener {
         GameSession owner = GameSession.activeSessions().stream()
                 .filter(session -> session.ownsPlacedBlock(block))
                 .findFirst()
-                .orElseGet(() -> ownerOfPlayer(event.getPlayer()));
+                .orElseGet(() -> ownerOfBlockEdit(event.getPlayer(), block));
         if (owner == null) {
             return;
         }
@@ -265,7 +265,7 @@ public final class RegionEvents implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onBlockPlace(BlockPlaceEvent event) {
-        GameSession owner = ownerOfPlayer(event.getPlayer());
+        GameSession owner = ownerOfBlockEdit(event.getPlayer(), event.getBlockPlaced());
         if (owner == null) {
             return;
         }
@@ -283,6 +283,13 @@ public final class RegionEvents implements Listener {
         dispatch(owner, ctx, () -> event.setCancelled(true), event);
     }
 
+    private static GameSession ownerOfBlockEdit(Player player, Block block) {
+        GameSession actor = ownerOfPlayer(player);
+        // 只有声明保护场地本身的会话才接管局外方块事件。
+        GameSession region = ownerAt(block.getLocation());
+        return region != null && region.protectsArenaBlocks() ? region : actor;
+    }
+
     // ---------- 交互 ----------
 
     /**
@@ -293,7 +300,7 @@ public final class RegionEvents implements Listener {
      */
     @EventHandler(priority = EventPriority.LOWEST)
     public void onInteract(org.bukkit.event.player.PlayerInteractEvent event) {
-        if (com.hub.util.ReadyItems.handleInteract(event)) {
+        if (com.hub.util.SetupMode.dispatchInteract(event) || com.hub.util.ReadyItems.handleInteract(event)) {
             return;
         }
         GameSession owner = ownerOfPlayer(event.getPlayer());

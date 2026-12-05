@@ -82,18 +82,7 @@ public final class LuckyBedWarsCommand implements CommandExecutor, TabCompleter 
         if (player == null) {
             return;
         }
-        LuckyBedWarsArena arena;
-        if (args.length >= 2) {
-            arena = manager.arena(args[1]);
-        } else {
-            arena = manager.onlyArena();
-            if (arena == null) {
-                Chat.send(sender, "&c有多个场地，请写 &f/lbw join <场地>");
-                list(sender);
-                return;
-            }
-        }
-        manager.join(player, arena);
+        manager.join(player, args.length >= 2 ? args[1] : null);
     }
 
     private void leave(CommandSender sender) {
@@ -116,15 +105,19 @@ public final class LuckyBedWarsCommand implements CommandExecutor, TabCompleter 
         }
         Chat.send(sender, "&6&l起床战争场地 &7(" + manager.arenas().size() + ")");
         for (LuckyBedWarsArena arena : manager.arenaList()) {
+            String ready = arena.isReady() || com.hub.room.GameMaps.get(LuckyBedWarsManager.STATS, arena.getName()) != null
+                    ? "&a已配置" : "&c未配置";
+            Chat.send(sender, "&f" + arena.getName() + " &7" + ready
+                    + " &7地图世界 &f" + (arena.getWorldName() == null ? "?" : arena.getWorldName()));
+        }
+        for (LuckyBedWarsArena arena : manager.liveArenas()) {
             String state = switch (arena.getState()) {
                 case WAITING -> "&a等待";
                 case RUNNING -> "&c对局中";
                 case ENDING -> "&e结算";
             };
-            String ready = arena.isReady() ? "&a就绪" : "&c未配置";
-            Chat.send(sender, "&f" + arena.getName() + " &7[" + state + "&7] &f"
-                    + arena.getPlayers().size() + "人 &7" + ready
-                    + " &7世界 &f" + (arena.getWorldName() == null ? "?" : arena.getWorldName()));
+            Chat.send(sender, "&f" + arena.runtimeKey() + " &7(" + arena.getName() + ") ["
+                    + state + "&7] &f" + arena.getPlayers().size() + " 人");
         }
     }
 
@@ -212,30 +205,31 @@ public final class LuckyBedWarsCommand implements CommandExecutor, TabCompleter 
     }
 
     private void start(CommandSender sender, String[] args) {
-        if (!admin(sender)) {
-            return;
+        if (admin(sender)) {
+            LuckyBedWarsArena arena = resolveMatch(sender, args);
+            if (arena != null) {
+                manager.startMatch(arena, true);
+            }
         }
-        LuckyBedWarsArena arena = resolveArena(sender, args);
-        if (arena == null) {
-            return;
-        }
-        manager.startMatch(arena, true);
     }
 
     private void stop(CommandSender sender, String[] args) {
-        if (!admin(sender)) {
-            return;
+        if (admin(sender)) {
+            LuckyBedWarsArena arena = resolveMatch(sender, args);
+            if (arena != null) {
+                manager.stop(arena);
+                Chat.send(sender, "&a已结束 &f" + arena.getName() + " &a的对局。");
+            }
         }
-        LuckyBedWarsArena arena = resolveArena(sender, args);
+    }
+
+    private LuckyBedWarsArena resolveMatch(CommandSender sender, String[] args) {
+        String room = com.hub.room.RoomContext.currentRoomId();
+        LuckyBedWarsArena arena = manager.runningArena(room != null ? room : args.length >= 2 ? args[1] : null);
         if (arena == null) {
-            return;
+            Chat.send(sender, "&c未能找到唯一的对局，请指定房间号。");
         }
-        if (arena.getState() == LuckyBedWarsArena.State.WAITING) {
-            Chat.send(sender, "&e该场地没有在跑的对局。");
-            return;
-        }
-        manager.stop(arena);
-        Chat.send(sender, "&a已结束 &f" + arena.getName() + " &a的对局。");
+        return arena;
     }
 
     private void setPoint(CommandSender sender, String[] args, String what, Team team) {
@@ -320,7 +314,12 @@ public final class LuckyBedWarsCommand implements CommandExecutor, TabCompleter 
         }
         if (args.length == 2) {
             String sub = args[0].toLowerCase(Locale.ROOT);
-            if (List.of("join", "remove", "setup", "testmap", "start", "stop", "info",
+            if (List.of("join", "start", "stop").contains(sub)) {
+                List<String> options = new ArrayList<>(manager.roomIds());
+                options.addAll(manager.arenaNames());
+                return filter(options, args[1]);
+            }
+            if (List.of("remove", "setup", "testmap", "info",
                     "setlobby", "setspawn", "setbed").contains(sub)) {
                 return filter(manager.arenaNames(), args[1]);
             }

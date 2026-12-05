@@ -2,8 +2,8 @@
 
 参照 `LuckyPillar` 的架构写的独立起床战争小游戏插件：**红蓝两队、每队一张床、床在则死亡 5 秒后队伍出生点重生、床毁则死亡即淘汰**。只保留 LuckyPillar 的“每 2 秒随机掉一件物品”，没有商店、资源点、缩圈、箭雨/苦力怕雨、终局凋零和时间轴。
 
-- 服务端：Paper 26.2（API `26.2.build.126-stable`），Java 21+（实际服务端用 Java 25）
-- 依赖插件：`MiniGameLib` 1.1.1、`HubCore` 1.0.0、`GameWorlds` 1.0.0
+- 服务端：Paper 26.2（API `26.2.build.126-stable`），Java 25
+- 依赖插件：`MiniGameLib`、`HubCore`；`GameWorlds` 可用于加载待编辑的模板和测试世界
 - 插件名/命令：`LuckyBedWars` / `/luckybedwars`（别名 `/lbw`）
 - 玩家数据命名空间：`luckybedwars`（写在 `plugins/MiniGameLib/players.yml`）
 
@@ -13,7 +13,7 @@
 
 ## 1. 安装
 
-1. 把 `LuckyBedWars-1.0.0.jar` 放进服务端 `plugins/`。
+1. 把 `LuckyBedWars.jar` 放进服务端 `plugins/`。
 2. 确认 `plugins/` 里已有 `MiniGameLib.jar`、`HubCore.jar`、`GameWorlds.jar`。
 3. 在 `plugins/GameWorlds/config.yml` 的 `worlds:` 下登记测试图世界（没有就新增）：
 
@@ -39,7 +39,7 @@ worlds:
 [LuckyBedWars] LuckyBedWars 已启用（幸运起床战争）
 ```
 
-5. 生成测试图并开一局（控制台/OP 都可以）：
+5. 正常地图通过 `/hub create luckybedwars <地图>` 建房。也可以在已加载的测试世界生成测试图：
 
 ```text
 /lbw testmap test
@@ -58,13 +58,13 @@ worlds:
 - 死亡时**背包、护甲、副手、光标里的物品全部掉在死亡点**。
 - 自己队的床还活着：死亡后 5 秒在队伍出生点重生（提前点重生会先在出生点旁观，倒计时结束再恢复生存）。
 - 自己队的床被拆：该队之后死亡直接淘汰；**拆床瞬间正在等待重生的同队玩家也会立即淘汰**。
-- 某队玩家清空 → 另一队获胜；两队都清空 → 平局；结算展示 8 秒后全体回主城。
+- 某队玩家清空 → 另一队获胜；两队都清空 → 平局；结算展示后全体回主城（默认 3 秒）。
 - 床只能被敌方玩家拆；自己拆自己的床、对局中爆炸/活塞/火烧床都会被拦截。
 - 地图方块不可破坏；玩家自己放的方块可以拆，但对局结束会清掉。测试图整张图会在结算后清除，等待室平台保留。
-- **手动地图划选区后整块重置**：开局和结算都会把选区还原到 `/lbw save` 时采集的基线，包括被拆的床、玩家放的方块、箱子/陷阱箱等容器里的物品、地上的掉落物和投掷物。选区外的等待室/大厅不受影响；末影箱方块只还原方块本身，内容按玩家单独处理。
+- **房间地图基线**：框架从模板复制房间。存在 `/lbw save` 采集的快照时，开局前在实例世界应用选区里的方块和容器物品基线。玩家末影箱内容单独备份。结算结束后回收实例世界。
 - **开局后木箱（CHEST/TRAPPED_CHEST）和末影箱不可挖掘**：爆炸、活塞、火烧也不能破坏；等待阶段仍然可以自由改图。
 - **玩家末影箱单局保存**：开局时把每人末影箱内容备份到内存并清空；局内可以正常存取、死亡也保留；结算或中途离场时清空本局内容并还原进局前内容。注意这是内存备份，服务器崩溃/重启会丢当局限定内容。
-- **没开局（等待阶段）不锁世界**：和幸运之柱一样，可以自由放/拆方块、用活塞、让火蔓延，方便建场和改图；只有对局进行中（含结算 8 秒）才保护场地。测试图每次开局都会重新生成，所以在测试图里改的东西不会保留。
+- **没开局（等待阶段）不锁世界**：和幸运之柱一样，可以自由放/拆方块、用活塞、让火蔓延，方便建场和改图；对局和结算期间保护场地。测试图每次开局都会重新生成，所以在测试图里改的东西不会保留。
 - 没有商店/村民/资源点，也不限制合成（合成默认被服务端规则限制时以服务端为准）。
 
 ---
@@ -76,7 +76,7 @@ worlds:
 | 指令 | 权限 | 说明 |
 |---|---|---|
 | `/lbw help` | `luckybedwars.use` | 帮助 |
-| `/lbw join [场地]` | `luckybedwars.use` | 加入等待室；只有一个场地时可省略场地名 |
+| `/lbw join [场地或房间]` | `luckybedwars.use` | 按房间号加入；按场地名进入可用房间或创建新房间。只有一张图时可省略 |
 | `/lbw leave` | `luckybedwars.use` | 离开当前对局/等待室（等待室右键“离开游戏”床也一样） |
 | `/lbw list` | `luckybedwars.use` | 场地列表与状态 |
 | `/lbw stats [玩家]` | `luckybedwars.use` | 战绩（胜/场/击杀/拆床） |
@@ -85,8 +85,8 @@ worlds:
 | `/lbw remove <场地>` | `luckybedwars.admin` | 删除场地（对局中会先强制结束） |
 | `/lbw setup <场地>` | `luckybedwars.admin` | 进入建场模式（等待室/出生点/床/选区/保存/退出） |
 | `/lbw testmap [场地]` | `luckybedwars.admin` | 在 `testmap.world` 生成/重建测试图 |
-| `/lbw start [场地]` | `luckybedwars.admin` | 立即开始（3 秒倒计时） |
-| `/lbw stop [场地]` | `luckybedwars.admin` | 强制结束并清场 |
+| `/lbw start [房间]` | `luckybedwars.admin` | 立即开始（3 秒倒计时） |
+| `/lbw stop [房间]` | `luckybedwars.admin` | 强制结束并清场 |
 | `/lbw setlobby <场地>` | `luckybedwars.admin` | 把等待室设在你脚下（不会改场地世界） |
 | `/lbw setspawn <场地> <red\|blue>` | `luckybedwars.admin` | 把队伍出生点设在你脚下 |
 | `/lbw setbed <场地> <red\|blue>` | `luckybedwars.admin` | 对准一张床右键/准星 6 格内设置队伍床 |
@@ -106,8 +106,8 @@ luckybedwars.admin:
 
 ## 4. 手动建场（不用测试图）
 
-1. 在目标世界摆好地图（两队基地、床、等待室），床必须是真实放置的床方块。
-2. `/lbw create mymap world_xxx`
+1. 在模板世界摆好两队基地、床和等待室，床使用实际床方块。
+2. `/lbw create mymap tmpl_xxx`
 3. `/lbw setup mymap`，会传送到场地世界并给 8 个工具：
    - 纸：等待室点（站在位置右键）
    - 红/蓝羊毛：红/蓝队出生点（站好右键）
@@ -116,14 +116,14 @@ luckybedwars.admin:
    - 绿宝石：保存场地并采集选区快照
    - 屏障：退出建场
 4. 选区要把两队基地、床、中间战场都包进去；等待室/大厅请放在选区外。选好后右键绿宝石保存。
-5. 保存后 `/lbw info mymap` 应显示 `就绪`；`/lbw join mymap` 开一局。
+5. 在 MiniGameLib 的 `templates.yml` 登记模板目录，并在 `maps.yml` 的 `maps.luckybedwars` 登记地图入口和同名区域。区域要覆盖等待室和战场。用 `/hub create luckybedwars mymap` 建房。
 6. 不想用工具时也可以用 `/lbw setlobby`、`/lbw setspawn`、`/lbw setbed` 逐点设置，最后 `/lbw save`（选区仍需在建场模式里用金铲子划）。
 
 注意：
 
 - 等待室/出生点/床都必须和场地世界（`/lbw create` 时指定的那个世界）一致，床的脚/头两格都要是床。`/lbw setlobby`、`/lbw setspawn`、`/lbw setbed` 现在**不会**再改写场地世界；站错世界会直接提示，而不是把整个世界认成场地。
-- 手动图划了选区后，快照存在 `plugins/LuckyBedWars/arena-<场地>.snap`。开局和结算都会把选区整块还原到这份基线（方块 + 箱子/陷阱箱等容器物品 + 掉落物）。**改完地图或选区后必须重新 `/lbw save`**，否则旧快照范围对不上会被拒绝开局。
-- 没划选区的旧场地仍按旧逻辑：只恢复床、清玩家放置的方块，不做整图快照。建议尽快补划选区并 `/lbw save`。
+- 手动图划了选区后，快照存在 `plugins/LuckyBedWars/arena-<场地>.snap`。开局时在房间实例应用选区里的方块和容器物品基线。**改完地图或选区后必须重新 `/lbw save`**，否则旧快照范围对不上会被拒绝开局。
+- 没有快照的新房间直接以模板副本为基线，开局时按配置重建两队的床。
 - 选区体积默认上限 100 万方块（`max-snapshot-blocks`）；普通 65×45×40 场地约 12 万，不用担心。
 - 测试图是插件现场生成的，结算会整图清除；等待室平台在竞技盒外，会保留。
 
@@ -198,11 +198,11 @@ $cp = (($paperCp + @(
 & javac --release 21 -encoding UTF-8 -d build\classes -cp $cp `
   (Get-ChildItem src\main\java -Recurse -Filter *.java | % FullName)
 
-& jar --create --file build\LuckyBedWars-1.0.0.jar `
+& jar --create --file build\LuckyBedWars.jar `
   -C build\classes . -C src\main\resources .
 ```
 
-构建产物：`build/LuckyBedWars-1.0.0.jar`（约 66 KB，包含 `plugin.yml`、`config.yml` 和全部 class）。
+构建产物为 `build/LuckyBedWars.jar`。
 
 ---
 
@@ -223,5 +223,5 @@ $cp = (($paperCp + @(
 - 不生成世界；`world_lbw` 必须由 `GameWorlds` 注册。
 - 没有商店、资源点、队伍升级、陷阱、时间轴。
 - 观战者可以飞行；结算 8 秒后统一送回主城。
-- 测试图整图由插件生成/清除；手动图划了选区后按 `arena-<场地>.snap` 快照整块重置，未划选区时仍只恢复床并清玩家放置方块。
+- 测试图整图由插件生成/清除；手动图从模板复制，开局时读取已有选区快照，收场后回收实例世界。
 - 快照/末影箱备份都在内存或本地文件里：服务器崩溃时，正在进行的对局的末影箱备份会丢，但已保存的 `.snap` 文件不受影响。

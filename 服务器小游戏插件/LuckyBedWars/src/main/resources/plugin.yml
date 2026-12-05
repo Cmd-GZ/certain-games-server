@@ -1,5 +1,5 @@
 name: LuckyBedWars
-version: '1.0.0'
+version: '1.1.0'
 main: com.luckybedwars.LuckyBedWarsPlugin
 api-version: '1.21'
 description: 幸运起床战争：两队拆床、随机掉落、床在则 5 秒重生、床毁则死亡淘汰
@@ -10,6 +10,7 @@ softdepend: [GameWorlds]
 # name 必须与 HubCore config.yml games 段的 name 一致（显示名 幸运起床战争）。
 minigame-game: true
 minigame:
+  key: luckybedwars
   name: 幸运起床战争
   icon: RED_BED
   color: 'c'

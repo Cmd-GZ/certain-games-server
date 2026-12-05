@@ -26,9 +26,7 @@ public final class LuckyBedWarsPlugin extends JavaPlugin {
             command.setTabCompleter(executor);
         }
 
-        getServer().getPluginManager().registerEvents(new LuckyBedWarsListener(manager), this);
-        HubAPI.registerGame(getName(), LuckyBedWarsManager.GAME, "RED_BED", "c");
-        HubAPI.registerLobbyHandler(player -> manager.leave(player, true));
+        HubAPI.registerLobbyHandler(player -> manager.leave(player, false));
         getLogger().info("LuckyBedWars 已启用（" + LuckyBedWarsManager.GAME + "）。");
     }
 

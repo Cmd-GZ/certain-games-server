@@ -73,6 +73,7 @@ public final class SetupMode {
     private static final List<SetupMode> INSTANCES = new ArrayList<>();
 
     private final Plugin plugin;
+    private boolean frameworkDispatch;
     private final NamespacedKey key;
     private final Map<UUID, String> editing = new LinkedHashMap<>();
     private final Map<UUID, Saved> backups = new LinkedHashMap<>();
@@ -84,6 +85,37 @@ public final class SetupMode {
         this.key = new NamespacedKey(plugin, keyName);
         synchronized (INSTANCES) {
             INSTANCES.add(this);
+        }
+    }
+
+    /** 由框架派发已迁移游戏的建场交互和下线清理。 */
+    public void enableFrameworkDispatch() {
+        frameworkDispatch = true;
+    }
+
+    public static boolean dispatchInteract(org.bukkit.event.player.PlayerInteractEvent event) {
+        if (event.getHand() == org.bukkit.inventory.EquipmentSlot.OFF_HAND) {
+            return false;
+        }
+        Player player = event.getPlayer();
+        for (SetupMode mode : frameworkModes()) {
+            if (mode.handleInteract(player, event.getAction(), event.getItem(), event.getClickedBlock())) {
+                event.setCancelled(true);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static void dispatchQuit(Player player) {
+        for (SetupMode mode : frameworkModes()) {
+            mode.exit(player);
+        }
+    }
+
+    private static List<SetupMode> frameworkModes() {
+        synchronized (INSTANCES) {
+            return INSTANCES.stream().filter(mode -> mode.frameworkDispatch && mode.plugin.isEnabled()).toList();
         }
     }
 

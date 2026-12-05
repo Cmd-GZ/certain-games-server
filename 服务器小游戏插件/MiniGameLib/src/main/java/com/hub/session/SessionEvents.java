@@ -60,6 +60,7 @@ public final class SessionEvents implements Listener {
     @EventHandler(priority = EventPriority.LOWEST)
     public void onQuit(PlayerQuitEvent event) {
         Player p = event.getPlayer();
+        com.hub.util.SetupMode.dispatchQuit(p);
         for (GameSession s : leafFirst(p.getUniqueId())) {
             // 叶子 → 根：先让子游戏（派对里的那一局）处理，再让父级（派对）处理。
             // 这一行是 R3（失败可见）的延伸：排查"下线没摘干净"时，日志里能直接看到派发给了谁。

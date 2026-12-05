@@ -213,7 +213,7 @@ final class LuckyBedWarsSnapshot {
         }
     }
 
-    static LuckyBedWarsSnapshot load(File file, LuckyBedWarsArena arena) throws IOException {
+    static LuckyBedWarsSnapshot load(File file, LuckyBedWarsArena arena, String sourceWorld) throws IOException {
         if (!file.isFile()) {
             throw new IOException("快照文件不存在：" + file.getName());
         }
@@ -291,10 +291,9 @@ final class LuckyBedWarsSnapshot {
         if (snapshot == null) {
             throw new IOException("快照是空的");
         }
-        if (arena != null && arena.getWorldName() != null
-                && !arena.getWorldName().equals(snapshot.worldName)) {
+        if (sourceWorld != null && !sourceWorld.equals(snapshot.worldName)) {
             throw new IOException("快照世界 " + snapshot.worldName + " 与场地世界 "
-                    + arena.getWorldName() + " 不一致");
+                    + sourceWorld + " 不一致");
         }
         if (arena != null && arena.hasRegion()) {
             // 选区改过但没重新 /lbw save：旧快照的范围对不上，必须拒绝，否则会还原到错误区域。
@@ -365,7 +364,7 @@ final class LuckyBedWarsSnapshot {
 
     // ---------------------------------------------------------------- 还原
 
-    /** 把选区恢复成快照：先清空整个选区，再写回方块和容器物品。 */
+    /** 应用基线方块与容器内容，保留已经匹配的方块。 */
     void restore(World world) {
         if (world == null) {
             return;
@@ -374,7 +373,7 @@ final class LuckyBedWarsSnapshot {
             for (int z = minZ; z <= maxZ; z++) {
                 for (int y = minY; y <= maxY; y++) {
                     Block block = world.getBlockAt(x, y, z);
-                    if (!block.getType().isAir()) {
+                    if (!block.getType().isAir() && !blocks.containsKey(new BlockPos(x, y, z))) {
                         block.setType(Material.AIR, false);
                     }
                 }
@@ -382,7 +381,10 @@ final class LuckyBedWarsSnapshot {
         }
         for (Map.Entry<BlockPos, BlockData> entry : blocks.entrySet()) {
             BlockPos pos = entry.getKey();
-            world.getBlockAt(pos.x(), pos.y(), pos.z()).setBlockData(entry.getValue(), false);
+            Block block = world.getBlockAt(pos.x(), pos.y(), pos.z());
+            if (!block.getBlockData().equals(entry.getValue())) {
+                block.setBlockData(entry.getValue(), false);
+            }
         }
         for (Map.Entry<BlockPos, ItemStack[]> entry : containers.entrySet()) {
             BlockPos pos = entry.getKey();
