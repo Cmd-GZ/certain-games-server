@@ -53,7 +53,7 @@
   5. 一方死亡／出界／退出后：`/duel stats <胜者>` 总胜场 +1，场战绩牌与总榜牌刷新；`/duel stats reset` 后告示牌显示"暂无战绩"。
   6. 关服后确认 `server/plugins/DuelArena/config.yml` 已写回 arenas/signs/joinsigns/topsigns，且 `server/plugins/MiniGameLib/players.yml` 出现 `games.duel.wins`（首次迁移会打日志 `已迁移 data.yml -> players.yml [duel]`）。
 - **未确认 / TODO**：
-  - （已核实并更正）`docs/已知坑.md`、`docs/改动记录.md`、`docs/玩家记录.md` 均已存在，按速查卡里的引用查即可。
+  - （已核实并更正）`docs/已知坑.md`、`docs/玩家记录.md` 均已存在，按速查卡里的引用查即可。
   - 本机 `server/plugins/MiniGameLib/players.yml` **尚不存在**，`server/plugins/DuelArena/data.yml` 仍是唯一数据源（含 test1/重锤/相扑）；迁移是否已实跑未验证。
   - `max-players` 只见过模板值 2（线上没这个键，走默认），改成别的值／>2 的实际表现未验证。
   - `onDamage` 用 `setCancelled(false)` 覆盖服务器 `pvp=false` 在计分板队友（`allowFriendlyFire=false`）等场景下是否真生效，未实测。

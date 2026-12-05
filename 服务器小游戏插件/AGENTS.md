@@ -62,7 +62,7 @@ MiniGameLib（公共库）        HubCore（主城：菜单/tab/游戏注册表�
 | 会话模型怎么用（GameSession / 归属链） | `docs/会话模型草案.md` | ~1.5k token |
 | 世界模板化 / 房间化方案 | `docs/模板世界方案评估.md` | ~2k token |
 | 哪块世界归谁、有没有重叠 | `docs/区域归属表.md`（`tools/region-report.py` 生成） | ~1k token |
-| 刚才改了什么、验没验 | `docs/改动记录.md`（**append-only，最新在最上面**，看最近 2–3 条即可） | — |
+| 提交历史、当前交付与验收结果 | `git log`；`docs/交接.md` §1 与 `docs/框架不变量.md` §6 | — |
 | 接一个新小游戏（含"声明地盘"第 4 步） | `HubCore/docs/游戏插件接入指南.md` | ~1.5k token |
 | 改某个小游戏的玩法/事件 | `<插件>/README.md` 顶部的「速查卡」 | ~400 token |
 | "本地好、上传就坏"、某个游戏不对劲 | `docs/已知坑.md`（症状→根因→怎么确认） | ~1k token |

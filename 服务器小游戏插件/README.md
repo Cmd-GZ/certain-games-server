@@ -12,7 +12,7 @@ Paper 26.2（Java 25）单服多小游戏：一个公共库 + 一个主城插件
 | 玩家战绩 / 备份上传玩家数据 | [docs/玩家记录.md](docs/玩家记录.md) |
 | 改某个插件前先摸清它 | 各插件目录下的 `README.md` 顶部「速查卡」（一段话 + 关键文件索引） |
 | 接入一个新小游戏 | [HubCore/docs/游戏插件接入指南.md](HubCore/docs/游戏插件接入指南.md) |
-| 最近改了什么、上一步的结论 | [docs/改动记录.md](docs/改动记录.md) |
+| 当前交付、运行验证 | [docs/交接.md](docs/交接.md) |
 
 ```
         ┌───────────────────────────────────────────────┐
@@ -56,7 +56,7 @@ Paper 26.2（Java 25）单服多小游戏：一个公共库 + 一个主城插件
 | `SkyPit/` | 天坑（主城内一块区域，走进去自动发装备并开 PvP，击杀排行） |
 | `server/` | 服务端本体（Paper 26.2 + 自带 JDK 25 + 世界 + 插件数据）。**玩家记录只有一个文件**：`server/plugins/MiniGameLib/players.yml` |
 | `.build/` | 构建输出 `out/`、历史备份 `backup/`、自检临时文件（整个目录可以删，会自动重建） |
-| `docs/` | `开发须知.md`（规约+地图）、`已知坑.md`（症状→根因）、`玩家记录.md`、`改动记录.md` |
+| `docs/` | `开发须知.md`（规约+地图）、`已知坑.md`（症状→根因）、`玩家记录.md`、`交接.md` |
 | `backups/` | 玩家记录快照 `players-<时间>.yml`（`pack-upload.ps1` / `players-backup.ps1` 自动生成） |
 | `build.ps1` / `build.bat` | 一键编译全部插件（见下） |
 | `paper-classpath.ps1` | 编译依赖清单（`build.ps1` 与 `check-stats.ps1` 共用，加依赖改这里） |
