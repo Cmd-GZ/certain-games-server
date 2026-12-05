@@ -4,6 +4,9 @@ import com.hub.api.ArcadeBridge;
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.data.PlayerStats;
+import com.hub.diagnostics.Failures;
+import com.hub.room.RoomContext;
+import com.hub.session.EndReason;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
 import com.hub.util.StartCountdown;
@@ -22,7 +25,6 @@ import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
 import org.bukkit.block.data.BlockData;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.BlockDisplay;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.Entity;
@@ -38,7 +40,6 @@ import org.bukkit.util.Vector;
 import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
-import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -60,8 +61,6 @@ public final class BombardmentZoneManager {
     public static final String ARENA = "主场地";
     public static final String ARCADE_KEY = "bombard";
     /** 街机派对在 HubAPI 里登记的游戏名（ArcadePartyManager.GAME），用来认出「这局是派对拉进来的」。 */
-    private static final String ARCADE_PARTY_GAME = "街机派对";
-    private static final String STATS_NAMESPACE = "bombard";
     private static final String NO_COLLIDE_TEAM = "bombard_nocollide";
     private static final double ONE_HEART = 2.0;
     private static final double DEFAULT_MAX_HEALTH = 20.0;
@@ -87,6 +86,7 @@ public final class BombardmentZoneManager {
     }
 
     private final BombardmentZonePlugin plugin;
+    private final String roomId;
     private final BombardmentZoneArena arena;
     private final LiveSidebar liveSidebar;
     private final WaitCountdown countdown;
@@ -101,13 +101,11 @@ public final class BombardmentZoneManager {
     private final List<Location> landing = new ArrayList<>();
     private final List<Shell> shells = new ArrayList<>();
     private final Map<UUID, Double> originalMaxHealth = new LinkedHashMap<>();
-    /** 由街机派对拉进场的玩家：结算时回城/清背包交给派对，自己不要动。 */
-    private final Set<UUID> arcadePartyPlayers = new LinkedHashSet<>();
-
-    private State state = State.WAITING;
+    private BombardmentZoneSession session;
     private StartCountdown startCountdown;
     private BukkitTask gameTask;
-    private YamlConfiguration stats;
+    private Runnable reportResult;
+    private boolean shuttingDown;
 
     private int secondsLeft;
     private int elapsedTicks;
@@ -118,8 +116,9 @@ public final class BombardmentZoneManager {
     private boolean soloTest;
     private int shellsFired;
 
-    public BombardmentZoneManager(BombardmentZonePlugin plugin) {
+    BombardmentZoneManager(BombardmentZonePlugin plugin, String roomId) {
         this.plugin = plugin;
+        this.roomId = roomId;
         this.arena = new BombardmentZoneArena(plugin);
         this.liveSidebar = new LiveSidebar(plugin);
         this.returnKey = new NamespacedKey(plugin, "return_item");
@@ -255,7 +254,6 @@ public final class BombardmentZoneManager {
     public void load() {
         ensureDefaults();
         arena.load();
-        stats = PlayerStats.load(STATS_NAMESPACE, new File(plugin.getDataFolder(), "data.yml"));
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             HubAPI.registerGame(GAME, GAME, "TNT", "c");
             reportArena();
@@ -292,33 +290,33 @@ public final class BombardmentZoneManager {
     }
 
     public void reload() {
-        if (state != State.WAITING) {
+        if (state() == State.WAITING) {
+            inRoom(arena::load);
+            reportArena();
+        }
+    }
+
+    private void inRoom(Runnable action) {
+        if (roomId == null) {
+            action.run();
             return;
         }
-        arena.load();
-        reportArena();
+        RoomContext.pushRoom(roomId);
+        try {
+            action.run();
+        } finally {
+            RoomContext.popRoom();
+        }
     }
 
     public void shutdown() {
-        if (gameTask != null) {
-            gameTask.cancel();
-            gameTask = null;
+        shuttingDown = true;
+        if (session != null) {
+            session.end(EndReason.ADMIN_STOP);
+        } else {
+            liveSidebar.dispose();
+            plugin.forgetRoom(roomId);
         }
-        if (startCountdown != null) {
-            startCountdown.cancelAll();
-        }
-        removeShells();
-        for (UUID id : allPlayers()) {
-            Player player = Bukkit.getPlayer(id);
-            if (player != null) {
-                restoreMaxHealth(player);
-            }
-        }
-        liveSidebar.hideAll();
-        waiting.clear();
-        playing.clear();
-        eliminated.clear();
-        state = State.WAITING;
     }
 
     private StartCountdown startCountdown() {
@@ -332,7 +330,7 @@ public final class BombardmentZoneManager {
 
     public void join(Player player) {
         UUID id = player.getUniqueId();
-        if (state != State.WAITING) {
+        if (state() != State.WAITING) {
             Chat.send(player, "&c对局正在进行中，请等这一局结束后再加入。");
             return;
         }
@@ -348,11 +346,14 @@ public final class BombardmentZoneManager {
             Chat.send(player, "&c场地还没配置完整（缺 " + arena.missing() + "），请联系管理员。");
             return;
         }
-        waiting.add(id);
-        // 进场前 HubAPI 里的游戏名还是「街机派对」= 这局由派对拉进来，结算时不能自己回城
-        if (ARCADE_PARTY_GAME.equals(HubAPI.gameOf(id))) {
-            arcadePartyPlayers.add(id);
+        if (session == null) {
+            session = new BombardmentZoneSession(plugin, this, roomId);
         }
+        if (!session.join(player)) {
+            Chat.send(player, "&c请先退出正在参与的对局。");
+            return;
+        }
+        waiting.add(id);
         clearPlayer(player);
         restoreMaxHealth(player);
         player.setGameMode(GameMode.ADVENTURE);
@@ -380,40 +381,42 @@ public final class BombardmentZoneManager {
         if (wasEliminated) {
             eliminationOrder.remove(id);
         }
-        arcadePartyPlayers.remove(id);
         clearPlayer(player);
         restoreMaxHealth(player);
         HubAPI.clearGame(id);
         player.setGameMode(GameMode.SURVIVAL);
         player.setCollidable(true);
         clearNoCollision(player);
+        removeFromSession(player, wasPlaying);
         if (!silent) {
             HubAPI.teleportToLobby(player);
             Chat.send(player, "&e你已离开" + GAME + "。");
         }
-        if (state == State.RUNNING && wasPlaying) {
-            checkWin();
-        } else if (state == State.WAITING) {
-            countdown.update();
-        }
-        updateSidebar();
-        reportArena();
     }
 
     public void handleQuit(Player player) {
         UUID id = player.getUniqueId();
-        boolean wasWaiting = waiting.remove(id);
+        waiting.remove(id);
         boolean wasPlaying = playing.remove(id);
-        boolean wasEliminated = eliminated.remove(id);
-        if (!wasWaiting && !wasPlaying && !wasEliminated) {
+        eliminated.remove(id);
+        restoreMaxHealth(player);
+        if (state() == State.RUNNING && wasPlaying) {
+            eliminationOrder.add(id);
+        }
+        removeFromSession(player, wasPlaying);
+    }
+
+    private void removeFromSession(Player player, boolean wasPlaying) {
+        if (session == null) {
             return;
         }
-        arcadePartyPlayers.remove(id);
-        restoreMaxHealth(player);
-        if (state == State.RUNNING && wasPlaying) {
-            eliminationOrder.add(id);
+        session.leave(player);
+        if (session == null) {
+            return;
+        }
+        if (state() == State.RUNNING && wasPlaying) {
             checkWin();
-        } else if (state == State.WAITING) {
+        } else if (state() == State.WAITING) {
             countdown.update();
         }
         updateSidebar();
@@ -423,7 +426,7 @@ public final class BombardmentZoneManager {
     // ---------- 开局 ----------
 
     public void startGame(boolean force) {
-        if (state != State.WAITING) {
+        if (state() != State.WAITING) {
             return;
         }
         if (!arena.ready()) {
@@ -450,7 +453,7 @@ public final class BombardmentZoneManager {
         originalMaxHealth.clear();
         playing.addAll(waiting);
         waiting.clear();
-        soloTest = force && playing.size() == 1 && !ArcadeBridge.isActive();
+        soloTest = force && playing.size() == 1 && session.parent() == null;
         secondsLeft = gameSeconds();
         elapsedTicks = 0;
         secondCounter = 0;
@@ -458,7 +461,7 @@ public final class BombardmentZoneManager {
         fireCooldown = earlyIntervalTicks();
         latePhase = false;
         shellsFired = 0;
-        state = State.RUNNING;
+        session.start();
 
         List<Location> spawns = new ArrayList<>(arena.spawns());
         Collections.shuffle(spawns, random);
@@ -481,7 +484,7 @@ public final class BombardmentZoneManager {
             HubAPI.setPlaying(id, GAME);
             Chat.title(player, "&c&l" + GAME, soloTest ? "&e单人测试模式" : "&f躲开炮火，别掉进水里", 2);
         }
-        gameTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+        gameTask = session.track(Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L));
         updateSidebar();
         reportArena();
         if (plugin.getConfig().getBoolean("debug-shells", false)) {
@@ -493,7 +496,7 @@ public final class BombardmentZoneManager {
     // ---------- 主循环 ----------
 
     private void tick() {
-        if (state != State.RUNNING) {
+        if (state() != State.RUNNING) {
             return;
         }
         if (startDelayTicks > 0) {
@@ -523,9 +526,11 @@ public final class BombardmentZoneManager {
                 fireCooldown = latePhase ? lateIntervalTicks() : earlyIntervalTicks();
             }
             tickShells();
-            checkWater();
+            if (state() == State.RUNNING) {
+                checkWater();
+            }
         }
-        if (state != State.RUNNING) {
+        if (state() != State.RUNNING) {
             return;
         }
         if (++secondCounter % 20 == 0) {
@@ -594,6 +599,7 @@ public final class BombardmentZoneManager {
     }
 
     private void tickShells() {
+        List<Location> detonations = new ArrayList<>();
         if (shells.isEmpty()) {
             return;
         }
@@ -611,10 +617,16 @@ public final class BombardmentZoneManager {
             if (hitBlock || shell.ticks >= shell.totalTicks) {
                 display.remove();
                 iterator.remove();
-                explode(hitBlock ? location : shell.target);
+                detonations.add(hitBlock ? location : shell.target);
             } else {
                 display.getWorld().spawnParticle(Particle.SMOKE, location, 1, 0.05, 0.05, 0.05, 0.0);
             }
+        }
+        for (Location location : detonations) {
+            if (state() != State.RUNNING) {
+                break;
+            }
+            explode(location);
         }
     }
 
@@ -659,7 +671,10 @@ public final class BombardmentZoneManager {
             }
         }
         for (Player player : hit) {
-            eliminate(player, "被炮弹炸飞");
+            eliminatePlayer(player, "被炮弹炸飞");
+        }
+        if (!hit.isEmpty()) {
+            checkWin();
         }
     }
 
@@ -681,9 +696,15 @@ public final class BombardmentZoneManager {
     // ---------- 淘汰 / 结算 ----------
 
     public void eliminate(Player player, String reason) {
+        if (eliminatePlayer(player, reason)) {
+            checkWin();
+        }
+    }
+
+    private boolean eliminatePlayer(Player player, String reason) {
         UUID id = player.getUniqueId();
         if (!playing.remove(id)) {
-            return;
+            return false;
         }
         eliminated.add(id);
         eliminationOrder.add(id);
@@ -696,15 +717,13 @@ public final class BombardmentZoneManager {
         }
         Chat.title(player, "&c你被淘汰了", "&7" + reason, 2);
         broadcastGame("&c" + player.getName() + " &7被淘汰（" + reason + "）");
-        if (state == State.RUNNING) {
-            checkWin();
-        }
         updateSidebar();
         reportArena();
+        return true;
     }
 
     private void checkWin() {
-        if (state != State.RUNNING) {
+        if (state() != State.RUNNING) {
             return;
         }
         if (playing.size() <= 1) {
@@ -713,19 +732,19 @@ public final class BombardmentZoneManager {
     }
 
     private void endGame(boolean timeUp) {
-        if (state == State.RUNNING) {
+        if (state() == State.RUNNING) {
             finishGame(timeUp, true);
         }
     }
 
     public void abortGame() {
-        if (state == State.RUNNING) {
+        if (state() == State.RUNNING) {
             finishGame(false, false);
         }
     }
 
     private void finishGame(boolean timeUp, boolean award) {
-        state = State.ENDING;
+        session.settling();
         if (gameTask != null) {
             gameTask.cancel();
             gameTask = null;
@@ -750,7 +769,6 @@ public final class BombardmentZoneManager {
 
         if (!award) {
             broadcastGame("&e本局已被管理员结束。");
-            ArcadeBridge.aborted(ARCADE_KEY);
         } else {
             Top3.header(this::broadcastGame, GAME);
             if (firsts.isEmpty()) {
@@ -768,13 +786,15 @@ public final class BombardmentZoneManager {
             if (soloTest) {
                 broadcastGame("&e单人测试结束（不记录成绩）。");
             } else {
-                Top3.award(stats, firsts, seconds, thirds);
+                Top3.award(plugin.stats(), firsts, seconds, thirds);
                 saveStats();
-                ArcadeBridge.report(ARCADE_KEY, firsts, seconds, thirds);
+                reportResult = () -> ArcadeBridge.report(ARCADE_KEY, firsts, seconds, thirds);
             }
         }
         updateSidebar();
-        Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, endDelayTicks());
+        BombardmentZoneSession ending = session;
+        ending.track(Bukkit.getScheduler().runTaskLater(plugin,
+                () -> ending.end(award ? EndReason.ROUND_END : EndReason.ADMIN_STOP), endDelayTicks()));
     }
 
     private List<UUID> ranking() {
@@ -790,36 +810,31 @@ public final class BombardmentZoneManager {
         return player == null ? id.toString().substring(0, 8) : player.getName();
     }
 
-    private void finishEnd() {
-        removeShells();
-        if (!arcadePartyPlayers.isEmpty()) {
-            plugin.getLogger().info("[轰炸区] 结算： " + arcadePartyPlayers.size()
-                    + " 名玩家仍由街机派对接管，不自行回城。");
+    void finish(EndReason reason, boolean delegated) {
+        gameTask = null;
+        countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancelAll();
         }
+        removeShells();
         for (UUID id : allPlayers()) {
             Player player = Bukkit.getPlayer(id);
-            // 街机派对拉进来的：回城、清背包、清 tab 都由派对负责。这里自己调
-            // teleportToLobby 会向所有插件广播「回大厅」，把刚排进下一局的人踢出去。
-            // 双重判定：join 时的记录 + 当前 HubAPI 归属（防止派对中途补登/清空导致漏判）
-            if (arcadePartyPlayers.contains(id) || ARCADE_PARTY_GAME.equals(HubAPI.gameOf(id))) {
-                if (player != null && player.isOnline()) {
-                    restoreMaxHealth(player);
-                    player.setCollidable(true);
-                    clearNoCollision(player);
-                }
-                continue;
-            }
             if (player != null && player.isOnline()) {
-                clearPlayer(player);
                 restoreMaxHealth(player);
-                player.setGameMode(GameMode.SURVIVAL);
                 player.setCollidable(true);
                 clearNoCollision(player);
-                HubAPI.teleportToLobby(player);
+                if (!delegated) {
+                    clearPlayer(player);
+                    player.setGameMode(GameMode.SURVIVAL);
+                    if (!shuttingDown) {
+                        HubAPI.teleportToLobby(player);
+                    }
+                }
             }
-            HubAPI.clearGame(id);
+            if (!delegated) {
+                HubAPI.clearGame(id);
+            }
         }
-        arcadePartyPlayers.clear();
         waiting.clear();
         playing.clear();
         eliminated.clear();
@@ -827,20 +842,28 @@ public final class BombardmentZoneManager {
         originalMaxHealth.clear();
         shellsFired = 0;
         soloTest = false;
-        state = State.WAITING;
-        liveSidebar.hide("bombard");
-        countdown.update();
+        session = null;
+        liveSidebar.hide(ARCADE_KEY);
+        if (roomId != null || shuttingDown) {
+            liveSidebar.dispose();
+        }
         reportArena();
+        plugin.forgetRoom(roomId);
+        if (delegated) {
+            if (reason.recordsScore() && reportResult != null) {
+                inRoom(reportResult);
+            } else {
+                inRoom(() -> ArcadeBridge.aborted(ARCADE_KEY));
+            }
+        }
+        reportResult = null;
     }
 
     private void saveStats() {
-        if (stats == null) {
-            return;
-        }
         try {
-            PlayerStats.save(STATS_NAMESPACE, stats);
+            PlayerStats.save(ARCADE_KEY, plugin.stats());
         } catch (IOException exception) {
-            plugin.getLogger().warning("保存玩家记录失败: " + exception.getMessage());
+            Failures.recordAndWarn(ARCADE_KEY + ".保存成绩", exception);
         }
     }
 
@@ -1030,7 +1053,14 @@ public final class BombardmentZoneManager {
     }
 
     public State state() {
-        return state;
+        if (session == null) {
+            return State.WAITING;
+        }
+        return switch (session.state()) {
+            case CREATED, WAITING, ENDED -> State.WAITING;
+            case RUNNING -> State.RUNNING;
+            case ENDING -> State.ENDING;
+        };
     }
 
     public boolean isWaiting(Player player) {
@@ -1130,16 +1160,18 @@ public final class BombardmentZoneManager {
     }
 
     private void reportArena() {
-        boolean running = state != State.WAITING;
+        boolean running = state() != State.WAITING;
         String extra = running ? "剩余 " + secondsLeft + "s · " + playing.size() + " 人" : null;
-        HubAPI.setArena(GAME, ARENA, running ? GameState.PLAYING : GameState.WAITING,
-                waiting.size() + playing.size() + eliminated.size(), extra);
-        HubAPI.setArenaSpectator(GAME, ARENA, arena.spectatorSpot());
+        inRoom(() -> {
+            HubAPI.setArena(GAME, ARENA, running ? GameState.PLAYING : GameState.WAITING,
+                    waiting.size() + playing.size() + eliminated.size(), extra);
+            HubAPI.setArenaSpectator(GAME, ARENA, arena.spectatorSpot());
+        });
     }
 
     public List<String> debugLines() {
         List<String> out = new ArrayList<>();
-        out.add("状态 " + state + "，剩余 " + secondsLeft + "s，阶段 " + (latePhase ? "饱和轰炸" : "零星炮火")
+        out.add("状态 " + state() + "，剩余 " + secondsLeft + "s，阶段 " + (latePhase ? "饱和轰炸" : "零星炮火")
                 + "，存活 " + playing.size() + "，飞行中炮弹 " + shells.size() + "，累计发射 " + shellsFired);
         out.add("世界 " + arena.worldName() + "，区域 " + arena.sizeText()
                 + "，出生点 " + arena.spawns().size() + "，炮口 " + arena.cannons().size()

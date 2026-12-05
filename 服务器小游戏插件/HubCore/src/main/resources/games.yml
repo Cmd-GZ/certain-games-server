@@ -36,6 +36,9 @@ games:
   oneshot:       { join-command: "oneshot join",     start-command: "oneshot start" }
   # ---- 2026-11-02 补齐：新游戏与之前漏掉的 ----
   arrowrain:     { join-command: "arrowrain join", start-command: "arrowrain start" }
+  bombard:       { join-command: "bombard join",   start-command: "bombard start",   stop-command: "bombard stop" }
+  redlight:      { join-command: "redlight join",  start-command: "redlight start",  stop-command: "redlight stop" }
+  seatgrab:      { join-command: "seatgrab join",  start-command: "seatgrab start",  stop-command: "seatgrab stop" }
   firejumper:    { join-command: "firejumper join", start-command: "firejumper start" }
   tntbattle:     { join-command: "tntbattle join {arena}", start-command: "tntbattle start" }
   duel:          { join-command: "duel join {arena}", start-command: "duel start" }
@@ -44,6 +47,6 @@ games:
   buildrun:      { join-command: "buildrun join {arena}", start-command: "buildrun start" }
   quark:         { join-command: "quark join", start-command: "quark start" }
   deathswap:     { join-command: "ds join" }
-  arcadeparty:   { join-command: "arcade join", start-command: "arcade start" }
+  arcadeparty:   { join-command: "arcade join", start-command: "arcade start", stop-command: "arcade stop" }
   holdthefort:   { join-command: "htf join", start-command: "htf start" }
   gtb:           { join-command: "gtb join", start-command: "gtb start" }

@@ -1,53 +1,113 @@
 package com.seatgrab;
 
+import com.hub.session.EndReason;
+import com.hub.session.GameSession;
+import com.hub.session.SessionState;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.entity.ItemFrame;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
+import org.bukkit.event.Event;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityPickupItemEvent;
-import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.hanging.HangingBreakEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
-import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractAtEntityEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.scheduler.BukkitTask;
 
 import io.papermc.paper.event.player.PlayerStopUsingItemEvent;
 
 /** 抢位占座事件：展示框交互、偷袋/投掷、击退笔、局内保护。 */
-public final class SeatGrabListener implements Listener {
+final class SeatGrabSession extends GameSession {
 
     private final SeatGrabPlugin plugin;
     private final SeatGrabManager manager;
 
-    public SeatGrabListener(SeatGrabPlugin plugin, SeatGrabManager manager) {
+    SeatGrabSession(SeatGrabPlugin plugin, SeatGrabManager manager, String roomId) {
+        super(SeatGrabManager.ARCADE_KEY, SeatGrabManager.ARENA);
         this.plugin = plugin;
         this.manager = manager;
+        bindRoom(roomId);
+        rules().noItemDrop(true);
+        enterWaiting();
+    }
+
+    void start() {
+        enterRunning();
+    }
+
+    void settling() {
+        enterEnding();
+    }
+
+    BukkitTask track(BukkitTask task) {
+        return ownTask(task);
+    }
+
+    @Override
+    protected void onStart() {
+        // 开局的展示框和回合由 manager 初始化。
+    }
+
+    @Override
+    protected boolean endWhenEmpty() {
+        return state() == SessionState.WAITING;
+    }
+
+    @Override
+    protected void onEnd(EndReason reason) {
+        manager.finish(reason, parent() != null);
+    }
+
+    @Override
+    protected void onPlayerInteract(PlayerInteractEvent event) {
+        onWaitInteract(event);
+        onInteract(event);
+    }
+
+    @Override
+    protected void onEntityDamage(EntityDamageEvent event) {
+        if (event instanceof EntityDamageByEntityEvent attack) {
+            onDamageByEntity(attack);
+        } else {
+            onDamage(event);
+        }
+    }
+
+    @Override
+    protected void onGameEvent(Event event) {
+        switch (event) {
+            case PlayerInteractAtEntityEvent interact -> onInteractAtEntity(interact);
+            case PlayerInteractEntityEvent interact -> onInteractEntity(interact);
+            case PlayerStopUsingItemEvent stop -> onStopUsing(stop);
+            case HangingBreakEvent hanging -> onHangingBreak(hanging);
+            case InventoryClickEvent click -> onInventoryClick(click);
+            case InventoryDragEvent drag -> onInventoryDrag(drag);
+            case PlayerItemHeldEvent held -> onItemHeld(held);
+            case PlayerSwapHandItemsEvent swap -> onSwapHands(swap);
+            case EntityPickupItemEvent pickup -> manager.handlePickup(pickup);
+            default -> { }
+        }
     }
 
     // ---------- 等待室道具 ----------
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onWaitInteract(PlayerInteractEvent event) {
+    private void onWaitInteract(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) {
             return;
         }
@@ -74,8 +134,7 @@ public final class SeatGrabListener implements Listener {
 
     // ---------- 展示框 / 玩家右键 ----------
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onInteractEntity(PlayerInteractEntityEvent event) {
+    private void onInteractEntity(PlayerInteractEntityEvent event) {
         Player player = event.getPlayer();
         if (event.getRightClicked() instanceof ItemFrame frame) {
             if (!manager.isArenaFrame(frame)) {
@@ -97,8 +156,7 @@ public final class SeatGrabListener implements Listener {
     }
 
     /** 展示框还可能触发 at 事件，统一拦掉，避免旋转/取物品。 */
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onInteractAtEntity(PlayerInteractAtEntityEvent event) {
+    private void onInteractAtEntity(PlayerInteractAtEntityEvent event) {
         if (event.getRightClicked() instanceof ItemFrame frame && manager.isArenaFrame(frame)) {
             event.setCancelled(true);
         }
@@ -107,8 +165,7 @@ public final class SeatGrabListener implements Listener {
     // ---------- 偷袋蓄力 ----------
 
     /** 手里拿着别人袋子时，右键空气/方块开始蓄力（不取消事件，让原版 bundle 的“按住”状态生效）。 */
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onInteract(PlayerInteractEvent event) {
+    private void onInteract(PlayerInteractEvent event) {
         if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) {
             return;
         }
@@ -128,15 +185,13 @@ public final class SeatGrabListener implements Listener {
         }
     }
 
-    @EventHandler
-    public void onStopUsing(PlayerStopUsingItemEvent event) {
+    private void onStopUsing(PlayerStopUsingItemEvent event) {
         manager.finishCharge(event.getPlayer(), event.getTicksHeldFor());
     }
 
     // ---------- 击退笔：0 伤害 + 受击动画 ----------
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onDamageByEntity(EntityDamageByEntityEvent event) {
+    private void onDamageByEntity(EntityDamageByEntityEvent event) {
         if (event.getEntity() instanceof ItemFrame frame && manager.isArenaFrame(frame)) {
             event.setCancelled(true);
             return;
@@ -154,8 +209,7 @@ public final class SeatGrabListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onDamage(EntityDamageEvent event) {
+    private void onDamage(EntityDamageEvent event) {
         if (event instanceof EntityDamageByEntityEvent) {
             return;
         }
@@ -170,78 +224,54 @@ public final class SeatGrabListener implements Listener {
 
     // ---------- 局内保护 ----------
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPlace(BlockPlaceEvent event) {
+    @Override
+    protected void onBlockPlace(BlockPlaceEvent event) {
         if (manager.isInGame(event.getPlayer())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onBreak(BlockBreakEvent event) {
+    @Override
+    protected void onBlockBreak(BlockBreakEvent event) {
         if (manager.isInGame(event.getPlayer())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onHangingBreak(HangingBreakEvent event) {
+    private void onHangingBreak(HangingBreakEvent event) {
         if (event.getEntity() instanceof ItemFrame frame && manager.isArenaFrame(frame)) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onDrop(PlayerDropItemEvent event) {
-        if (manager.isInGame(event.getPlayer())) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onInventoryClick(InventoryClickEvent event) {
+    private void onInventoryClick(InventoryClickEvent event) {
         if (event.getWhoClicked() instanceof Player player && manager.isPlaying(player)) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onInventoryDrag(InventoryDragEvent event) {
+    private void onInventoryDrag(InventoryDragEvent event) {
         if (event.getWhoClicked() instanceof Player player && manager.isPlaying(player)) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onItemHeld(PlayerItemHeldEvent event) {
+    private void onItemHeld(PlayerItemHeldEvent event) {
         if (manager.isCarrying(event.getPlayer())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onSwapHands(PlayerSwapHandItemsEvent event) {
+    private void onSwapHands(PlayerSwapHandItemsEvent event) {
         if (manager.isCarrying(event.getPlayer()) || manager.isPlaying(event.getPlayer())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onHunger(FoodLevelChangeEvent event) {
-        if (event.getEntity() instanceof Player player && manager.isInGame(player)) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onPickup(EntityPickupItemEvent event) {
-        manager.handlePickup(event);
-    }
-
     // ---------- 死亡 / 重生 / 退出 ----------
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onDeath(PlayerDeathEvent event) {
+    @Override
+    protected void onPlayerDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
         if (!manager.isPlaying(player)) {
             return;
@@ -252,8 +282,8 @@ public final class SeatGrabListener implements Listener {
         manager.eliminate(player, "死亡");
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onRespawn(PlayerRespawnEvent event) {
+    @Override
+    protected void onPlayerRespawn(PlayerRespawnEvent event) {
         Player player = event.getPlayer();
         if (!manager.isInGame(player)) {
             return;
@@ -262,15 +292,15 @@ public final class SeatGrabListener implements Listener {
         if (lobby != null) {
             event.setRespawnLocation(lobby);
         }
-        Bukkit.getScheduler().runTask(plugin, () -> {
+        ownTask(Bukkit.getScheduler().runTask(plugin, () -> {
             if (player.isOnline() && manager.isInGame(player)) {
                 player.setGameMode(GameMode.SPECTATOR);
             }
-        });
+        }));
     }
 
-    @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
-        manager.handleQuit(event.getPlayer());
+    @Override
+    protected void onPlayerQuit(Player player) {
+        manager.handleQuit(player);
     }
 }

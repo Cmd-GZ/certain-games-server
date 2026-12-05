@@ -4,6 +4,9 @@ import com.hub.api.ArcadeBridge;
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.data.PlayerStats;
+import com.hub.diagnostics.Failures;
+import com.hub.room.RoomContext;
+import com.hub.session.EndReason;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
 import com.hub.util.StartCountdown;
@@ -16,7 +19,6 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Sound;
 import org.bukkit.World;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -26,7 +28,6 @@ import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.Team;
 import org.bukkit.util.Vector;
 
-import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -71,6 +72,7 @@ public final class RedLightManager {
     }
 
     private final RedLightPlugin plugin;
+    private final String roomId;
     private final RedLightArena arena;
     private final LiveSidebar liveSidebar;
     private final WaitCountdown countdown;
@@ -86,12 +88,12 @@ public final class RedLightManager {
     private final Map<UUID, Location> snapshots = new HashMap<>();
     private final Map<UUID, Motion> motions = new HashMap<>();
 
-    private State state = State.WAITING;
+    private RedLightSession session;
     private Phase phase = Phase.MOVE;
     private StartCountdown startCountdown;
     private BukkitTask gameTask;
-    private BukkitTask endTask;
-    private YamlConfiguration stats;
+    private List<UUID> podium = List.of();
+    private boolean shuttingDown;
 
     private int secondsLeft;
     private int tickCount;
@@ -104,8 +106,9 @@ public final class RedLightManager {
     private double finishCoord;
     private int finishDirection = 1;
 
-    public RedLightManager(RedLightPlugin plugin) {
+    RedLightManager(RedLightPlugin plugin, String roomId) {
         this.plugin = plugin;
+        this.roomId = roomId;
         this.arena = new RedLightArena(plugin);
         this.liveSidebar = new LiveSidebar(plugin);
         this.returnKey = new NamespacedKey(plugin, "return_item");
@@ -256,7 +259,6 @@ public final class RedLightManager {
     public void load() {
         ensureDefaults();
         arena.load();
-        stats = PlayerStats.load(ARCADE_KEY, new File(plugin.getDataFolder(), "data.yml"));
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             HubAPI.registerGame(GAME, GAME, "ARMOR_STAND", "c");
             reportArena();
@@ -318,33 +320,33 @@ public final class RedLightManager {
     }
 
     public void reload() {
-        if (state != State.WAITING) {
+        if (state() == State.WAITING) {
+            inRoom(arena::load);
+            reportArena();
+        }
+    }
+
+    private void inRoom(Runnable action) {
+        if (roomId == null) {
+            action.run();
             return;
         }
-        arena.load();
-        reportArena();
+        RoomContext.pushRoom(roomId);
+        try {
+            action.run();
+        } finally {
+            RoomContext.popRoom();
+        }
     }
 
     public void shutdown() {
-        if (gameTask != null) {
-            gameTask.cancel();
-            gameTask = null;
+        shuttingDown = true;
+        if (session != null) {
+            session.end(EndReason.ADMIN_STOP);
+        } else {
+            liveSidebar.dispose();
+            plugin.forgetRoom(roomId);
         }
-        if (endTask != null) {
-            endTask.cancel();
-            endTask = null;
-        }
-        if (startCountdown != null) {
-            startCountdown.cancelAll();
-        }
-        liveSidebar.hideAll();
-        snapshots.clear();
-        motions.clear();
-        waiting.clear();
-        playing.clear();
-        eliminated.clear();
-        finished.clear();
-        state = State.WAITING;
     }
 
     private StartCountdown startCountdown() {
@@ -358,7 +360,7 @@ public final class RedLightManager {
 
     public void join(Player player) {
         UUID id = player.getUniqueId();
-        if (state != State.WAITING) {
+        if (state() != State.WAITING) {
             Chat.send(player, "&c对局正在进行中，请等这一局结束后再加入。");
             return;
         }
@@ -372,6 +374,13 @@ public final class RedLightManager {
         }
         if (!arena.ready()) {
             Chat.send(player, "&c场地还没配置完整（缺 " + arena.missing() + "），请联系管理员。");
+            return;
+        }
+        if (session == null) {
+            session = new RedLightSession(plugin, this, roomId);
+        }
+        if (!session.join(player)) {
+            Chat.send(player, "&c请先退出正在参与的对局。");
             return;
         }
         waiting.add(id);
@@ -406,32 +415,35 @@ public final class RedLightManager {
         player.setGameMode(GameMode.SURVIVAL);
         player.setCollidable(true);
         clearNoCollision(player);
+        removeFromSession(player);
         if (!silent) {
             HubAPI.teleportToLobby(player);
             Chat.send(player, "&e你已离开" + GAME + "。");
         }
-        if (state == State.RUNNING && playing.isEmpty()) {
-            settle(false);
-        } else if (state == State.WAITING) {
-            countdown.update();
-        }
-        updateSidebar();
-        reportArena();
     }
 
     public void handleQuit(Player player) {
         UUID id = player.getUniqueId();
-        boolean wasWaiting = waiting.remove(id);
-        boolean wasPlaying = playing.remove(id);
-        boolean wasEliminated = eliminated.remove(id);
-        if (!wasWaiting && !wasPlaying && !wasEliminated) {
-            return;
-        }
+        waiting.remove(id);
+        playing.remove(id);
+        eliminated.remove(id);
+        finished.remove(id);
         snapshots.remove(id);
         motions.remove(id);
-        if (state == State.RUNNING && playing.isEmpty()) {
+        removeFromSession(player);
+    }
+
+    private void removeFromSession(Player player) {
+        if (session == null) {
+            return;
+        }
+        session.leave(player);
+        if (session == null) {
+            return;
+        }
+        if (state() == State.RUNNING && playing.isEmpty()) {
             settle(false);
-        } else if (state == State.WAITING) {
+        } else if (state() == State.WAITING) {
             countdown.update();
         }
         updateSidebar();
@@ -441,7 +453,7 @@ public final class RedLightManager {
     // ---------- 开局 ----------
 
     public void startGame(boolean force) {
-        if (state != State.WAITING) {
+        if (state() != State.WAITING) {
             return;
         }
         if (!arena.ready()) {
@@ -475,11 +487,11 @@ public final class RedLightManager {
             return;
         }
         participants = playing.size();
-        soloTest = force && playing.size() == 1 && !ArcadeBridge.isActive();
+        soloTest = force && playing.size() == 1 && session.parent() == null;
         computeFinishAxis();
         secondsLeft = gameSeconds();
         tickCount = 0;
-        state = State.RUNNING;
+        session.start();
 
         List<Location> spawns = new ArrayList<>(arena.spawns());
         Collections.shuffle(spawns, random);
@@ -514,7 +526,7 @@ public final class RedLightManager {
                     cfgString("messages.start-subtitle", "&f木头人回头时不要动，先到终点线的前三名获胜"), 2);
         }
         beginMovePhase(true);
-        gameTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+        gameTask = session.track(Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L));
         updateSidebar();
         reportArena();
     }
@@ -552,7 +564,7 @@ public final class RedLightManager {
     // ---------- 主循环 ----------
 
     private void tick() {
-        if (state != State.RUNNING) {
+        if (state() != State.RUNNING) {
             return;
         }
         tickCount++;
@@ -594,7 +606,7 @@ public final class RedLightManager {
             }
         }
         checkFinishAndFall();
-        if (state != State.RUNNING) {
+        if (state() != State.RUNNING) {
             return;
         }
         if (tickCount % 20 == 0) {
@@ -828,10 +840,10 @@ public final class RedLightManager {
     }
 
     private void settle(boolean aborted) {
-        if (state != State.RUNNING) {
+        if (state() != State.RUNNING) {
             return;
         }
-        state = State.ENDING;
+        session.settling();
         if (gameTask != null) {
             gameTask.cancel();
             gameTask = null;
@@ -856,7 +868,6 @@ public final class RedLightManager {
 
         if (aborted) {
             broadcastGame("&e本局已被管理员结束。");
-            ArcadeBridge.aborted(ARCADE_KEY);
         } else {
             Top3.header(this::broadcastGame, GAME);
             if (finished.isEmpty()) {
@@ -870,25 +881,31 @@ public final class RedLightManager {
             if (soloTest) {
                 broadcastGame("&e单人测试结束（不记录成绩）。");
             } else {
-                Top3.award(stats, firsts, seconds, thirds);
+                Top3.award(plugin.stats(), firsts, seconds, thirds);
                 saveStats();
-                // 没到达终点线的玩家（包括被淘汰的）不进入任何名次，因此拿不到星星
-                ArcadeBridge.report(ARCADE_KEY, firsts, seconds, thirds);
+                podium = List.copyOf(finished);
             }
         }
         updateSidebar();
         reportArena();
-        endTask = Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, endDelayTicks());
+        RedLightSession ending = session;
+        ending.track(Bukkit.getScheduler().runTaskLater(plugin,
+                () -> ending.end(aborted ? EndReason.ADMIN_STOP : EndReason.ROUND_END), endDelayTicks()));
     }
 
     public void abortGame() {
-        if (state == State.RUNNING) {
+        if (state() == State.RUNNING) {
             settle(true);
         }
     }
 
-    private void finishEnd() {
-        endTask = null;
+    void finish(EndReason reason, boolean delegated) {
+        boolean hadRound = state() != State.WAITING;
+        gameTask = null;
+        countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancelAll();
+        }
         for (UUID id : allPlayers()) {
             Player player = Bukkit.getPlayer(id);
             if (player != null && player.isOnline()) {
@@ -896,9 +913,13 @@ public final class RedLightManager {
                 player.setGameMode(GameMode.SURVIVAL);
                 player.setCollidable(true);
                 clearNoCollision(player);
-                HubAPI.teleportToLobby(player);
+                if (!delegated && !shuttingDown) {
+                    HubAPI.teleportToLobby(player);
+                }
             }
-            HubAPI.clearGame(id);
+            if (!delegated) {
+                HubAPI.clearGame(id);
+            }
         }
         waiting.clear();
         playing.clear();
@@ -907,20 +928,34 @@ public final class RedLightManager {
         snapshots.clear();
         motions.clear();
         soloTest = false;
-        state = State.WAITING;
+        session = null;
         liveSidebar.hide(ARCADE_KEY);
-        countdown.update();
+        if (roomId != null || shuttingDown) {
+            liveSidebar.dispose();
+        }
         reportArena();
+        plugin.forgetRoom(roomId);
+        if (delegated) {
+            inRoom(() -> {
+                if (reason.recordsScore()) {
+                    ArcadeBridge.report(ARCADE_KEY, place(0), place(1), place(2));
+                } else if (hadRound || reason == EndReason.ERROR) {
+                    ArcadeBridge.aborted(ARCADE_KEY);
+                }
+            });
+        }
+        podium = List.of();
+    }
+
+    private List<UUID> place(int index) {
+        return index < podium.size() ? List.of(podium.get(index)) : List.of();
     }
 
     private void saveStats() {
-        if (stats == null) {
-            return;
-        }
         try {
-            PlayerStats.save(ARCADE_KEY, stats);
+            PlayerStats.save(ARCADE_KEY, plugin.stats());
         } catch (IOException exception) {
-            plugin.getLogger().warning("保存玩家记录失败: " + exception.getMessage());
+            Failures.recordAndWarn(ARCADE_KEY + ".保存成绩", exception);
         }
     }
 
@@ -1044,7 +1079,14 @@ public final class RedLightManager {
     }
 
     public State state() {
-        return state;
+        if (session == null) {
+            return State.WAITING;
+        }
+        return switch (session.state()) {
+            case CREATED, WAITING, ENDED -> State.WAITING;
+            case RUNNING -> State.RUNNING;
+            case ENDING -> State.ENDING;
+        };
     }
 
     public boolean isWaiting(Player player) {
@@ -1183,18 +1225,20 @@ public final class RedLightManager {
     }
 
     private void reportArena() {
-        boolean running = state != State.WAITING;
+        boolean running = state() != State.WAITING;
         String extra = running
                 ? "到达 " + finished.size() + "/" + finishSlots() + " · 存活 " + playing.size()
                 : null;
-        HubAPI.setArena(GAME, ARENA, running ? GameState.PLAYING : GameState.WAITING,
-                waiting.size() + playing.size() + eliminated.size() + finished.size(), extra);
-        HubAPI.setArenaSpectator(GAME, ARENA, arena.spectatorSpot());
+        inRoom(() -> {
+            HubAPI.setArena(GAME, ARENA, running ? GameState.PLAYING : GameState.WAITING,
+                    waiting.size() + playing.size() + eliminated.size() + finished.size(), extra);
+            HubAPI.setArenaSpectator(GAME, ARENA, arena.spectatorSpot());
+        });
     }
 
     public List<String> debugLines() {
         List<String> out = new ArrayList<>();
-        out.add("状态 " + state + "，阶段 " + phase + "，阶段剩余 " + phaseSeconds() + "s，总剩余 "
+        out.add("状态 " + state() + "，阶段 " + phase + "，阶段剩余 " + phaseSeconds() + "s，总剩余 "
                 + secondsLeft + "s，存活 " + playing.size() + "，到达 " + finished.size()
                 + "，淘汰 " + eliminated.size() + "，总人数 " + participants);
         out.add("世界 " + arena.worldName() + "，区域 " + arena.sizeText()

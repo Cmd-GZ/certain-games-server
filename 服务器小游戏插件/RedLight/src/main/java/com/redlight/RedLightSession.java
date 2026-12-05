@@ -1,40 +1,72 @@
 package com.redlight;
 
+import com.hub.session.EndReason;
+import com.hub.session.GameSession;
+import com.hub.session.SessionState;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
+import org.bukkit.event.Event;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
-import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
-import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerToggleSprintEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.scheduler.BukkitTask;
 
 /** 一二三木头人事件：等待室道具、局内禁止伤害/破坏/丢弃、死亡与退出。 */
-public final class RedLightListener implements Listener {
+final class RedLightSession extends GameSession {
 
     private final RedLightPlugin plugin;
     private final RedLightManager manager;
 
-    public RedLightListener(RedLightPlugin plugin, RedLightManager manager) {
+    RedLightSession(RedLightPlugin plugin, RedLightManager manager, String roomId) {
+        super(RedLightManager.ARCADE_KEY, RedLightManager.ARENA);
         this.plugin = plugin;
         this.manager = manager;
+        bindRoom(roomId);
+        rules().noItemDrop(true);
+        enterWaiting();
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onInteract(PlayerInteractEvent event) {
-        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) {
+    void start() {
+        enterRunning();
+    }
+
+    void settling() {
+        enterEnding();
+    }
+
+    BukkitTask track(BukkitTask task) {
+        return ownTask(task);
+    }
+
+    @Override
+    protected void onStart() {
+        // 开局时的传送与装备由 manager 初始化。
+    }
+
+    @Override
+    protected boolean endWhenEmpty() {
+        return state() == SessionState.WAITING;
+    }
+
+    @Override
+    protected void onEnd(EndReason reason) {
+        manager.finish(reason, parent() != null);
+    }
+
+    @Override
+    protected void onPlayerInteract(PlayerInteractEvent event) {
+        if (event.getHand() != EquipmentSlot.HAND
+                || (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK)) {
             return;
         }
         Player player = event.getPlayer();
@@ -59,8 +91,11 @@ public final class RedLightListener implements Listener {
     }
 
     /** 对局中禁止疾跑；取消开始疾跑的事件，客户端也会被纠正为走路。 */
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onToggleSprint(PlayerToggleSprintEvent event) {
+    @Override
+    protected void onGameEvent(Event gameEvent) {
+        if (!(gameEvent instanceof PlayerToggleSprintEvent event)) {
+            return;
+        }
         if (!event.isSprinting() || !manager.disableSprint()) {
             return;
         }
@@ -71,8 +106,8 @@ public final class RedLightListener implements Listener {
     }
 
     /** 局内不产生任何伤害；不是本游戏的玩家一律不碰。 */
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onDamage(EntityDamageEvent event) {
+    @Override
+    protected void onEntityDamage(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof Player victim)) {
             return;
         }
@@ -87,8 +122,8 @@ public final class RedLightListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onDeath(PlayerDeathEvent event) {
+    @Override
+    protected void onPlayerDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
         if (!manager.isPlaying(player)) {
             return;
@@ -99,8 +134,8 @@ public final class RedLightListener implements Listener {
         manager.eliminate(player, "死亡");
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onRespawn(PlayerRespawnEvent event) {
+    @Override
+    protected void onPlayerRespawn(PlayerRespawnEvent event) {
         Player player = event.getPlayer();
         if (!manager.isInGame(player)) {
             return;
@@ -109,43 +144,29 @@ public final class RedLightListener implements Listener {
         if (lobby != null) {
             event.setRespawnLocation(lobby);
         }
-        Bukkit.getScheduler().runTask(plugin, () -> {
+        ownTask(Bukkit.getScheduler().runTask(plugin, () -> {
             if (player.isOnline() && manager.isInGame(player)) {
                 player.setGameMode(GameMode.SPECTATOR);
             }
-        });
+        }));
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPlace(BlockPlaceEvent event) {
+    @Override
+    protected void onBlockPlace(BlockPlaceEvent event) {
         if (manager.isInGame(event.getPlayer())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onBreak(BlockBreakEvent event) {
+    @Override
+    protected void onBlockBreak(BlockBreakEvent event) {
         if (manager.isInGame(event.getPlayer())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onDrop(PlayerDropItemEvent event) {
-        if (manager.isInGame(event.getPlayer())) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onHunger(FoodLevelChangeEvent event) {
-        if (event.getEntity() instanceof Player player && manager.isInGame(player)) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
-        manager.handleQuit(event.getPlayer());
+    @Override
+    protected void onPlayerQuit(Player player) {
+        manager.handleQuit(player);
     }
 }

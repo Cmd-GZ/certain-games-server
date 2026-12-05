@@ -39,13 +39,13 @@ public final class RedLightCommand implements CommandExecutor, TabCompleter {
             case "join" -> {
                 Player player = player(sender);
                 if (player != null) {
-                    manager.join(player);
+                    plugin.forPlayer(player, true).join(player);
                 }
             }
             case "leave" -> {
                 Player player = player(sender);
                 if (player != null) {
-                    manager.leave(player, false);
+                    plugin.forPlayer(player, false).leave(player, false);
                 }
             }
             case "list" -> list(sender);
@@ -277,6 +277,7 @@ public final class RedLightCommand implements CommandExecutor, TabCompleter {
         if (!admin(sender)) {
             return;
         }
+        RedLightManager manager = plugin.forCommand(sender);
         if (manager.state() != RedLightManager.State.WAITING) {
             Chat.send(sender, "&e对局已经在进行中。");
         } else if (!manager.arena().ready()) {
@@ -290,6 +291,7 @@ public final class RedLightCommand implements CommandExecutor, TabCompleter {
         if (!admin(sender)) {
             return;
         }
+        RedLightManager manager = plugin.forCommand(sender);
         if (manager.state() == RedLightManager.State.WAITING) {
             Chat.send(sender, "&7当前没有进行中的对局。");
             return;
@@ -302,6 +304,7 @@ public final class RedLightCommand implements CommandExecutor, TabCompleter {
         if (!admin(sender)) {
             return;
         }
+        RedLightManager manager = plugin.forCommand(sender);
         if (manager.state() != RedLightManager.State.WAITING) {
             Chat.send(sender, "&c对局进行中，不能重载配置。");
             return;
@@ -315,7 +318,7 @@ public final class RedLightCommand implements CommandExecutor, TabCompleter {
         if (!admin(sender)) {
             return;
         }
-        for (String line : manager.debugLines()) {
+        for (String line : plugin.forCommand(sender).debugLines()) {
             Chat.send(sender, "&7" + line);
         }
     }

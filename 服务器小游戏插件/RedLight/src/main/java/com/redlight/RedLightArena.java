@@ -1,13 +1,12 @@
 package com.redlight;
 
-import org.bukkit.Bukkit;
+import com.hub.world.Worlds;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.file.FileConfiguration;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /** 一二三木头人场地：矩形区域、起跑出生点、终点线、等待点、地面高度。 */
 public final class RedLightArena {
@@ -52,7 +51,7 @@ public final class RedLightArena {
 
     public void save() {
         FileConfiguration cfg = plugin.getConfig();
-        cfg.set("arena.world", worldName);
+        cfg.set("arena.world", pos1 == null ? worldName : Worlds.tokenOf(pos1.getWorld()));
         cfg.set("arena.pos1", format(pos1));
         cfg.set("arena.pos2", format(pos2));
         cfg.set("arena.lobby", format(lobby));
@@ -194,7 +193,7 @@ public final class RedLightArena {
         if (regionConfigured()) {
             return pos1.getWorld();
         }
-        return Bukkit.getWorld(worldName);
+        return Worlds.resolve(worldName);
     }
 
     public String worldName() {
@@ -241,12 +240,7 @@ public final class RedLightArena {
     }
 
     public static String format(Location location) {
-        if (location == null || location.getWorld() == null) {
-            return "";
-        }
-        return String.format(Locale.ROOT, "%s,%.2f,%.2f,%.2f,%.2f,%.2f",
-                location.getWorld().getName(), location.getX(), location.getY(), location.getZ(),
-                location.getYaw(), location.getPitch());
+        return Worlds.encode(location);
     }
 
     private static List<String> formatAll(List<Location> locations) {
@@ -258,26 +252,6 @@ public final class RedLightArena {
     }
 
     public static Location parse(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String[] parts = raw.split(",");
-        if (parts.length < 4) {
-            return null;
-        }
-        World world = Bukkit.getWorld(parts[0]);
-        if (world == null) {
-            return null;
-        }
-        try {
-            double x = Double.parseDouble(parts[1]);
-            double y = Double.parseDouble(parts[2]);
-            double z = Double.parseDouble(parts[3]);
-            float yaw = parts.length > 4 ? Float.parseFloat(parts[4]) : 0f;
-            float pitch = parts.length > 5 ? Float.parseFloat(parts[5]) : 0f;
-            return new Location(world, x, y, z, yaw, pitch);
-        } catch (NumberFormatException exception) {
-            return null;
-        }
+        return Worlds.parse(raw);
     }
 }

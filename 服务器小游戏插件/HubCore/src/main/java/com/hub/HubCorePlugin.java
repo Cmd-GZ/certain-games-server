@@ -948,25 +948,38 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                     + "&f" + path + ": \"<命令>\""));
             return;
         }
-        cmd = cmd.replace("{arena}", "").trim();
+        cmd = roomCommand(cmd, room);
 
-        if (start) {
-            String join = cfg.getString("games." + gameKey + ".join-command");
-            if (join != null && !join.isBlank()) {
-                join = join.replace("{arena}", "").trim();
-                int n = 0;
-                for (org.bukkit.entity.Player p : new java.util.ArrayList<>(room.world.getPlayers())) {
-                    p.performCommand(join);
-                    n++;
+        com.hub.room.RoomContext.pushRoom(room.roomId);
+        try {
+            if (start) {
+                String join = cfg.getString("games." + gameKey + ".join-command");
+                if (join != null && !join.isBlank()) {
+                    // 只补办通过框架入房、仍未挂接会话的玩家，避免重发 join 给参赛者和观战者。
+                    for (org.bukkit.World world : room.allWorlds()) {
+                        for (org.bukkit.entity.Player p : new java.util.ArrayList<>(world.getPlayers())) {
+                            if (com.hub.room.RoomContext.roomOfPlayer(p.getUniqueId()) == room
+                                    && com.hub.session.PlayerSessions.sessionOf(p.getUniqueId()) == null
+                                    && !p.getGameMode().equals(org.bukkit.GameMode.SPECTATOR)) {
+                                p.performCommand(roomCommand(join, room));
+                            }
+                        }
+                    }
                 }
-                sender.sendMessage(LEGACY.deserialize("&7已让 &f" + n + " &7名玩家执行 &f/" + join));
             }
+            org.bukkit.Bukkit.dispatchCommand(org.bukkit.Bukkit.getConsoleSender(), cmd);
+        } finally {
+            com.hub.room.RoomContext.popRoom();
         }
-        org.bukkit.Bukkit.dispatchCommand(org.bukkit.Bukkit.getConsoleSender(), cmd);
         sender.sendMessage(LEGACY.deserialize("&a已执行 &f/" + cmd + " &7（房间 &f" + roomId
                 + "&7，游戏 &f" + gameKey + "&7）"));
         getLogger().info("[/hub " + (start ? "start" : "stop") + "] " + sender.getName()
                 + " -> 房间 " + roomId + "（" + gameKey + "）：/" + cmd);
+    }
+
+    private static String roomCommand(String command, com.hub.room.RoomManager.Room room) {
+        return command.replace("{arena}", room.arena() == null ? "" : room.arena())
+                .replace("{room}", room.roomId).trim();
     }
 
     /**

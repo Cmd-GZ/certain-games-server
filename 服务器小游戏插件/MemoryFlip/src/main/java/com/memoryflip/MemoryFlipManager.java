@@ -407,14 +407,14 @@ public final class MemoryFlipManager {
                 return;
             }
         }
+        ensureSession(game());
+        if (!game().session.join(player)) {
+            Chat.send(player, "&c请先退出正在参与的对局。");
+            return;
+        }
         game().waiting.add(id);
         game().joinTick.put(id, (long) Bukkit.getCurrentTick());
         game().joinSeed.put(id, java.util.concurrent.ThreadLocalRandom.current().nextLong());
-        // D22：会话键按玩家所在房间算（单房间/无房间时仍是 "main"，行为不变）
-        ensureSession(game());
-        if (game().session != null && !game().session.join(player)) {
-            plugin.getLogger().warning("[MemoryFlip] " + player.getName() + " 加入归属链失败（见 [被吞异常]）");
-        }
         player.getInventory().clear();
         player.setGameMode(GameMode.SURVIVAL);
         resetPlayer(player);
@@ -801,6 +801,10 @@ public final class MemoryFlipManager {
 
     // ---------- 翻牌 ----------
 
+    boolean isLiveFrame(ItemFrame frame) {
+        return game().states.values().stream().anyMatch(board -> board.frames.contains(frame));
+    }
+
     /** 展示框被点击（左键或右键）。 */
     public void handleFrameClick(Player player, ItemFrame frame) {
         if (game().state != State.RUNNING) {
@@ -827,7 +831,7 @@ public final class MemoryFlipManager {
         st.firstIdx = -1;
         st.reviewing = true;
         boolean same = st.items[first] == st.items[idx];
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+        game().session.reviewLater(plugin, () -> {
             if (!game().playing.contains(id) || game().states.get(id) != st) {
                 return;
             }

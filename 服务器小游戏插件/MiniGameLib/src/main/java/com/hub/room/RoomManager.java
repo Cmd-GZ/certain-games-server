@@ -223,7 +223,7 @@ public final class RoomManager {
                 }
                 for (GameMap.RegionPlan rp : wi.plan.regions()) {
                     String g = rp.gameOr(game);
-                    if (g != null && !g.isBlank()) {
+                    if (g != null && !g.isBlank() && !g.equalsIgnoreCase(game)) {
                         seen.add(g);
                     }
                 }
@@ -577,6 +577,7 @@ public final class RoomManager {
         room.setArena(firstArenaOf(map));
         room.setPolicy(map.policy());
         java.util.List<File> created = new java.util.ArrayList<>();
+        java.util.List<ArenaRegion> regions = new java.util.ArrayList<>();
         long t0 = System.nanoTime();
 
         int index = 0;
@@ -589,6 +590,27 @@ public final class RoomManager {
             // 命名统一：<房间名>_<世界序号>（房间名本身已带序号，所以是 room_x_1 → room_x_1_1）
             String worldName = roomId + "_" + (index + 1);
             File dest = new File(worldDimDir(), worldName);
+            if (dest.exists() || Bukkit.getWorld(worldName) != null) {
+                rollbackWorlds(room, created);
+                return fail("房间世界名已被占用：" + worldName);
+            }
+            for (GameMap.RegionPlan region : plan.regions()) {
+                ArenaRegion claim;
+                try {
+                    String owner = region.game() == null || region.game().isBlank() ? map.game() : region.game();
+                    claim = new ArenaRegion(owner, region.name(), worldName,
+                            region.x1(), region.y1(), region.z1(), region.x2(), region.y2(), region.z2());
+                } catch (RuntimeException ex) {
+                    Failures.recordAndWarn("RoomManager.region/" + roomId, ex);
+                    rollbackWorlds(room, created);
+                    return fail("房间区域无效：" + region.name());
+                }
+                if (regions.stream().anyMatch(claim::intersects)) {
+                    rollbackWorlds(room, created);
+                    return fail("房间区域重叠：" + claim.describe());
+                }
+                regions.add(claim);
+            }
             try {
                 copyDirectory(tpl.dir(), dest);
             } catch (Exception ex) {
@@ -612,19 +634,16 @@ public final class RoomManager {
                 rollbackWorlds(room, created);
                 return fail("世界加载失败（已回滚）：" + worldName);
             }
-            if (plan.rules() != null) {
-                applyRules(w, plan.rules());
-            }
-            for (GameMap.RegionPlan region : plan.regions()) {
-                try {
-                    RegionRegistry.register(new ArenaRegion(region.game() == null || region.game().isBlank()
-                                    ? map.game() : region.game(), region.name(), worldName,
-                            region.x1(), region.y1(), region.z1(), region.x2(), region.y2(), region.z2()));
-                } catch (RuntimeException ex) {
-                    Failures.recordAndWarn("RoomManager.region/" + roomId, ex);
-                }
-            }
             room.addInstance(new WorldInstance(plan.templateKey(), plan, w));
+            try {
+                if (plan.rules() != null) {
+                    applyRules(w, plan.rules());
+                }
+            } catch (RuntimeException ex) {
+                Failures.recordAndWarn("RoomManager.rules/" + worldName, ex);
+                rollbackWorlds(room, created);
+                return fail("房间世界规则加载失败：" + worldName);
+            }
             if (index == 0) {
                 room.world = w;
                 room.template = tpl;
@@ -640,6 +659,7 @@ public final class RoomManager {
         room.setEntryOnce(resolveEntry(room, map));
 
         long tLoad = System.nanoTime();
+        regions.forEach(RegionRegistry::register);
         ROOMS.put(roomId, room);
         for (WorldInstance wi : room.instances()) {
             if (wi.world != null) {
@@ -677,7 +697,12 @@ public final class RoomManager {
         for (WorldInstance wi : room.instances()) {
             if (wi.world != null) {
                 try {
-                    Bukkit.unloadWorld(wi.world, false);
+                    if (Bukkit.unloadWorld(wi.world, false)) {
+                        RegionRegistry.unregisterWorld(wi.world.getName());
+                    } else {
+                        Failures.recordAndWarn("RoomManager.rollback-unload/" + wi.templateKey,
+                                new IllegalStateException("无法卸载 " + wi.world.getName()));
+                    }
                 } catch (RuntimeException ex) {
                     Failures.recordAndWarn("RoomManager.rollback-unload/" + wi.templateKey, ex);
                 }
@@ -685,7 +710,9 @@ public final class RoomManager {
         }
         room.clearInstances();
         for (File dir : created) {
-            deleteDir(dir);
+            if (Bukkit.getWorld(dir.getName()) == null) {
+                deleteDir(dir);
+            }
         }
     }
 
@@ -904,16 +931,8 @@ public final class RoomManager {
         RoomContext.unbind(roomId);
         for (World world : worlds) {
             WORLD_INDEX.remove(world.getName());
+            RegionRegistry.unregisterWorld(world.getName());
             deleteDir(new File(worldDimDir(), world.getName()));
-        }
-        for (WorldInstance wi : room.instances()) {
-            if (wi.plan == null) {
-                continue;
-            }
-            for (GameMap.RegionPlan rp : wi.plan.regions()) {
-                String owner = rp.game() == null || rp.game().isBlank() ? room.game() : rp.game();
-                RegionRegistry.unregister(owner, rp.name(), wi.world.getName());
-            }
         }
         log("已删除房间 " + roomId);
         return true;

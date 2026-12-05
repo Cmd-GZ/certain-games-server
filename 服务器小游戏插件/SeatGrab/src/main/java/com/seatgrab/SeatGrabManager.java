@@ -4,6 +4,9 @@ import com.hub.api.ArcadeBridge;
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.data.PlayerStats;
+import com.hub.diagnostics.Failures;
+import com.hub.room.RoomContext;
+import com.hub.session.EndReason;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
 import com.hub.util.StartCountdown;
@@ -21,7 +24,6 @@ import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.World;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Item;
@@ -37,7 +39,6 @@ import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.Team;
 import org.bukkit.util.Vector;
 
-import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -109,6 +110,7 @@ public final class SeatGrabManager {
     }
 
     private final SeatGrabPlugin plugin;
+    private final String roomId;
     private final SeatGrabArena arena;
     private final LiveSidebar liveSidebar;
     private final WaitCountdown countdown;
@@ -145,7 +147,8 @@ public final class SeatGrabManager {
     private final List<ItemFrame> frames = new ArrayList<>();
     private final List<ItemFrame> seatFrames = new ArrayList<>();
 
-    private State state = State.WAITING;
+    private final Map<UUID, Team> glowing = new HashMap<>();
+    private SeatGrabSession session;
     private boolean roundActive;
     private boolean soloTest;
     private int round;
@@ -157,14 +160,16 @@ public final class SeatGrabManager {
     private BukkitTask gameTask;
     private BukkitTask roundTask;
     private BukkitTask endTask;
-    private YamlConfiguration stats;
+    private Runnable reportResult;
+    private boolean shuttingDown;
 
     private World pvpWorld;
     private boolean savedPvp;
     private boolean hasSavedPvp;
 
-    public SeatGrabManager(SeatGrabPlugin plugin) {
+    SeatGrabManager(SeatGrabPlugin plugin, String roomId) {
         this.plugin = plugin;
+        this.roomId = roomId;
         this.arena = new SeatGrabArena(plugin);
         this.liveSidebar = new LiveSidebar(plugin);
         this.bagKey = new NamespacedKey(plugin, "bag");
@@ -390,7 +395,6 @@ public final class SeatGrabManager {
     public void load() {
         ensureDefaults();
         arena.load();
-        stats = PlayerStats.load(ARCADE_KEY, new File(plugin.getDataFolder(), "data.yml"));
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             HubAPI.registerGame(GAME, GAME, "BUNDLE", "e");
             reportArena();
@@ -505,35 +509,33 @@ public final class SeatGrabManager {
     }
 
     public void reload() {
-        if (state != State.WAITING) {
+        if (state() == State.WAITING) {
+            inRoom(arena::load);
+            reportArena();
+        }
+    }
+
+    private void inRoom(Runnable action) {
+        if (roomId == null) {
+            action.run();
             return;
         }
-        arena.load();
-        reportArena();
+        RoomContext.pushRoom(roomId);
+        try {
+            action.run();
+        } finally {
+            RoomContext.popRoom();
+        }
     }
 
     public void shutdown() {
-        cancelTasks();
-        restoreWorldPvp();
-        unlockChunks();
-        clearAllGlows();
-        liveSidebar.hideAll();
-        waiting.clear();
-        playing.clear();
-        eliminated.clear();
-        colors.clear();
-        scores.clear();
-        seatRows.clear();
-        seatPoints.clear();
-        carrying.clear();
-        charging.clear();
-        chargeConfirmed.clear();
-        droppedBags.clear();
-        lastPenHit.clear();
-        frames.clear();
-        seatFrames.clear();
-        state = State.WAITING;
-        roundActive = false;
+        shuttingDown = true;
+        if (session != null) {
+            session.end(EndReason.ADMIN_STOP);
+        } else {
+            liveSidebar.dispose();
+            plugin.forgetRoom(roomId);
+        }
     }
 
     private StartCountdown startCountdown() {
@@ -547,7 +549,7 @@ public final class SeatGrabManager {
 
     public void join(Player player) {
         UUID id = player.getUniqueId();
-        if (state != State.WAITING) {
+        if (state() != State.WAITING) {
             Chat.send(player, "&c对局正在进行中，请等这一局结束后再加入。");
             return;
         }
@@ -561,6 +563,13 @@ public final class SeatGrabManager {
         }
         if (!arena.ready()) {
             Chat.send(player, "&c场地还没配置完整（缺 " + arena.missing() + "），请联系管理员。");
+            return;
+        }
+        if (session == null) {
+            session = new SeatGrabSession(plugin, this, roomId);
+        }
+        if (!session.join(player)) {
+            Chat.send(player, "&c请先退出正在参与的对局。");
             return;
         }
         waiting.add(id);
@@ -600,17 +609,11 @@ public final class SeatGrabManager {
         clearPlayer(player);
         HubAPI.clearGame(id);
         player.setGameMode(GameMode.SURVIVAL);
+        removeFromSession(player);
         if (!silent) {
             HubAPI.teleportToLobby(player);
             Chat.send(player, "&e你已离开" + GAME + "。");
         }
-        if (state == State.RUNNING && playing.isEmpty()) {
-            abortMatch("没有玩家了");
-        } else if (state == State.WAITING) {
-            countdown.update();
-        }
-        updateSidebar();
-        reportArena();
     }
 
     public void handleQuit(Player player) {
@@ -635,9 +638,20 @@ public final class SeatGrabManager {
         player.getInventory().clear();
         player.getInventory().setArmorContents(new ItemStack[4]);
         clearExpBar(player);
-        if (state == State.RUNNING && playing.isEmpty()) {
+        removeFromSession(player);
+    }
+
+    private void removeFromSession(Player player) {
+        if (session == null) {
+            return;
+        }
+        session.leave(player);
+        if (session == null) {
+            return;
+        }
+        if (state() == State.RUNNING && playing.isEmpty()) {
             abortMatch("没有玩家了");
-        } else if (state == State.WAITING) {
+        } else if (state() == State.WAITING) {
             countdown.update();
         }
         updateSidebar();
@@ -647,7 +661,7 @@ public final class SeatGrabManager {
     // ---------- 开局 ----------
 
     public void startGame(boolean force) {
-        if (state != State.WAITING) {
+        if (state() != State.WAITING) {
             return;
         }
         if (!arena.ready()) {
@@ -692,7 +706,7 @@ public final class SeatGrabManager {
             reportArena();
             return;
         }
-        soloTest = force && playing.size() == 1 && !ArcadeBridge.isActive();
+        soloTest = force && playing.size() == 1 && session.parent() == null;
         assignColors();
         for (UUID id : playing) {
             scores.put(id, 0);
@@ -714,7 +728,7 @@ public final class SeatGrabManager {
         }
         lockChunks();
         enableWorldPvp();
-        state = State.RUNNING;
+        session.start();
         beginRound();
     }
 
@@ -728,7 +742,7 @@ public final class SeatGrabManager {
     }
 
     private void beginRound() {
-        if (state != State.RUNNING) {
+        if (state() != State.RUNNING) {
             return;
         }
         round++;
@@ -801,14 +815,14 @@ public final class SeatGrabManager {
         updateActionBar();
         reportArena();
         if (gameTask == null) {
-            gameTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+            gameTask = session.track(Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L));
         }
     }
 
     // ---------- 主循环 ----------
 
     private void tick() {
-        if (state != State.RUNNING || !roundActive) {
+        if (state() != State.RUNNING || !roundActive) {
             return;
         }
         roundTicks++;
@@ -854,7 +868,7 @@ public final class SeatGrabManager {
     }
 
     private void endRound() {
-        if (state != State.RUNNING || !roundActive) {
+        if (state() != State.RUNNING || !roundActive) {
             return;
         }
         roundActive = false;
@@ -911,12 +925,12 @@ public final class SeatGrabManager {
             settleByScore();
             return;
         }
-        roundTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+        roundTask = session.track(Bukkit.getScheduler().runTaskLater(plugin, () -> {
             roundTask = null;
-            if (state == State.RUNNING) {
+            if (state() == State.RUNNING) {
                 beginRound();
             }
-        }, roundEndDelayTicks());
+        }, roundEndDelayTicks()));
     }
 
     private void broadcastGains(Map<UUID, Integer> gains) {
@@ -973,7 +987,7 @@ public final class SeatGrabManager {
 
     /** 按总积分排名；同分并列共享名次。 */
     private void settleByScore() {
-        if (state != State.RUNNING) {
+        if (state() != State.RUNNING) {
             return;
         }
         List<UUID> ranked = new ArrayList<>(scores.keySet());
@@ -1030,10 +1044,10 @@ public final class SeatGrabManager {
     }
 
     private void settle(boolean aborted, List<UUID> firsts, List<UUID> seconds, List<UUID> thirds) {
-        if (state != State.RUNNING) {
+        if (state() != State.RUNNING) {
             return;
         }
-        state = State.ENDING;
+        session.settling();
         roundActive = false;
         cancelTasks();
         clearCarries();
@@ -1043,7 +1057,6 @@ public final class SeatGrabManager {
 
         if (aborted) {
             broadcastGame("&e本局已被管理员结束。");
-            ArcadeBridge.aborted(ARCADE_KEY);
         } else {
             Top3.header(this::broadcastGame, GAME);
             if (firsts.isEmpty() && seconds.isEmpty() && thirds.isEmpty()) {
@@ -1054,18 +1067,20 @@ public final class SeatGrabManager {
             if (soloTest) {
                 broadcastGame("&e单人测试结束（不记录成绩）。");
             } else {
-                Top3.award(stats, firsts, seconds, thirds);
+                Top3.award(plugin.stats(), firsts, seconds, thirds);
                 saveStats();
-                ArcadeBridge.report(ARCADE_KEY, firsts, seconds, thirds);
+                reportResult = () -> ArcadeBridge.report(ARCADE_KEY, firsts, seconds, thirds);
             }
         }
         updateSidebar();
         reportArena();
-        endTask = Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, endDelayTicks());
+        SeatGrabSession ending = session;
+        endTask = ending.track(Bukkit.getScheduler().runTaskLater(plugin,
+                () -> ending.end(aborted ? EndReason.ADMIN_STOP : EndReason.ROUND_END), endDelayTicks()));
     }
 
     public void abortGame() {
-        if (state == State.RUNNING) {
+        if (state() == State.RUNNING) {
             settle(true, new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
         }
     }
@@ -1080,16 +1095,27 @@ public final class SeatGrabManager {
         settle(true, new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
     }
 
-    private void finishEnd() {
-        endTask = null;
+    void finish(EndReason reason, boolean delegated) {
+        cancelTasks();
+        countdown.cancel();
+        clearCarries();
+        clearDroppedBags();
+        if (hasSavedPvp) {
+            clearFrames();
+        }
+        restoreWorldPvp();
         for (UUID id : new ArrayList<>(allPlayers())) {
             Player player = Bukkit.getPlayer(id);
             if (player != null && player.isOnline()) {
                 clearPlayer(player);
                 player.setGameMode(GameMode.SURVIVAL);
-                HubAPI.teleportToLobby(player);
+                if (!delegated && !shuttingDown) {
+                    HubAPI.teleportToLobby(player);
+                }
             }
-            HubAPI.clearGame(id);
+            if (!delegated) {
+                HubAPI.clearGame(id);
+            }
         }
         unlockChunks();
         clearAllGlows();
@@ -1110,20 +1136,28 @@ public final class SeatGrabManager {
         soloTest = false;
         roundActive = false;
         round = 0;
-        state = State.WAITING;
+        session = null;
         liveSidebar.hide(ARCADE_KEY);
-        countdown.update();
+        if (roomId != null || shuttingDown) {
+            liveSidebar.dispose();
+        }
         reportArena();
+        plugin.forgetRoom(roomId);
+        if (delegated) {
+            if (reason.recordsScore() && reportResult != null) {
+                inRoom(reportResult);
+            } else {
+                inRoom(() -> ArcadeBridge.aborted(ARCADE_KEY));
+            }
+        }
+        reportResult = null;
     }
 
     private void saveStats() {
-        if (stats == null) {
-            return;
-        }
         try {
-            PlayerStats.save(ARCADE_KEY, stats);
+            PlayerStats.save(ARCADE_KEY, plugin.stats());
         } catch (IOException exception) {
-            plugin.getLogger().warning("保存玩家记录失败: " + exception.getMessage());
+            Failures.recordAndWarn(ARCADE_KEY + ".保存成绩", exception);
         }
     }
 
@@ -1385,28 +1419,30 @@ public final class SeatGrabManager {
     private void glow(Entity entity, String teamKey, NamedTextColor color) {
         clearGlow(entity);
         entity.setGlowing(true);
-        glowTeam(teamKey, color).addEntry(entity.getUniqueId().toString());
+        Team team = glowTeam(teamKey, color);
+        UUID id = entity.getUniqueId();
+        team.addEntry(id.toString());
+        glowing.put(id, team);
     }
 
     private void clearGlow(Entity entity) {
         entity.setGlowing(false);
-        String entry = entity.getUniqueId().toString();
-        for (Team team : Bukkit.getScoreboardManager().getMainScoreboard().getTeams()) {
-            if (team.getName().startsWith(GLOW_PREFIX) && team.hasEntry(entry)) {
-                team.removeEntry(entry);
-            }
+        UUID id = entity.getUniqueId();
+        Team team = glowing.remove(id);
+        if (team != null) {
+            team.removeEntry(id.toString());
         }
     }
 
     private void clearAllGlows() {
-        for (Team team : Bukkit.getScoreboardManager().getMainScoreboard().getTeams()) {
-            if (!team.getName().startsWith(GLOW_PREFIX)) {
-                continue;
+        for (var entry : glowing.entrySet()) {
+            Entity entity = Bukkit.getEntity(entry.getKey());
+            if (entity != null) {
+                entity.setGlowing(false);
             }
-            for (String entry : new ArrayList<>(team.getEntries())) {
-                team.removeEntry(entry);
-            }
+            entry.getValue().removeEntry(entry.getKey().toString());
         }
+        glowing.clear();
     }
 
     /** 把某个玩家放在框里的背包取下来、框恢复成空座位（玩家死亡/退出时用）。 */
@@ -1595,7 +1631,7 @@ public final class SeatGrabManager {
 
     /** 玩家右键展示框：手里是自己背包 → 放入；空手 → 偷别人的。 */
     public void handleFrameInteract(Player player, ItemFrame frame) {
-        if (!roundActive || state != State.RUNNING || !playing.contains(player.getUniqueId())) {
+        if (!roundActive || state() != State.RUNNING || !playing.contains(player.getUniqueId())) {
             return;
         }
         if (!isSeatFrame(frame)) {
@@ -1660,7 +1696,7 @@ public final class SeatGrabManager {
     /** 玩家右键空展示框外的空气/方块，且手里拿着偷来的背包 → 开始蓄力。 */
     public void startCharge(Player player) {
         UUID id = player.getUniqueId();
-        if (!roundActive || state != State.RUNNING || !playing.contains(id)) {
+        if (!roundActive || state() != State.RUNNING || !playing.contains(id)) {
             return;
         }
         UUID owner = carrying.get(id);
@@ -1805,7 +1841,7 @@ public final class SeatGrabManager {
         }
         UUID owner = bagOwner(stack);
         if (!(event.getEntity() instanceof Player picker)
-                || state != State.RUNNING
+                || state() != State.RUNNING
                 || owner == null
                 || !picker.getUniqueId().equals(owner)
                 || !playing.contains(owner)) {
@@ -1822,7 +1858,7 @@ public final class SeatGrabManager {
 
     /** 击退笔命中：0 伤害，但对方有原版受击动画 + 击退；蓄力中的背包原地掉落。 */
     public boolean penHit(Player attacker, Player victim) {
-        if (!roundActive || state != State.RUNNING) {
+        if (!roundActive || state() != State.RUNNING) {
             return false;
         }
         if (!playing.contains(attacker.getUniqueId()) || !playing.contains(victim.getUniqueId())) {
@@ -1992,7 +2028,14 @@ public final class SeatGrabManager {
     }
 
     public State state() {
-        return state;
+        if (session == null) {
+            return State.WAITING;
+        }
+        return switch (session.state()) {
+            case CREATED, WAITING, ENDED -> State.WAITING;
+            case RUNNING -> State.RUNNING;
+            case ENDING -> State.ENDING;
+        };
     }
 
     public boolean isWaiting(Player player) {
@@ -2080,7 +2123,7 @@ public final class SeatGrabManager {
     }
 
     public void updateActionBar() {
-        if (state == State.WAITING) {
+        if (state() == State.WAITING) {
             return;
         }
         for (UUID id : allPlayers()) {
@@ -2108,7 +2151,7 @@ public final class SeatGrabManager {
     }
 
     public void updateSidebar() {
-        if (state == State.WAITING) {
+        if (state() == State.WAITING) {
             liveSidebar.hide(ARCADE_KEY);
             return;
         }
@@ -2141,19 +2184,21 @@ public final class SeatGrabManager {
     }
 
     private void reportArena() {
-        boolean running = state != State.WAITING;
+        boolean running = state() != State.WAITING;
         String extra = running
                 ? roundName(Math.max(1, round)) + " · 座位 " + seatsThisRound
                 + " · 参与 " + playing.size()
                 : null;
-        HubAPI.setArena(GAME, ARENA, running ? GameState.PLAYING : GameState.WAITING,
-                waiting.size() + playing.size() + eliminated.size(), extra);
-        HubAPI.setArenaSpectator(GAME, ARENA, arena.spectatorSpot());
+        inRoom(() -> {
+            HubAPI.setArena(GAME, ARENA, running ? GameState.PLAYING : GameState.WAITING,
+                    waiting.size() + playing.size() + eliminated.size(), extra);
+            HubAPI.setArenaSpectator(GAME, ARENA, arena.spectatorSpot());
+        });
     }
 
     public List<String> debugLines() {
         List<String> out = new ArrayList<>();
-        out.add("状态 " + state + "，回合 " + roundName(Math.max(1, round)) + "/" + totalRounds()
+        out.add("状态 " + state() + "，回合 " + roundName(Math.max(1, round)) + "/" + totalRounds()
                 + "，剩余 " + secondsLeft + "s，参与 " + playing.size() + "，旁观 " + eliminated.size());
         out.add("世界 " + arena.worldName() + "，区域 " + arena.sizeText()
                 + "，等待点 " + (arena.lobby() == null ? "未设置" : "已设置")
@@ -2192,7 +2237,7 @@ public final class SeatGrabManager {
     }
 
     public String statusText() {
-        if (state == State.WAITING) {
+        if (state() == State.WAITING) {
             return "等待中 " + waiting.size() + "/" + maxPlayers() + " 人";
         }
         return roundName(Math.max(1, round)) + " · 座位 " + filledSeats() + "/" + seatsThisRound

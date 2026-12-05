@@ -1,28 +1,28 @@
 package com.memoryflip;
 
+import com.hub.room.RoomContext;
 import com.hub.session.EndReason;
 import com.hub.session.GameSession;
-import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.player.PlayerAnimationEvent;
-import org.bukkit.event.player.PlayerInteractAtEntityEvent;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.entity.ItemFrame;
+import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.entity.EntityDamageByEntityEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.hanging.HangingBreakEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
+
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.HashMap;
-import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.Event;
-import org.bukkit.event.entity.EntityDamageEvent;
-import org.bukkit.event.block.BlockBreakEvent;
-import org.bukkit.event.block.BlockPlaceEvent;
-import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.event.block.Action;
-import org.bukkit.inventory.ItemStack;
-import org.bukkit.Location;
-import org.bukkit.entity.Player;
-import org.bukkit.event.entity.PlayerDeathEvent;
-import org.bukkit.event.player.PlayerRespawnEvent;
 
 /**
  * 记忆翻牌的对局会话 —— 第 3 个接入 {@code com.hub.session} 的游戏
@@ -62,7 +62,7 @@ final class MemoryFlipSession extends GameSession {
 
     @Override
     protected void onEnd(EndReason reason) {
-        manager.doEndGame(reason);
+        inRoom(() -> manager.doEndGame(reason));
     }
 
     // ---------- I3 A 批：从 listener 搬过来的处理器 ----------
@@ -71,6 +71,7 @@ final class MemoryFlipSession extends GameSession {
     @SuppressWarnings("deprecation")
     protected void onPlayerDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
+        manager.use(arenaName());
         if (!manager.isInGame(player)) {
             return;
         }
@@ -81,14 +82,15 @@ final class MemoryFlipSession extends GameSession {
 
     @Override
     protected void onPlayerRespawn(PlayerRespawnEvent event) {
-        Player player = event.getPlayer();
-        if (!manager.isInGame(player)) {
-            return;
-        }
-        Location target = manager.arena().getLobby();
-        if (target != null) {
-            event.setRespawnLocation(target);
-        }
+        inRoom(() -> {
+            Player player = event.getPlayer();
+            if (manager.isInGame(player)) {
+                Location target = manager.arena().getLobby();
+                if (target != null) {
+                    event.setRespawnLocation(target);
+                }
+            }
+        });
     }
 
     @Override
@@ -96,6 +98,7 @@ final class MemoryFlipSession extends GameSession {
         if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) {
             return;
         }
+        manager.use(arenaName());
         Player player = event.getPlayer();
         ItemStack item = event.getItem();
         if (item == null) {
@@ -112,55 +115,74 @@ final class MemoryFlipSession extends GameSession {
         }
     }
 
-    // ---------- I3：由 listener 机械搬迁过来的处理器（按事件类型分派） ----------
-
     private final Map<UUID, Integer> lastClickTick = new HashMap<>();
 
     @Override
-    protected void onGameEvent(org.bukkit.event.Event event) {
-        if (event instanceof PlayerInteractAtEntityEvent e) {
-        if (!(e.getRightClicked() instanceof ItemFrame frame)) {
-            return;
-        }
-        e.setCancelled(true);
-        Player player = e.getPlayer();
+    protected void onGameEvent(Event event) {
+        inRoom(() -> {
+            switch (event) {
+                case PlayerInteractEntityEvent interact
+                        when interact.getRightClicked() instanceof ItemFrame frame && isBoardFrame(frame) -> {
+                    interact.setCancelled(true);
+                    if (interact.getHand() == EquipmentSlot.HAND) {
+                        flip(interact.getPlayer(), frame);
+                    }
+                }
+                case EntityDamageByEntityEvent attack
+                        when attack.getEntity() instanceof ItemFrame frame && isBoardFrame(frame) -> {
+                    attack.setCancelled(true);
+                    if (attack.getDamager() instanceof Player player) {
+                        flip(player, frame);
+                    }
+                }
+                case EntityDamageEvent damage when damage.getEntity() instanceof ItemFrame frame && isBoardFrame(frame) ->
+                        damage.setCancelled(true);
+                case EntityDamageEvent damage when damage.getEntity() instanceof Player player && manager.isInGame(player) ->
+                        damage.setCancelled(true);
+                case HangingBreakEvent hanging when hanging.getEntity() instanceof ItemFrame frame && isBoardFrame(frame) ->
+                        hanging.setCancelled(true);
+                default -> { }
+            }
+        });
+    }
+
+    @Override
+    protected void onPlayerQuit(Player player) {
+        lastClickTick.remove(player.getUniqueId());
+        inRoom(() -> manager.handleQuit(player));
+    }
+
+    void reviewLater(Plugin plugin, Runnable operation, long delay) {
+        ownTask(Bukkit.getScheduler().runTaskLater(plugin, () -> inRoom(operation), delay));
+    }
+
+    private boolean isBoardFrame(ItemFrame frame) {
+        return manager.isProtected(frame.getLocation()) || manager.isLiveFrame(frame);
+    }
+
+    private void flip(Player player, ItemFrame frame) {
         if (!manager.isPlaying(player)) {
             return;
         }
         int tick = player.getTicksLived();
         Integer last = lastClickTick.put(player.getUniqueId(), tick);
-        if (last != null && last == tick) {
+        if (last == null || last != tick) {
+            manager.handleFrameClick(player, frame);
+        }
+    }
+
+    private void inRoom(Runnable operation) {
+        String room = roomId();
+        if (room == null) {
+            manager.use(arenaName());
+            operation.run();
             return;
         }
-        manager.handleFrameClick(player, frame);
-                return;
-        }
-        if (event instanceof EntityDamageByEntityEvent e) {
-        if (!(e.getEntity() instanceof ItemFrame frame)) {
-            return;
-        }
-        e.setCancelled(true);
-        if (!(e.getDamager() instanceof Player player) || !manager.isPlaying(player)) {
-            return;
-        }
-        int tick = player.getTicksLived();
-        Integer last = lastClickTick.put(player.getUniqueId(), tick);
-        if (last != null && last == tick) {
-            return;
-        }
-        manager.handleFrameClick(player, frame);
-                return;
-        }
-        if (event instanceof EntityDamageEvent e) {
-        if (e.getEntity() instanceof Player player && manager.isInGame(player)) {
-            e.setCancelled(true);
-        }
-                return;
-        }
-        if (event instanceof PlayerQuitEvent e) {
-        lastClickTick.remove(e.getPlayer().getUniqueId());
-        manager.handleQuit(e.getPlayer());
-                return;
+        RoomContext.pushRoom(room);
+        try {
+            operation.run();
+        } finally {
+            RoomContext.popRoom();
         }
     }
 }

@@ -33,13 +33,13 @@ public final class SeatGrabCommand implements CommandExecutor, TabCompleter {
             case "join" -> {
                 Player player = playerOrNull(sender);
                 if (player != null) {
-                    manager.join(player);
+                    plugin.forPlayer(player, true).join(player);
                 }
             }
             case "leave" -> {
                 Player player = playerOrNull(sender);
                 if (player != null) {
-                    manager.leave(player, false);
+                    plugin.forPlayer(player, false).leave(player, false);
                 }
             }
             case "list" -> {
@@ -117,20 +117,20 @@ public final class SeatGrabCommand implements CommandExecutor, TabCompleter {
             }
             case "start" -> {
                 if (admin(sender)) {
-                    manager.startGame(true);
+                    plugin.forCommand(sender).startGame(true);
                     Chat.send(sender, "&e已请求开始本局。");
                 }
             }
             case "stop" -> {
                 if (admin(sender)) {
-                    manager.abortGame();
+                    plugin.forCommand(sender).abortGame();
                     Chat.send(sender, "&e已停止本局。");
                 }
             }
             case "reload" -> {
                 if (admin(sender)) {
                     plugin.reloadConfig();
-                    manager.reload();
+                    plugin.forCommand(sender).reload();
                     Chat.send(sender, "&a配置已重新载入。");
                 }
             }
@@ -141,7 +141,7 @@ public final class SeatGrabCommand implements CommandExecutor, TabCompleter {
             }
             case "debug" -> {
                 if (admin(sender)) {
-                    for (String line : manager.debugLines()) {
+                    for (String line : plugin.forCommand(sender).debugLines()) {
                         Chat.send(sender, "&7" + line);
                     }
                 }

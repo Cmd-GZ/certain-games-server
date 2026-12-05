@@ -30,11 +30,13 @@ final class ArcadePartySession extends GameSession {
     public static final String KEY = "arcade";
 
     private final ArcadePartyManager manager;
+    private final Party party;
 
-    ArcadePartySession(ArcadePartyManager manager) {
+    ArcadePartySession(ArcadePartyManager manager, Party party) {
         // arenaName 用派对的场地名（"主场地"），和 HubAPI 上报的场地保持一致
         super(KEY, ArcadePartyManager.ARENA);
         this.manager = manager;
+        this.party = party;
         enterWaiting();   // 一创建就进等待室（protected 只能自己调）
     }
 
@@ -57,6 +59,6 @@ final class ArcadePartySession extends GameSession {
     /** 收场：把控制权交回 manager 的唯一收场逻辑，由框架保证只执行一次。 */
     @Override
     protected void onEnd(EndReason reason) {
-        manager.doEndParty(reason);
+        manager.endSession(party, reason);
     }
 }

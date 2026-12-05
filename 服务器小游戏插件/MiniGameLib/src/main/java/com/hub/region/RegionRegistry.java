@@ -88,6 +88,13 @@ public final class RegionRegistry {
         return removed;
     }
 
+    /** 撤销房间实例世界内的区域，包括游戏在运行时补充的声明。 */
+    public static synchronized void unregisterWorld(String world) {
+        if (REGIONS.values().removeIf(region -> region.world().equals(world))) {
+            summaryPrinted = false;
+        }
+    }
+
     /** 当前全部区域（快照）。 */
     /**
      * 某个位置**归谁**（I2 单射：返回包含该位置的那块区域的 gameKey）。

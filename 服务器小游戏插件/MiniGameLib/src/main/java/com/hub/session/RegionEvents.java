@@ -90,8 +90,18 @@ public final class RegionEvents implements Listener {
         bridgePlayer(event, event.getPlayer());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onSwapHands(org.bukkit.event.player.PlayerSwapHandItemsEvent event) {
+        bridgePlayer(event, event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onItemHeld(org.bukkit.event.player.PlayerItemHeldEvent event) {
+        bridgePlayer(event, event.getPlayer());
+    }
+
+    @EventHandler
+    public void onStopUsing(io.papermc.paper.event.player.PlayerStopUsingItemEvent event) {
         bridgePlayer(event, event.getPlayer());
     }
 
@@ -100,7 +110,7 @@ public final class RegionEvents implements Listener {
         bridgePlayer(event, event.getPlayer());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onToggleSprint(org.bukkit.event.player.PlayerToggleSprintEvent event) {
         bridgePlayer(event, event.getPlayer());
     }
@@ -133,16 +143,13 @@ public final class RegionEvents implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPickupByEntity(org.bukkit.event.entity.EntityPickupItemEvent event) {
         if (event.getEntity() instanceof Player p) {
             bridgePlayer(event, p);
+        } else {
+            bridgeLocation(event, event.getItem().getLocation());
         }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onInteractAtEntity(org.bukkit.event.player.PlayerInteractAtEntityEvent event) {
-        bridgePlayer(event, event.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -157,9 +164,13 @@ public final class RegionEvents implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    public void onHangingBreak(org.bukkit.event.hanging.HangingBreakByEntityEvent event) {
-        if (event.getRemover() instanceof Player p) {
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onHangingBreak(org.bukkit.event.hanging.HangingBreakEvent event) {
+        GameSession owner = ownerAt(event.getEntity().getLocation());
+        if (owner != null) {
+            owner.fireGameEvent(event);
+        } else if (event instanceof org.bukkit.event.hanging.HangingBreakByEntityEvent by
+                && by.getRemover() instanceof Player p) {
             bridgePlayer(event, p);
         }
     }
@@ -287,8 +298,9 @@ public final class RegionEvents implements Listener {
             }
             return;
         }
+        boolean initiallyCancelled = event.isCancelled();
         owner.fireGameEvent(event);
-        if (event.isCancelled()) {
+        if (!initiallyCancelled && event.isCancelled()) {
             return;
         }
         owner.firePlayerInteract(event);
@@ -514,8 +526,15 @@ public final class RegionEvents implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onInteractEntity(org.bukkit.event.player.PlayerInteractEntityEvent event) {
+        if (event.getRightClicked() instanceof org.bukkit.entity.ItemFrame) {
+            GameSession owner = ownerAt(event.getRightClicked().getLocation());
+            if (owner != null && owner != ownerOfPlayer(event.getPlayer())) {
+                owner.fireGameEvent(event);
+                return;
+            }
+        }
         bridgePlayer(event, event.getPlayer());
     }
 

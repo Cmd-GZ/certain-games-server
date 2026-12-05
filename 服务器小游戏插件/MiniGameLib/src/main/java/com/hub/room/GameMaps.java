@@ -151,7 +151,9 @@ public final class GameMaps {
                 entry = partyMap.entry();
             }
         }
-        return new GameMap("arcadeparty", src.game() + ":" + src.name(), worlds, entry, src.policy());
+        Map<String, String> policy = new LinkedHashMap<>(src.policy());
+        policy.put("flow", "single");
+        return new GameMap("arcadeparty", src.game() + ":" + src.name(), worlds, entry, policy);
     }
 
     /** 某张地图的定义；没有返回 null。 */

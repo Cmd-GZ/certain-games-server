@@ -235,11 +235,11 @@ public abstract class GameSession {
      */
     public final void end(EndReason reason) {
         EndReason why = reason == null ? EndReason.ABORT : reason;
-        if (state == SessionState.ENDED) {
+        if (endReason != null) {
             // D6：重复 end 是**幂等**的正常路径 —— 最典型的来源是"父对局收场递归到已经结束的子会话"
             // （派对打完最后一局 -> 子游戏先收尾 -> 派对再收场 -> 父死子必死把子会话又 end 一次）。
             // 这种情况**不能记 Failures**：那会刷满 doctor，把真异常淹掉（实测已踩）。
-            org.bukkit.Bukkit.getLogger().info("[" + gameKey + "] 会话已结束（" + endReason
+            org.bukkit.Bukkit.getLogger().info("[" + gameKey + "] 会话正在收场或已结束（" + endReason
                     + "），忽略本次 " + why);
             return;
         }
@@ -551,7 +551,7 @@ public abstract class GameSession {
         if (p == null) {
             return false;
         }
-        if (state.isClosed() || state == SessionState.CREATED) {
+        if (endReason != null || state.isClosed() || state == SessionState.CREATED) {
             return false;
         }
         // 玩家已经在**另一个并列对局**里 —— 这是正常的玩家操作（在 GUI 里点了别的游戏），

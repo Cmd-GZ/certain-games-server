@@ -437,11 +437,10 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         // 关服：走同一个 end() 出口（I4），但收场时不播报、不传送（玩家正在被踢下线）
         shuttingDown = true;
         try {
-            if (party().session != null) {
-                party().session.end(EndReason.ADMIN_STOP);
-            } else {
-                cancelTasks();
-                restoreAll();
+            List<Party> active = new ArrayList<>(parties.all().values());
+            active.add(fallbackParty);
+            for (Party owner : active) {
+                withParty(owner, () -> withPartyRoom(() -> endParty(EndReason.ADMIN_STOP, null)));
             }
         } finally {
             shuttingDown = false;
@@ -822,8 +821,9 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
      * 这与其它游戏 `ensureSession()` 的写法一致。
      */
     private void ensureSession() {
-        if (party().session == null || party().session.state().isFinal()) {
-            party().session = new ArcadePartySession(this);
+        Party owner = party();
+        if (owner.session == null || owner.session.state().isFinal()) {
+            owner.session = new ArcadePartySession(this, owner);
             plugin.getLogger().info("[派对] 新建等待中的派对会话（等待区阶段玩家就在归属链上）");
         }
     }
@@ -907,6 +907,9 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         // 归属链（I1）：先把这个玩家从派对的会话上摘掉；最后一个人走了会话会自己 end(ABORT)
         if (party().session != null) {
             party().session.leave(player);
+            if (party().session == null || party().session.state().isFinal()) {
+                return;
+            }
         }
         if (party().state == State.WAITING) {
             updateCountdown();
@@ -947,6 +950,9 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         HubAPI.clearGame(id);
         if (party().session != null) {
             party().session.leave(player);
+            if (party().session == null || party().session.state().isFinal()) {
+                return;
+            }
         }
         if (party().state == State.WAITING) {
             updateCountdown();
@@ -1361,16 +1367,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         if (gameKey == null || !gameKey.equals(owner.currentGameKey)) {
             return;
         }
-        forcedParty.set(owner);
-        try {
-            handleRoundResult(owner, gameKey, firsts, seconds, thirds);
-        } finally {
-            if (party() == owner) {
-                forcedParty.remove();
-            } else {
-                forcedParty.remove();
-            }
-        }
+        handleRoundResult(owner, gameKey, firsts, seconds, thirds);
     }
 
     /**
@@ -1386,10 +1383,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         // ① 房间上下文
         String ctx = com.hub.room.RoomContext.currentRoomId();
         if (ctx != null) {
-            Party byCtx = parties.ofKey(ctx, k -> null);
-            if (byCtx != null && byCtx.state == State.ROUND) {
-                return byCtx;
-            }
+            return parties.peek(ctx);
         }
         java.util.Set<UUID> ids = new java.util.LinkedHashSet<>();
         for (List<UUID> g : groups) {
@@ -1425,12 +1419,6 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     /** 真正的结算逻辑（已经绑定了具体那一场）。 */
     private void handleRoundResult(Party owner, String gameKey, List<UUID> firsts,
                                    List<UUID> seconds, List<UUID> thirds) {
-        if (party().state != State.ROUND || party().roundResolved) {
-            return;
-        }
-        if (gameKey == null || !gameKey.equals(party().currentGameKey)) {
-            return;
-        }
         // 延后 1 tick：小游戏上报完还会把玩家传回主城大厅，等它处理完再切到派对过渡阶段，
         // 否则派对刚把人传到等待区，又会被小游戏自己的回城传送覆盖。
         List<UUID> f = new ArrayList<>(firsts);
@@ -1447,9 +1435,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
 
     @Override
     public void onRoundAborted(String gameKey) {
-        if (party().state == State.ROUND && !party().roundResolved && gameKey != null && gameKey.equals(party().currentGameKey)) {
-            finishRound(List.of(), List.of(), List.of());
-        }
+        onRoundResult(gameKey, List.of(), List.of(), List.of());
     }
 
     /** 主城 tab 用：对局进行中的人显示成「街机派对」，不显示具体是哪个迷你小游戏。 */
@@ -1745,7 +1731,14 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
      * 真正的收场逻辑。由 {@link ArcadePartySession#onEnd(EndReason)} 回调，
      * 所以**必然只执行一次**（框架保证），这里不再需要"是否在颁奖阶段"的守卫。
      */
-    void doEndParty(EndReason why) {
+    void endSession(Party owner, EndReason why) {
+        withParty(owner, () -> withPartyRoom(() -> doEndParty(why)));
+        if (owner.roomId != null && parties.peek(owner.roomId) == owner) {
+            parties.remove(owner.roomId);
+        }
+    }
+
+    private void doEndParty(EndReason why) {
         plugin.getLogger().info("[派对] 收场 reason=" + why + "，flow=" + flow().id()
                 + "，走过颁奖=" + party().podiumShown);
         String message = party().endMessage;
@@ -1762,7 +1755,8 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         if (announce) {
             broadcast(message);
         }
-        List<UUID> everyone = new ArrayList<>(party().playing);
+        Set<UUID> everyone = new LinkedHashSet<>(party().playing);
+        everyone.addAll(party().waiting);
         for (UUID id : everyone) {
             Player p = Bukkit.getPlayer(id);
             if (p != null && p.isOnline()) {
@@ -1785,6 +1779,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         party().stars.clear();
         party().selected.clear();
         party().podiumFrozen.clear();
+        com.hub.room.GameDelegation.end(party().currentGameKey, party().roomId);
         party().currentGameKey = "";
         party().currentArena = null;
         party().roundParticipants.clear();
@@ -1793,6 +1788,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         party().roundResolved = false;
         party().roundIndex = 0;
         cancelTasks();   // 取消并清空所有任务字段（party().endTask/party().podiumTask/party().transitionTask/party().timeoutTask/party().guardTask）
+        countdown().cancel();
         party().state = State.WAITING;
         party().session = null;
         if (announce) {
