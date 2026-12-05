@@ -379,6 +379,21 @@ public abstract class GameSession {
     protected void onPlayerInteract(org.bukkit.event.player.PlayerInteractEvent event) {
     }
 
+    /** 常驻区域可处理访客的交互，访客无需先加入对局。 */
+    protected boolean handlesVisitor(Player player) {
+        return false;
+    }
+
+    /** 对带有本游戏标记的消耗品保持裁决权。 */
+    protected boolean ownsConsumable(org.bukkit.inventory.ItemStack item) {
+        return false;
+    }
+
+    /** 场地可声明自己发出的特殊投掷物。 */
+    protected boolean ownsProjectile(org.bukkit.entity.Projectile projectile) {
+        return false;
+    }
+
     /** 由场地会话判断局外玩家能否在其区域内放置或破坏方块。 */
     protected boolean protectsArenaBlocks() {
         return false;

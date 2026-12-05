@@ -28,7 +28,11 @@ import org.bukkit.entity.ItemFrame;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.TextDisplay;
 import org.bukkit.inventory.Inventory;
-import org.bukkit.inventory.InventoryHolder;
+import com.hub.session.EndReason;
+import com.hub.session.GameMenu;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.potion.PotionEffect;
@@ -65,7 +69,7 @@ public final class LiarBarTable {
     /** 槽位约定：0 出牌道具，1 质疑道具，2 准备道具，4~8 手牌。 */
     public static final int PLAY_SLOT = 0;
     public static final int CHALLENGE_SLOT = 1;
-    public static final int READY_SLOT = 2;
+    public static final int READY_SLOT = com.hub.util.ReadyItems.SLOT;
     public static final int HAND_FIRST_SLOT = 4;
     public static final int HAND_LAST_SLOT = 8;
     public static final int HAND_SLOTS = HAND_LAST_SLOT - HAND_FIRST_SLOT + 1;
@@ -106,7 +110,7 @@ public final class LiarBarTable {
     }
 
     /** 出牌菜单：0~4 对应快捷栏 4~8 的手牌，6 目标牌，8 确认出牌。 */
-    public static final class PlayMenu implements InventoryHolder {
+    public static final class PlayMenu implements GameMenu {
 
         private final LiarBarTable table;
         private final UUID owner;
@@ -155,6 +159,14 @@ public final class LiarBarTable {
                     table.manager.items().confirm(chosen, table.settings.maxPlayCards));
         }
 
+        @Override
+        public void onClick(InventoryClickEvent event) {
+            if (owner.equals(event.getWhoClicked().getUniqueId())
+                    && event.getClickedInventory() == inventory && event.getClick() == ClickType.LEFT) {
+                click(event.getRawSlot());
+            }
+        }
+
         /** 菜单点击：0~4 切换选中，8 确认出牌。 */
         public void click(int slot) {
             Player p = Bukkit.getPlayer(owner);
@@ -172,7 +184,8 @@ public final class LiarBarTable {
         }
 
         /** 菜单关闭时从桌子的记录里移除。 */
-        public void onClose() {
+        @Override
+        public void onClose(InventoryCloseEvent event) {
             table.openMenus.remove(owner, this);
         }
     }
@@ -185,6 +198,7 @@ public final class LiarBarTable {
     private Location center;
 
     private State state = State.WAITING;
+    private LiarBarSession session;
     private BukkitTask tickTask;
     private BukkitTask endTask;
     private final WaitCountdown countdown;
@@ -454,6 +468,16 @@ public final class LiarBarTable {
             Chat.actionBar(player, "&c这张桌子还没配好椅子，等管理员登记。");
             return false;
         }
+        if (session == null) {
+            session = new LiarBarSession(manager, this);
+        }
+        if (!session.join(player)) {
+            if (session.players().isEmpty()) {
+                session.end(EndReason.ABORT);
+            }
+            Chat.send(player, "&c你正在另一局游戏里，请先退出。");
+            return false;
+        }
         free.occupant = player.getUniqueId();
         names.put(player.getUniqueId(), player.getName());
         free.dispenser = findDispenser(free);
@@ -594,6 +618,12 @@ public final class LiarBarTable {
                 eliminateQuitter(id);
             }
         }
+        if (session != null && player != null) {
+            session.leave(player);
+            if (state == State.WAITING && occupiedCount() == 0) {
+                session.end(EndReason.ABORT);
+            }
+        }
         afterSeatChange();
     }
 
@@ -694,9 +724,12 @@ public final class LiarBarTable {
     }
 
     private void startGame() {
-        if (occupiedCount() < settings.minPlayers) {
-            return;
+        if (occupiedCount() >= settings.minPlayers && session != null) {
+            session.start();
         }
+    }
+
+    void beginPlay() {
         countdown.cancel();
         state = State.PLAYING;
         transition = false;
@@ -2071,6 +2104,7 @@ public final class LiarBarTable {
         if (state == State.ENDING) {
             return;
         }
+        session.settle();
         state = State.ENDING;
         transition = true;
         closeAllMenus();
@@ -2090,7 +2124,9 @@ public final class LiarBarTable {
             broadcastSeated("&7本局中止，没有产生胜者。");
         }
         manager.reportArena(this);
-        endTask = Bukkit.getScheduler().runTaskLater(plugin, this::finishRound,
+        LiarBarSession ending = session;
+        endTask = Bukkit.getScheduler().runTaskLater(plugin,
+                () -> ending.end(winner == null ? EndReason.ABORT : EndReason.ROUND_END),
                 settings.endDelaySeconds * 20L);
     }
 
@@ -2169,6 +2205,23 @@ public final class LiarBarTable {
 
     /** 管理员 /liarbar stop，或插件关闭。 */
     public void forceStop() {
+        if (session != null) {
+            session.end(EndReason.ADMIN_STOP);
+        } else {
+            cleanStoppedTable(true);
+        }
+    }
+
+    void finishSession(EndReason reason) {
+        session = null;
+        if (state == State.ENDING && (reason == EndReason.ROUND_END || reason == EndReason.ABORT)) {
+            finishRound();
+        } else {
+            cleanStoppedTable(reason != EndReason.ABORT);
+        }
+    }
+
+    private void cleanStoppedTable(boolean clearDecorations) {
         countdown.cancel();
         cancelTick();
         if (endTask != null) {
@@ -2192,8 +2245,10 @@ public final class LiarBarTable {
                 HubAPI.setGame(id, LiarBarManager.GAME);
             }
         }
-        // 强制结束 / 关服 / 删桌：桌上的遗物头颅一并清掉
-        clearHeads();
+        // 强制结束、关服、删桌清除遗物。等待时最后一人起身，仍保留上一局遗物。
+        if (clearDecorations) {
+            clearHeads();
+        }
         clearGameState();
         manager.reportArena(this);
     }

@@ -303,7 +303,7 @@ public final class RegionEvents implements Listener {
         if (com.hub.util.SetupMode.dispatchInteract(event) || com.hub.util.ReadyItems.handleInteract(event)) {
             return;
         }
-        GameSession owner = ownerOfPlayer(event.getPlayer());
+        GameSession owner = ownerOfPlayerOrVisitor(event.getPlayer());
         if (owner == null) {
             // **公共区兜底**：建场工具这类"还没有对局"的交互，派给声明 wantsPublicEvents 的会话
             for (GameSession s : GameSession.activeSessions()) {
@@ -405,7 +405,16 @@ public final class RegionEvents implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockFromTo(org.bukkit.event.block.BlockFromToEvent event) {
-        bridgeLocation(event, event.getBlock().getLocation());
+        GameSession owner = ownerAt(event.getBlock().getLocation());
+        if (owner == null) {
+            GameSession destination = ownerAt(event.getToBlock().getLocation());
+            if (destination != null && destination.protectsArenaBlocks()) {
+                owner = destination;
+            }
+        }
+        if (owner != null) {
+            owner.fireGameEvent(event);
+        }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
@@ -478,8 +487,25 @@ public final class RegionEvents implements Listener {
         }
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onConsume(org.bukkit.event.player.PlayerItemConsumeEvent event) {
+        GameSession owner = GameSession.activeSessions().stream()
+                .filter(session -> session.ownsConsumable(event.getItem()))
+                .findFirst()
+                .orElseGet(() -> ownerOfPlayerOrVisitor(event.getPlayer()));
+        if (owner != null) {
+            owner.fireGameEvent(event);
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onProjectileHit(org.bukkit.event.entity.ProjectileHitEvent event) {
+        for (GameSession session : GameSession.activeSessions()) {
+            if (session.ownsProjectile(event.getEntity())) {
+                session.fireGameEvent(event);
+                return;
+            }
+        }
         // 抛射物：先看射手是不是某个会话的人（谁打出去的谁管），否则看落点
         if (event.getEntity().getShooter() instanceof Player shooter) {
             GameSession s = ownerOfPlayer(shooter);
@@ -592,7 +618,7 @@ public final class RegionEvents implements Listener {
         if (Boolean.TRUE.equals(DISPATCHING.get())) {
             return;   // 派发过程中再触发的事件不再派发（防重入）
         }
-        GameSession s = ownerOfPlayer(player);
+        GameSession s = ownerOfPlayerOrVisitor(player);
         if (s == null) {
             return;
         }
@@ -633,6 +659,16 @@ public final class RegionEvents implements Listener {
         return null;
     }
     // ---------- 归属判定 ----------
+
+    static GameSession visitorSession(Player player) {
+        GameSession owner = ownerAt(player.getLocation());
+        return owner != null && owner.handlesVisitor(player) ? owner : null;
+    }
+
+    static GameSession ownerOfPlayerOrVisitor(Player player) {
+        GameSession session = ownerOfPlayer(player);
+        return session != null ? session : visitorSession(player);
+    }
 
     /** 玩家 → 他归属链的叶子会话（大厅玩家返回 null）。 */
     private static GameSession ownerOfPlayer(Player p) {

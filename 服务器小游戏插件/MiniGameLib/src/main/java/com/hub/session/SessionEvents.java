@@ -61,7 +61,14 @@ public final class SessionEvents implements Listener {
     public void onQuit(PlayerQuitEvent event) {
         Player p = event.getPlayer();
         com.hub.util.SetupMode.dispatchQuit(p);
-        for (GameSession s : leafFirst(p.getUniqueId())) {
+        List<GameSession> chain = leafFirst(p.getUniqueId());
+        if (chain.isEmpty()) {
+            GameSession visitor = RegionEvents.visitorSession(p);
+            if (visitor != null) {
+                visitor.firePlayerQuit(p);
+            }
+        }
+        for (GameSession s : chain) {
             // 叶子 → 根：先让子游戏（派对里的那一局）处理，再让父级（派对）处理。
             // 这一行是 R3（失败可见）的延伸：排查"下线没摘干净"时，日志里能直接看到派发给了谁。
             Bukkit.getLogger().info("[会话] " + p.getName() + " 下线 → 已通知 "
@@ -123,7 +130,7 @@ public final class SessionEvents implements Listener {
         if (!(event.getEntity() instanceof Player p)) {
             return;
         }
-        GameSession s = PlayerSessions.sessionOf(p.getUniqueId());
+        GameSession s = RegionEvents.ownerOfPlayerOrVisitor(p);
         if (s != null && s.rules().noHunger()) {
             event.setCancelled(true);
         }

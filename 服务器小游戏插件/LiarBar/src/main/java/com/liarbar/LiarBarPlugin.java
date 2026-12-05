@@ -23,9 +23,6 @@ public class LiarBarPlugin extends JavaPlugin {
         } else {
             getLogger().warning("plugin.yml 里没有 liarbar 命令，/liarbar 不可用。");
         }
-        getServer().getPluginManager().registerEvents(new LiarBarListener(this), this);
-
-        HubAPI.registerGame(getName(), LiarBarManager.GAME, "BELL", "4");
         HubAPI.registerLobbyHandler(player -> manager.leave(player, true));
 
         // 准备状态变化不会回调到插件，这里定期检查每桌是否满足开局条件（含 2~3 人全员准备）。

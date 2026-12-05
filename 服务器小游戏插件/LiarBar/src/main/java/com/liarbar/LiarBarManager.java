@@ -1,6 +1,9 @@
 package com.liarbar;
 
 import com.hub.api.HubAPI;
+import com.hub.region.Regions;
+import com.hub.session.EndReason;
+import com.hub.session.PlayerSessions;
 import com.hub.data.PlayerStats;
 import com.hub.util.Chat;
 import com.hub.util.Top3;
@@ -37,12 +40,15 @@ import java.util.UUID;
 public final class LiarBarManager {
 
     public static final String GAME = "骗子酒馆";
+    static final String KEY = "liarbar";
 
     private final LiarBarPlugin plugin;
     private final LiarBarSettings settings = new LiarBarSettings();
     private final LiarBarRoom room;
     private final LiarBarItems items;
     private final LiarBarLiquor liquor;
+    private final LiarBarEvents events;
+    private final LiarBarSession venue;
     private final Map<String, LiarBarTable> tables = new LinkedHashMap<>();
     private final Map<UUID, LiarBarTable> seating = new HashMap<>();
     private final Set<UUID> inRoom = new HashSet<>();
@@ -69,6 +75,16 @@ public final class LiarBarManager {
         this.room = new LiarBarRoom(plugin);
         this.items = new LiarBarItems(plugin);
         this.liquor = new LiarBarLiquor(plugin, items);
+        events = new LiarBarEvents(plugin, this);
+        venue = new LiarBarSession(this, null);
+    }
+
+    LiarBarEvents events() {
+        return events;
+    }
+
+    boolean tracksBottle(UUID projectile) {
+        return thrownBottles.containsKey(projectile);
     }
 
     // ---------- 配置加载 ----------
@@ -79,10 +95,36 @@ public final class LiarBarManager {
         room.load(plugin.getConfig());
         liquor.load();
         rebuildTables();
+        publishRegion();
         if (room.unresolved() && loadRetries++ < 30) {
             Bukkit.getScheduler().runTaskLater(plugin, this::load, 200L);
         } else if (room.unresolved()) {
             plugin.getLogger().warning("骗子酒馆：配置里的世界还没有加载，房间/椅子暂时不可用。");
+        }
+    }
+
+    private void publishRegion() {
+        Regions.begin(KEY);
+        Location a = room.pos1();
+        Location b = room.pos2();
+        if (a != null && b != null) {
+            double top = Math.max(a.getBlockY(), b.getBlockY()) + 1;
+            for (List<Location> chairs : room.tables().values()) {
+                for (Location chair : chairs) {
+                    if (a.getWorld().equals(chair.getWorld())) {
+                        top = Math.max(top, chair.getBlockY() + 9);
+                    }
+                }
+            }
+            // 流体来自座椅上方的发射器。访客边界仍由 room.inRoom 判断。
+            Regions.box(KEY, "酒馆",
+                    new Location(a.getWorld(), Math.min(a.getBlockX(), b.getBlockX()),
+                            Math.min(a.getBlockY(), b.getBlockY()), Math.min(a.getBlockZ(), b.getBlockZ())),
+                    new Location(b.getWorld(), Math.max(a.getBlockX(), b.getBlockX()) + 0.999,
+                            Math.nextDown(top), Math.max(a.getBlockZ(), b.getBlockZ()) + 0.999));
+        } else if (room.spawn() != null) {
+            Location spawn = room.spawn();
+            Regions.box(KEY, "酒馆", spawn.clone().subtract(48, 48, 48), spawn.clone().add(48, 48, 48));
         }
     }
 
@@ -147,6 +189,9 @@ public final class LiarBarManager {
 
     /** 每 0.5 秒检查一次所有桌子的开局条件（准备状态变化不会直接回调到插件）。 */
     public void tickTables() {
+        for (Player player : Bukkit.getOnlinePlayers()) {
+            checkRegion(player);
+        }
         for (LiarBarTable table : tables.values()) {
             table.evaluateStart();
         }
@@ -229,7 +274,8 @@ public final class LiarBarManager {
         String currentGame = HubAPI.gameOf(id);
         // 已经通过别的方式加入了其它游戏（例如在区域里用指南针进别的游戏）：
         // 不再算在酒馆里，也绝不要 clearGame，否则会把那个游戏的 tab 状态清掉。
-        if (currentGame != null && !currentGame.equals(GAME)) {
+        if (currentGame != null && !currentGame.equals(GAME)
+                || PlayerSessions.sessionOf(id) != null && !seating.containsKey(id)) {
             if (inRoom.remove(id)) {
                 clearLiquorItems(player);
             }
@@ -271,8 +317,9 @@ public final class LiarBarManager {
         }
         UUID id = player.getUniqueId();
         String currentGame = HubAPI.gameOf(id);
-        if (currentGame != null && !currentGame.equals(GAME)) {
-            Chat.send(player, "&c你正在「" + currentGame + "」里，先回主城再来骗子酒馆。");
+        if (currentGame != null && !currentGame.equals(GAME)
+                || PlayerSessions.sessionOf(id) != null && !seating.containsKey(id)) {
+            Chat.send(player, "&c你正在另一局游戏里，先退出再来骗子酒馆。");
             return;
         }
         if (!room.inRoom(player.getLocation()) && room.spawn() != null) {
@@ -340,8 +387,7 @@ public final class LiarBarManager {
             return;
         }
         UUID id = player.getUniqueId();
-        builders.remove(id);
-        buildPreviousMode.remove(id);
+        clearBuild(player);
         damageAllowed.remove(id);
         liquorCooldowns.remove(id);
         throwLocks.remove(id);
@@ -650,6 +696,7 @@ public final class LiarBarManager {
         }
         room.addChair(tableName, block.getLocation());
         room.save();
+        publishRegion();
         List<Location> seats = new ArrayList<>(room.seatsOf(tableName));
         if (existing != null) {
             existing.setSeats(seats);
@@ -681,6 +728,7 @@ public final class LiarBarManager {
         }
         room.removeTable(tableName);
         room.save();
+        publishRegion();
         return true;
     }
 
@@ -699,6 +747,7 @@ public final class LiarBarManager {
     public void setSpawn(Player player) {
         room.setSpawn(player.getLocation());
         room.save();
+        publishRegion();
     }
 
     public void setCorner(Player player, int index) {
@@ -708,6 +757,7 @@ public final class LiarBarManager {
             room.setPos2(player.getLocation());
         }
         room.save();
+        publishRegion();
     }
 
     // ---------- 战绩 ----------
@@ -739,6 +789,8 @@ public final class LiarBarManager {
         snapshots.clear();
         inRoom.clear();
         seating.clear();
+        venue.end(EndReason.ADMIN_STOP);
+        Regions.end(KEY);
     }
 
     /** 开局时保存的原背包/状态，结束或离开时还原。 */

@@ -102,6 +102,7 @@ SB_CFG_ACCEPT_CODE_OF_CONDUCT = 0x09
 # 游戏阶段 服务端 → 客户端
 CB_PLAY_DISCONNECT = 0x20
 CB_PLAY_KEEPALIVE = 0x2C
+CB_PLAY_OPEN_SCREEN = 0x3B
 CB_PLAY_PING = 0x3D
 CB_PLAY_PLAYER_POSITION = 0x48
 CB_PLAY_START_CONFIGURATION = 0x76
@@ -115,6 +116,7 @@ SB_PLAY_PLAYER_ACTION = 0x29
 SB_PLAY_PONG = 0x2D
 SB_PLAY_SET_CARRIED_ITEM = 0x35
 SB_PLAY_USE_ITEM_ON = 0x42
+SB_PLAY_USE_ITEM = 0x43
 
 MAX_PACKET = 32 * 1024 * 1024       # 26.2 的 registry 包很大，但不会这么大
 
@@ -420,6 +422,9 @@ class Bot:
             self.conn.send(SB_PLAY_KEEPALIVE, payload[:8])
         elif pid == CB_PLAY_PING:
             self.conn.send(SB_PLAY_PONG, payload[:4])
+        elif pid == CB_PLAY_OPEN_SCREEN:
+            window, _ = read_varint(payload)
+            log(f"[{self.name}] 打开容器 {window}")
         elif pid == CB_PLAY_PLAYER_POSITION:
             teleport_id, _ = read_varint(payload)
             self.conn.send(SB_PLAY_ACCEPT_TELEPORTATION, write_varint(teleport_id))
@@ -446,11 +451,19 @@ class Bot:
         self.conn.send(SB_PLAY_MOVE_PLAYER_POS, struct.pack(">dddB", *coordinates, 1))
         log(f"[{self.name}] 移动到 {coordinates}")
 
+    def next_action_sequence(self):
+        self.action_sequence += 1
+        return write_varint(self.action_sequence)
+
+    def use_item(self):
+        # 主手右键，抬头避开视线内的方块。
+        self.conn.send(SB_PLAY_USE_ITEM, bytes([0]) + self.next_action_sequence() + struct.pack(">ff", 0.0, -90.0))
+        log(f"[{self.name}] 右键主手物品")
+
     def use_block(self, coordinates, breaking):
         x, y, z = coordinates
         position = ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)
-        self.action_sequence += 1
-        sequence = write_varint(self.action_sequence)
+        sequence = self.next_action_sequence()
         if breaking:
             # START_DESTROY_BLOCK，向下看目标的顶面。
             self.conn.send(SB_PLAY_PLAYER_ACTION, struct.pack(">BQB", 0, position, 1) + sequence)
@@ -521,6 +534,8 @@ def run_schedule(args, bot, t0, actions):
                 bot.select_hotbar(int(action.removeprefix("@slot=")))
             elif action.startswith("@move="):
                 bot.move(tuple(map(float, action.removeprefix("@move=").split(","))))
+            elif action == "@use":
+                bot.use_item()
             elif action.startswith(("@place=", "@break=")):
                 command, _, coordinates = action.partition("=")
                 bot.use_block(tuple(map(int, coordinates.split(","))), breaking=command == "@break")

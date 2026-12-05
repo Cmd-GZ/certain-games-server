@@ -4,27 +4,17 @@ import com.hub.util.Chat;
 import org.bukkit.Bukkit;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockFromToEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDismountEvent;
-import org.bukkit.event.entity.FoodLevelChangeEvent;
-import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryClickEvent;
-import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerSwapHandItemsEvent;
-import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 
@@ -33,7 +23,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /** 事件入口：进入区域、入座、出牌/质疑/开枪、房间保护、离场。 */
-public class LiarBarListener implements Listener {
+final class LiarBarEvents {
 
     private final LiarBarPlugin plugin;
     private final LiarBarManager manager;
@@ -41,30 +31,14 @@ public class LiarBarListener implements Listener {
     /** 同 tick 去重：对着方块右键时 Paper 会先发方块事件、再发物品事件。 */
     private final Map<UUID, Integer> lastClickTick = new HashMap<>();
 
-    public LiarBarListener(LiarBarPlugin plugin) {
+    LiarBarEvents(LiarBarPlugin plugin, LiarBarManager manager) {
         this.plugin = plugin;
-        this.manager = plugin.getManager();
+        this.manager = manager;
     }
 
     // ---------- 区域识别 ----------
 
-    @EventHandler
-    public void onMove(PlayerMoveEvent event) {
-        if (event.getTo().getBlockX() == event.getFrom().getBlockX()
-                && event.getTo().getBlockY() == event.getFrom().getBlockY()
-                && event.getTo().getBlockZ() == event.getFrom().getBlockZ()) {
-            return;
-        }
-        manager.checkRegion(event.getPlayer());
-    }
-
-    @EventHandler
-    public void onTeleport(PlayerTeleportEvent event) {
-        Bukkit.getScheduler().runTask(plugin, () -> manager.checkRegion(event.getPlayer()));
-    }
-
-    @EventHandler
-    public void onProjectileHit(org.bukkit.event.entity.ProjectileHitEvent event) {
+    void onProjectileHit(org.bukkit.event.entity.ProjectileHitEvent event) {
         java.util.UUID thrower = manager.takeThrownBottle(event.getEntity().getUniqueId());
         if (thrower == null) {
             return;
@@ -78,8 +52,7 @@ public class LiarBarListener implements Listener {
     }
 
     /** 喝完酒：取消原版消耗与效果，由插件手动结算（消耗、空瓶、反胃）。 */
-    @EventHandler
-    public void onConsume(org.bukkit.event.player.PlayerItemConsumeEvent event) {
+    void onConsume(org.bukkit.event.player.PlayerItemConsumeEvent event) {
         Player player = event.getPlayer();
         if (!manager.items().isLiquor(event.getItem())) {
             return;
@@ -92,8 +65,7 @@ public class LiarBarListener implements Listener {
         manager.finishDrinking(player, event.getHand());
     }
 
-    @EventHandler
-    public void onItemHeld(org.bukkit.event.player.PlayerItemHeldEvent event) {
+    void onItemHeld(org.bukkit.event.player.PlayerItemHeldEvent event) {
         Player player = event.getPlayer();
         LiarBarTable table = manager.tableOf(player);
         if (table == null || table.getState() != LiarBarTable.State.PLAYING) {
@@ -109,22 +81,16 @@ public class LiarBarListener implements Listener {
         Chat.actionBar(player, "&c第 5~9 格是手牌，切到这里会被别人看到！");
     }
 
-    @EventHandler
-    public void onJoin(PlayerJoinEvent event) {
-        Bukkit.getScheduler().runTaskLater(plugin, () -> manager.checkRegion(event.getPlayer()), 20L);
-    }
-
-    @EventHandler
-    public void onQuit(PlayerQuitEvent event) {
-        lastClickTick.remove(event.getPlayer().getUniqueId());
-        manager.onQuit(event.getPlayer());
+    void onQuit(Player player) {
+        lastClickTick.remove(player.getUniqueId());
+        manager.onQuit(player);
     }
 
     // ---------- 交互 ----------
 
-    @EventHandler(priority = EventPriority.HIGH)
-    public void onInteract(PlayerInteractEvent event) {
+    void onInteract(PlayerInteractEvent event) {
         Player player = event.getPlayer();
+        manager.checkRegion(player);
         if (!manager.inRoom(player)) {
             return;
         }
@@ -226,8 +192,7 @@ public class LiarBarListener implements Listener {
     }
 
     /** 自己按下潜行下坐骑：等待/倒计时阶段视为起身；对局中拦下来。 */
-    @EventHandler
-    public void onDismount(EntityDismountEvent event) {
+    void onDismount(EntityDismountEvent event) {
         if (!(event.getEntity() instanceof Player player)) {
             return;
         }
@@ -251,24 +216,21 @@ public class LiarBarListener implements Listener {
      * 放水/放岩浆期间，原版流体会自己往下冲、还会横向蔓延。
      * 这里把柱体范围内的流体扩散全部拦掉，只让插件定时器一格一格往下放。
      */
-    @EventHandler(ignoreCancelled = true)
-    public void onBlockFromTo(BlockFromToEvent event) {
+    void onBlockFromTo(BlockFromToEvent event) {
         if (manager.inFluidColumn(event.getBlock())
                 || manager.inFluidColumn(event.getToBlock())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    public void onBreak(BlockBreakEvent event) {
+    void onBreak(BlockBreakEvent event) {
         if (manager.room().inRoom(event.getBlock().getLocation())
                 && !manager.isBuilder(event.getPlayer())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    public void onPlace(BlockPlaceEvent event) {
+    void onPlace(BlockPlaceEvent event) {
         if (manager.room().inRoom(event.getBlock().getLocation())
                 && !manager.isBuilder(event.getPlayer())) {
             event.setCancelled(true);
@@ -276,8 +238,7 @@ public class LiarBarListener implements Listener {
     }
 
     /** 房间里的画/物品展示框不会被酒瓶或玩家打掉（建场模式除外）。 */
-    @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
-    public void onHangingBreak(org.bukkit.event.hanging.HangingBreakEvent event) {
+    void onHangingBreak(org.bukkit.event.hanging.HangingBreakEvent event) {
         if (!manager.room().inRoom(event.getEntity().getLocation())) {
             return;
         }
@@ -289,8 +250,7 @@ public class LiarBarListener implements Listener {
         event.setCancelled(true);
     }
 
-    @EventHandler
-    public void onDamage(EntityDamageEvent event) {
+    void onDamage(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof Player player) || !manager.inRoom(player)) {
             return;
         }
@@ -300,15 +260,7 @@ public class LiarBarListener implements Listener {
         event.setCancelled(true);
     }
 
-    @EventHandler
-    public void onFood(FoodLevelChangeEvent event) {
-        if (event.getEntity() instanceof Player player && manager.inRoom(player)) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onInventoryClick(InventoryClickEvent event) {
+    void onInventoryClick(InventoryClickEvent event) {
         if (event.getWhoClicked() instanceof Player player && manager.tableOf(player) != null) {
             // 只锁对局道具（手牌/出牌道具/质疑道具/准备道具），酒、空瓶、菜单道具可以在快捷栏和背包里自由移动。
             ItemStack hotbar = event.getHotbarButton() >= 0
@@ -321,8 +273,7 @@ public class LiarBarListener implements Listener {
         }
     }
 
-    @EventHandler
-    public void onInventoryDrag(InventoryDragEvent event) {
+    void onInventoryDrag(InventoryDragEvent event) {
         if (event.getWhoClicked() instanceof Player player && manager.tableOf(player) != null) {
             for (ItemStack item : event.getNewItems().values()) {
                 if (lockedItem(item)) {
@@ -333,53 +284,18 @@ public class LiarBarListener implements Listener {
         }
     }
 
-    @EventHandler
-    public void onMenuClick(InventoryClickEvent event) {
-        if (!(event.getWhoClicked() instanceof Player)) {
-            return;
-        }
-        if (!(event.getInventory().getHolder() instanceof LiarBarTable.PlayMenu menu)) {
-            return;
-        }
-        event.setCancelled(true);
-        if (event.getClickedInventory() == null
-                || !event.getClickedInventory().equals(event.getView().getTopInventory())) {
-            return;
-        }
-        if (event.getClick() != ClickType.LEFT) {
-            return;
-        }
-        menu.click(event.getSlot());
-    }
-
-    @EventHandler
-    public void onMenuDrag(InventoryDragEvent event) {
-        if (event.getInventory().getHolder() instanceof LiarBarTable.PlayMenu) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler
-    public void onMenuClose(InventoryCloseEvent event) {
-        if (event.getInventory().getHolder() instanceof LiarBarTable.PlayMenu menu) {
-            menu.onClose();
-        }
-    }
-
     private boolean lockedItem(ItemStack item) {
         return manager.items().isGameItem(item)
                 || com.hub.util.ReadyItems.isReadyItem(item);
     }
 
-    @EventHandler
-    public void onDrop(PlayerDropItemEvent event) {
+    void onDrop(PlayerDropItemEvent event) {
         if (manager.inRoom(event.getPlayer()) && !manager.isBuilder(event.getPlayer())) {
             event.setCancelled(true);
         }
     }
 
-    @EventHandler
-    public void onSwap(PlayerSwapHandItemsEvent event) {
+    void onSwap(PlayerSwapHandItemsEvent event) {
         Player player = event.getPlayer();
         if (!manager.inRoom(player)) {
             return;
