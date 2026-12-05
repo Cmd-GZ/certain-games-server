@@ -1,5 +1,6 @@
 package com.bridgepractice;
 
+import com.hub.region.Regions;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -46,6 +47,30 @@ public final class PracticeCourse {
 
     public boolean hasEnd() {
         return endA != null && endB != null;
+    }
+
+    void declareRegion(String game, int clearMargin, int fallDepth, double defaultEndRadius) {
+        if (!ready()) {
+            return;
+        }
+        World world = startA.getWorld();
+        int margin = Math.max(clearMargin, (int) Math.ceil(endRadius(defaultEndRadius)));
+        double minX = startA.getX();
+        double maxX = minX;
+        double minZ = startA.getZ();
+        double maxZ = minZ;
+        double maxY = startA.getY();
+        for (Location point : new Location[]{startB, endA, endB, spawn}) {
+            if (point != null && world.equals(point.getWorld())) {
+                minX = Math.min(minX, point.getX());
+                maxX = Math.max(maxX, point.getX());
+                minZ = Math.min(minZ, point.getZ());
+                maxZ = Math.max(maxZ, point.getZ());
+                maxY = Math.max(maxY, point.getY());
+            }
+        }
+        Regions.box(game, name, new Location(world, minX - margin, fallY(fallDepth), minZ - margin),
+                new Location(world, maxX + margin, maxY + 12, maxZ + margin));
     }
 
     /** 起点线的中点。 */

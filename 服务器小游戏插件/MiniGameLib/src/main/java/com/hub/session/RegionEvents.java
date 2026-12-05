@@ -242,7 +242,11 @@ public final class RegionEvents implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onBlockBreak(BlockBreakEvent event) {
-        GameSession owner = ownerOfPlayer(event.getPlayer());
+        Block block = event.getBlock();
+        GameSession owner = GameSession.activeSessions().stream()
+                .filter(session -> session.ownsPlacedBlock(block))
+                .findFirst()
+                .orElseGet(() -> ownerOfPlayer(event.getPlayer()));
         if (owner == null) {
             return;
         }
@@ -254,7 +258,6 @@ public final class RegionEvents implements Listener {
         if (event.isCancelled()) {
             return;   // 游戏自己的钩子已经决定了
         }
-        Block block = event.getBlock();
         EventContext ctx = new EventContext(EventKind.BLOCK_BREAK, event.getPlayer(), null, block,
                 block.getLocation(), event.getPlayer().getInventory().getItemInMainHand(), event);
         dispatch(owner, ctx, () -> event.setCancelled(true), event);

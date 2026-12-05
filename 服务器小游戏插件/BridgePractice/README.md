@@ -8,9 +8,9 @@
   每个房间同一时间可有多名玩家一起练；**第一个进入的人是房主**，可以切换房间是否允许其他人加入。
 - **定位**：主城练习设施（类似 CloudWalk / LobbyToys），**不注册进 HubCore 的小游戏列表**，
   没有等待室。只依赖 `MiniGameLib`（`HubAPI` + `PlayerStats` + `Chat`），可选主城；
-  进入时 `HubAPI.setPlaying("搭路练习")`，离开/下线 `clearGame`；注册了回主城回调。
+  每条路线使用一条框架会话。回主城或下线时清掉该玩家的搭建记录和归属，场地留在原世界。
 - **入口 / 主流程**：`BridgePracticePlugin#onEnable` → `BridgePracticeManager#load`
-  （读 `config.yml` 设置 + `courses.yml` 房间 + `players.yml` 纪录，开服清理残留练习方块）→
+  （读 `config.yml` 设置、`courses.yml` 路线与 `data.yml` 纪录，开服清理残留练习方块）→
   `/bridge` 打开房间菜单（或 `/bridge join <房间>`）→ `#join`（保存背包、清空、发练习方块和道具、
   传送到出生点（没设置则用起点）并朝向终点；记录房主）→ 每 2 tick `#tick`：掉到虚空线以下 → 0.5 秒后回出生点；
   进入终点半径 → 记录用时、刷新个人最佳和房间最快榜，3 秒后回出生点继续下一轮。
@@ -63,10 +63,10 @@
   | 加入/离开、房主/开放状态、计时、虚空/终点判定、补方块、纪录 | `BridgePractice/src/main/java/com/bridgepractice/BridgePracticeManager.java` |
   | 房间数据与位置字符串 | `BridgePractice/src/main/java/com/bridgepractice/PracticeCourse.java` |
   | 命令 / 权限 / tab 补全 | `BridgePractice/src/main/java/com/bridgepractice/BridgePracticeCommand.java` |
-  | 事件入口（放/拆方块、道具、免伤、下线、重生） | `BridgePractice/src/main/java/com/bridgepractice/BridgePracticeListener.java` |
+  | 事件入口（放/拆方块、道具、免伤、下线、重生） | `BridgePractice/src/main/java/com/bridgepractice/PracticeRoom.java` |
   | 房间选择菜单 | `BridgePractice/src/main/java/com/bridgepractice/CourseMenu.java` |
   | 背包备份与恢复 | `BridgePractice/src/main/java/com/bridgepractice/PlayerState.java` |
-  | 房间运行时状态（房主/开放/玩家） | `BridgePracticeManager` 末尾的 `RoomState` |
+  | 房间运行时状态（房主/开放/玩家） | `PracticeRoom`（路线会话）和 `BridgeSession`（个人练习记录） |
 - **怎么搭一个房间**：
   1. 建好起点平台、终点平台/终点线（中间留空，下面是虚空或深坑），两段之间距离就是练习长度。
   2. 站到起点平台：`/bridge create 直线搭路` → `/bridge setstart 直线搭路`（点）。

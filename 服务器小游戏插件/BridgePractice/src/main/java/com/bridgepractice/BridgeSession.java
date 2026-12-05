@@ -12,6 +12,7 @@ import java.util.UUID;
 final class BridgeSession {
 
     final UUID playerId;
+    final PracticeRoom room;
     final PracticeCourse course;
     final PlayerState savedState;
     final int fallY;
@@ -23,9 +24,10 @@ final class BridgeSession {
     int runBlocks;
     double maxDisplacement;
 
-    BridgeSession(UUID playerId, PracticeCourse course, PlayerState savedState, int fallY) {
+    BridgeSession(UUID playerId, PracticeRoom room, PlayerState savedState, int fallY) {
         this.playerId = playerId;
-        this.course = course;
+        this.room = room;
+        this.course = room.course;
         this.savedState = savedState;
         this.fallY = fallY;
     }

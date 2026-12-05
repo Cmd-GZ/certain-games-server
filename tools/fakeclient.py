@@ -111,8 +111,10 @@ SB_PLAY_CHAT_COMMAND = 0x07
 SB_PLAY_CONFIG_ACK = 0x10
 SB_PLAY_KEEPALIVE = 0x1C
 SB_PLAY_MOVE_PLAYER_POS = 0x1E
+SB_PLAY_PLAYER_ACTION = 0x29
 SB_PLAY_PONG = 0x2D
 SB_PLAY_SET_CARRIED_ITEM = 0x35
+SB_PLAY_USE_ITEM_ON = 0x42
 
 MAX_PACKET = 32 * 1024 * 1024       # 26.2 的 registry 包很大，但不会这么大
 
@@ -314,12 +316,14 @@ class Bot:
         self.state = STATE_LOGIN
         self.last_rx = 0.0
         self.login_started = 0.0
+        self.action_sequence = 0
 
     # ---- 连接 ----
     def open(self):
         self.conn = Conn(self.args.host, self.args.port,
                          connect_timeout=self.args.tcp_timeout)
         self.state = STATE_LOGIN
+        self.action_sequence = 0
         self.last_rx = self.login_started = time.monotonic()
         handshake = (write_varint(PROTOCOL) + write_string(self.args.host)
                      + struct.pack(">H", self.args.port) + write_varint(2))
@@ -442,6 +446,21 @@ class Bot:
         self.conn.send(SB_PLAY_MOVE_PLAYER_POS, struct.pack(">dddB", *coordinates, 1))
         log(f"[{self.name}] 移动到 {coordinates}")
 
+    def use_block(self, coordinates, breaking):
+        x, y, z = coordinates
+        position = ((x & 0x3FFFFFF) << 38) | ((z & 0x3FFFFFF) << 12) | (y & 0xFFF)
+        self.action_sequence += 1
+        sequence = write_varint(self.action_sequence)
+        if breaking:
+            # START_DESTROY_BLOCK，向下看目标的顶面。
+            self.conn.send(SB_PLAY_PLAYER_ACTION, struct.pack(">BQB", 0, position, 1) + sequence)
+            log(f"[{self.name}] 开始挖方块 {coordinates}")
+        else:
+            # 主手右键顶面中央，命中点在方块坐标系内。
+            self.conn.send(SB_PLAY_USE_ITEM_ON, struct.pack(">BQBfff??", 0, position, 1, 0.5, 1.0, 0.5,
+                                                           False, False) + sequence)
+            log(f"[{self.name}] 右键方块 {coordinates} 的顶面")
+
 
 # ---------------- 就绪闸门 ----------------
 
@@ -502,6 +521,9 @@ def run_schedule(args, bot, t0, actions):
                 bot.select_hotbar(int(action.removeprefix("@slot=")))
             elif action.startswith("@move="):
                 bot.move(tuple(map(float, action.removeprefix("@move=").split(","))))
+            elif action.startswith(("@place=", "@break=")):
+                command, _, coordinates = action.partition("=")
+                bot.use_block(tuple(map(int, coordinates.split(","))), breaking=command == "@break")
             elif action == "@reconnect":
                 log(f"[{bot.name}] 按脚本断线重连")
                 bot.close()
@@ -691,6 +713,9 @@ def main():
                 if item.startswith("@move=") and not re.fullmatch(
                         r"@move=-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?", item):
                     ap.error("移动坐标必须写成 @move=x,y,z")
+                if item.startswith(("@place=", "@break=")) and not re.fullmatch(
+                        r"@(?:place|break)=-?\d+,-?\d+,-?\d+", item):
+                    ap.error("方块坐标必须写成 @place=x,y,z 或 @break=x,y,z，且坐标为整数")
                 commands.append((delay, item))
         out = []
         offset = args.delay

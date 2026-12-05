@@ -1,14 +1,12 @@
 package com.bridgepractice;
 
+import com.hub.session.GameMenu;
 import com.hub.util.Chat;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.Inventory;
-import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.jetbrains.annotations.NotNull;
@@ -17,34 +15,53 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** /bridge 打开的房间选择菜单。 */
-public final class CourseMenu implements InventoryHolder, Listener {
+public final class CourseMenu {
 
     private final BridgePracticeManager manager;
-    private Inventory inventory;
 
     public CourseMenu(BridgePracticeManager manager) {
         this.manager = manager;
     }
 
-    @Override
-    public @NotNull Inventory getInventory() {
-        return inventory;
+    public void open(Player player) {
+        player.openInventory(new Selection(manager.courses()).getInventory());
     }
 
-    public void open(Player player) {
-        List<PracticeCourse> courses = manager.courses();
-        int size = Math.max(18, Math.min(54, ((courses.size() + 1 + 8) / 9) * 9));
-        Inventory inv = Bukkit.createInventory(this, size, Chat.color("&8搭路练习 · 选择房间"));
-        int slot = 0;
-        for (PracticeCourse course : courses) {
-            if (slot >= size - 1) {
-                break;
+    private final class Selection implements GameMenu {
+        private final List<String> names = new ArrayList<>();
+        private final Inventory inventory;
+
+        Selection(List<PracticeCourse> courses) {
+            int size = Math.max(18, Math.min(54, ((courses.size() + 1 + 8) / 9) * 9));
+            inventory = Bukkit.createInventory(this, size, Chat.color("&8搭路练习 · 选择房间"));
+            for (PracticeCourse course : courses) {
+                if (names.size() >= size - 1) {
+                    break;
+                }
+                inventory.setItem(names.size(), courseItem(course));
+                names.add(course.name());
             }
-            inv.setItem(slot++, courseItem(course));
+            inventory.setItem(size - 1, closeItem());
         }
-        inv.setItem(size - 1, closeItem());
-        this.inventory = inv;
-        player.openInventory(inv);
+
+        @Override
+        public @NotNull Inventory getInventory() {
+            return inventory;
+        }
+
+        @Override
+        public void onClick(InventoryClickEvent event) {
+            if (!(event.getWhoClicked() instanceof Player player) || event.getClickedInventory() != inventory) {
+                return;
+            }
+            int slot = event.getRawSlot();
+            if (slot == inventory.getSize() - 1) {
+                player.closeInventory();
+            } else if (slot >= 0 && slot < names.size()) {
+                player.closeInventory();
+                manager.tryJoin(player, names.get(slot));
+            }
+        }
     }
 
     private ItemStack courseItem(PracticeCourse course) {
@@ -108,31 +125,5 @@ public final class CourseMenu implements InventoryHolder, Listener {
 
     private net.kyori.adventure.text.Component line(String text) {
         return Chat.noItalic(Chat.color(text));
-    }
-
-    @EventHandler
-    public void onClick(InventoryClickEvent event) {
-        Inventory top = event.getView().getTopInventory();
-        if (!(top.getHolder() instanceof CourseMenu menu)) {
-            return;
-        }
-        event.setCancelled(true);
-        if (!(event.getWhoClicked() instanceof Player player)) {
-            return;
-        }
-        int slot = event.getRawSlot();
-        if (slot < 0 || slot >= top.getSize()) {
-            return;
-        }
-        if (slot == top.getSize() - 1) {
-            player.closeInventory();
-            return;
-        }
-        List<PracticeCourse> courses = manager.courses();
-        if (slot >= courses.size()) {
-            return;
-        }
-        player.closeInventory();
-        manager.tryJoin(player, courses.get(slot).name());
     }
 }

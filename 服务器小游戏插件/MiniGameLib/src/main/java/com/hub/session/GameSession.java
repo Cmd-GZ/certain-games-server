@@ -381,7 +381,12 @@ public abstract class GameSession {
     protected void onPlayerInteract(org.bukkit.event.player.PlayerInteractEvent event) {
     }
 
-    /** 参与者**破坏方块**（{@code BlockBreakEvent}），只派发给所属会话。 */
+    /** 动态搭建设施可以保护自己正在跟踪的方块，包括路线边界外的方块。 */
+    protected boolean ownsPlacedBlock(org.bukkit.block.Block block) {
+        return false;
+    }
+
+    /** 破坏方块由记录该方块的会话裁决，无记录时交给玩家当前会话。 */
     protected void onBlockBreak(org.bukkit.event.block.BlockBreakEvent event) {
     }
 

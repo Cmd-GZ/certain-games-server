@@ -458,8 +458,11 @@ public final class BridgePracticeCommand implements CommandExecutor, TabComplete
         if (!requireAdmin(sender)) {
             return;
         }
-        manager.reload();
-        Chat.send(sender, "&a已重新读取搭路练习配置和房间。");
+        if (manager.reload()) {
+            Chat.send(sender, "&a已重新读取搭路练习配置和房间。");
+        } else {
+            Chat.send(sender, "&c搭路记录保存失败，请检查 /hub doctor。");
+        }
     }
 
     private boolean requireAdmin(CommandSender sender) {

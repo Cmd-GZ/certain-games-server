@@ -15,8 +15,6 @@ public final class BridgePracticePlugin extends JavaPlugin {
         manager.load();
 
         CourseMenu menu = new CourseMenu(manager);
-        getServer().getPluginManager().registerEvents(menu, this);
-        getServer().getPluginManager().registerEvents(new BridgePracticeListener(this, manager), this);
 
         BridgePracticeCommand command = new BridgePracticeCommand(this, manager, menu);
         PluginCommand bridge = getCommand("bridge");

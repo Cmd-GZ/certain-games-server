@@ -2,6 +2,10 @@ package com.bridgepractice;
 
 import com.hub.api.HubAPI;
 import com.hub.data.PlayerStats;
+import com.hub.diagnostics.Failures;
+import com.hub.region.Regions;
+import com.hub.session.EndReason;
+import com.hub.session.PlayerSessions;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
 import org.bukkit.Bukkit;
@@ -41,7 +45,7 @@ public final class BridgePracticeManager {
     public static final String GAME = "搭路练习";
     private static final Pattern NAME_PATTERN =
             Pattern.compile("^[A-Za-z0-9_\\-\\u4e00-\\u9fa5]{1,20}$");
-    private static final String NAMESPACE = "bridgepractice";
+    static final String GAME_KEY = "bridgepractice";
 
     private final BridgePracticePlugin plugin;
     private final File coursesFile;
@@ -49,7 +53,7 @@ public final class BridgePracticeManager {
     private final LiveSidebar liveSidebar;
     private final Map<String, PracticeCourse> courses = new LinkedHashMap<>();
     private final Map<UUID, BridgeSession> sessions = new LinkedHashMap<>();
-    private final Map<String, RoomState> rooms = new LinkedHashMap<>();
+    private final Map<String, PracticeRoom> rooms = new LinkedHashMap<>();
 
     private YamlConfiguration stats;
     private boolean dirtyStats;
@@ -79,7 +83,8 @@ public final class BridgePracticeManager {
     public void load() {
         readSettings();
         loadCourses();
-        stats = PlayerStats.load(NAMESPACE, new File(plugin.getDataFolder(), "data.yml"));
+        publishRegions();
+        stats = PlayerStats.load(GAME_KEY, new File(plugin.getDataFolder(), "data.yml"));
         if (cleanupOnStartup) {
             cleanupAllCourses();
         }
@@ -92,20 +97,21 @@ public final class BridgePracticeManager {
         }
     }
 
-    public void reload() {
-        for (UUID id : new ArrayList<>(sessions.keySet())) {
-            Player player = Bukkit.getPlayer(id);
-            if (player != null) {
-                leave(player, false);
-            }
+    public boolean reload() {
+        flushStats();
+        if (dirtyStats) {
+            return false;
         }
+        endRooms();
         cancelTasks();
         plugin.reloadConfig();
         readSettings();
         loadCourses();
-        stats = PlayerStats.load(NAMESPACE, new File(plugin.getDataFolder(), "data.yml"));
+        publishRegions();
+        stats = PlayerStats.load(GAME_KEY, new File(plugin.getDataFolder(), "data.yml"));
         dirtyStats = false;
         startTasks();
+        return true;
     }
 
     private void readSettings() {
@@ -147,19 +153,32 @@ public final class BridgePracticeManager {
 
     public void shutdown() {
         cancelTasks();
-        for (BridgeSession session : new ArrayList<>(sessions.values())) {
-            clearBlocks(session);
-            Player player = Bukkit.getPlayer(session.playerId);
-            if (player != null && player.isOnline()) {
-                session.savedState.apply(player);
-            }
-            HubAPI.clearGame(session.playerId);
-        }
-        sessions.clear();
-        rooms.clear();
+        endRooms();
+        Regions.end(GAME_KEY);
         liveSidebar.hideAll();
-        if (dirtyStats) {
-            saveStats();
+        flushStats();
+    }
+
+    private void endRooms() {
+        for (PracticeRoom room : new ArrayList<>(rooms.values())) {
+            room.end(EndReason.ADMIN_STOP);
+        }
+    }
+
+    void closeRoom(PracticeRoom room) {
+        rooms.remove(room.course.name(), room);
+        for (BridgeSession session : new ArrayList<>(sessions.values())) {
+            if (session.room == room) {
+                sessions.remove(session.playerId, session);
+                restore(session, Bukkit.getPlayer(session.playerId));
+            }
+        }
+    }
+
+    private void publishRegions() {
+        Regions.begin(GAME_KEY);
+        for (PracticeCourse course : courses.values()) {
+            course.declareRegion(GAME_KEY, clearMargin, fallDepth, endRadius);
         }
     }
 
@@ -197,8 +216,9 @@ public final class BridgePracticeManager {
         }
         try {
             data.save(coursesFile);
+            publishRegions();
         } catch (IOException exception) {
-            plugin.getLogger().warning("保存 courses.yml 失败: " + exception.getMessage());
+            Failures.recordAndWarn("BridgePractice.保存/courses.yml", exception);
         }
     }
 
@@ -391,12 +411,12 @@ public final class BridgePracticeManager {
     }
 
     public int playerCount(String courseName) {
-        RoomState room = rooms.get(courseName);
-        return room == null ? 0 : room.players.size();
+        PracticeRoom room = rooms.get(courseName);
+        return room == null ? 0 : room.players().size();
     }
 
     public String ownerName(String courseName) {
-        RoomState room = rooms.get(courseName);
+        PracticeRoom room = rooms.get(courseName);
         if (room == null || room.owner == null) {
             return null;
         }
@@ -405,12 +425,12 @@ public final class BridgePracticeManager {
     }
 
     public boolean allowsJoin(String courseName) {
-        RoomState room = rooms.get(courseName);
-        return room == null || room.players.isEmpty() || room.allowJoin;
+        PracticeRoom room = rooms.get(courseName);
+        return room == null || room.players().isEmpty() || room.allowJoin;
     }
 
     public boolean allowsBreakOthers(String courseName) {
-        RoomState room = rooms.get(courseName);
+        PracticeRoom room = rooms.get(courseName);
         return room != null && room.allowBreakOthers;
     }
 
@@ -419,7 +439,7 @@ public final class BridgePracticeManager {
         if (session == null) {
             return false;
         }
-        RoomState room = rooms.get(session.course.name());
+        PracticeRoom room = rooms.get(session.course.name());
         return room != null && player.getUniqueId().equals(room.owner);
     }
 
@@ -429,7 +449,7 @@ public final class BridgePracticeManager {
             Chat.send(player, "&e你不在练习中。");
             return;
         }
-        RoomState room = rooms.get(session.course.name());
+        PracticeRoom room = rooms.get(session.course.name());
         if (room == null) {
             return;
         }
@@ -440,7 +460,7 @@ public final class BridgePracticeManager {
         room.allowJoin = !room.allowJoin;
         giveRoomTool(player, room.allowJoin);
         String state = room.allowJoin ? "&a开放加入" : "&c关闭加入";
-        for (UUID id : room.players) {
+        for (UUID id : room.players()) {
             Player member = Bukkit.getPlayer(id);
             if (member != null) {
                 Chat.send(member, "&e房主 &f" + player.getName() + " &e把房间设为 " + state + "&e。");
@@ -454,7 +474,7 @@ public final class BridgePracticeManager {
             Chat.send(player, "&e你不在练习中。");
             return;
         }
-        RoomState room = rooms.get(session.course.name());
+        PracticeRoom room = rooms.get(session.course.name());
         if (room == null) {
             return;
         }
@@ -465,7 +485,7 @@ public final class BridgePracticeManager {
         room.allowBreakOthers = !room.allowBreakOthers;
         giveBreakTool(player, room.allowBreakOthers);
         String state = room.allowBreakOthers ? "&a允许" : "&c禁止";
-        for (UUID id : room.players) {
+        for (UUID id : room.players()) {
             Player member = Bukkit.getPlayer(id);
             if (member != null) {
                 Chat.send(member, "&e房主 &f" + player.getName()
@@ -474,36 +494,29 @@ public final class BridgePracticeManager {
         }
     }
 
-    /** 房主允许时，拆掉房间里其他玩家本次搭的方块。返回是否处理成功。 */
-    public boolean breakOtherPlayerBlock(BridgeSession breaker, Block block) {
-        RoomState room = rooms.get(breaker.course.name());
-        if (room == null || !room.allowBreakOthers || block == null) {
+    boolean canBreak(BridgeSession player, Block block) {
+        if (player == null) {
             return false;
         }
         Pos pos = Pos.of(block);
-        for (BridgeSession other : sessions.values()) {
-            if (other != breaker
-                    && other.course.name().equals(breaker.course.name())
-                    && other.placedBlocks.remove(pos)) {
-                return true;
-            }
+        if (player.placedBlocks.contains(pos)) {
+            return true;
         }
-        return false;
+        return player.room.allowBreakOthers && tracksBlock(player.room, block);
     }
 
-    private void removeFromRoom(BridgeSession session) {        RoomState room = rooms.get(session.course.name());
-        if (room == null) {
-            return;
-        }
-        room.players.remove(session.playerId);
-        if (session.playerId.equals(room.owner)) {
-            room.owner = room.players.isEmpty() ? null : room.players.iterator().next();
-            if (room.owner != null) {
-                transferOwner(session.course, room.owner);
+    boolean tracksBlock(PracticeRoom room, Block block) {
+        Pos pos = Pos.of(block);
+        return sessions.values().stream()
+                .anyMatch(attempt -> attempt.room == room && attempt.placedBlocks.contains(pos));
+    }
+
+    void forgetBlock(PracticeRoom room, Block block) {
+        Pos pos = Pos.of(block);
+        for (BridgeSession attempt : sessions.values()) {
+            if (attempt.room == room && attempt.placedBlocks.remove(pos)) {
+                break;
             }
-        }
-        if (room.players.isEmpty()) {
-            rooms.remove(session.course.name());
         }
     }
 
@@ -512,7 +525,7 @@ public final class BridgePracticeManager {
         if (player == null) {
             return;
         }
-        RoomState room = rooms.get(course.name());
+        PracticeRoom room = rooms.get(course.name());
         giveRoomTool(player, room == null || room.allowJoin);
         giveBreakTool(player, room != null && room.allowBreakOthers);
         Chat.send(player, "&e你现在是房间「&f" + course.name()
@@ -552,22 +565,41 @@ public final class BridgePracticeManager {
             Chat.send(player, "&c房间「" + course.name() + "」还没设置好起点或终点，请管理员先设置。");
             return false;
         }
-        RoomState room = rooms.get(course.name());
-        if (room != null && !room.players.isEmpty() && !room.allowJoin) {
+        if (PlayerSessions.sessionOf(id) != null) {
+            Chat.send(player, "&c你正在另一局游戏里，请先退出。");
+            return false;
+        }
+        PracticeRoom room = rooms.get(course.name());
+        if (room != null && !room.allowJoin) {
             Chat.send(player, "&c房间「" + course.name() + "」已关闭加入，等房主开放后再进。");
             return false;
         }
-        int fallY = course.fallY(fallDepth);
-        PlayerState saved = PlayerState.capture(player);
-        BridgeSession session = new BridgeSession(id, course, saved, fallY);
-        sessions.put(id, session);
-        RoomState state = rooms.computeIfAbsent(course.name(), key -> new RoomState());
-        boolean firstInRoom = state.players.isEmpty();
-        state.players.add(id);
-        if (state.owner == null) {
-            state.owner = id;
+        boolean firstInRoom = room == null;
+        if (firstInRoom) {
+            room = new PracticeRoom(plugin, this, course);
+            rooms.put(course.name(), room);
         }
-        prepare(player, course);
+        if (!room.join(player)) {
+            if (firstInRoom) {
+                room.end(EndReason.ABORT);
+            }
+            return false;
+        }
+        try {
+            PlayerState saved = PlayerState.capture(player);
+            sessions.put(id, new BridgeSession(id, room, saved, course.fallY(fallDepth)));
+            if (firstInRoom) {
+                room.owner = id;
+                room.start();
+            }
+            prepare(player, course);
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn("BridgePractice.加入/" + course.name(), ex);
+            if (!leave(player, false)) {
+                room.leave(player);
+            }
+            return false;
+        }
         HubAPI.setPlaying(id, GAME);
         Chat.title(player, "&b&l搭路练习", "&f" + course.name() + " &7· 方块自动补满");
         Chat.send(player, "&a已进入房间 &f" + course.name() + "&a，向前搭路吧！掉下虚空会自动回到出生点。");
@@ -619,31 +651,31 @@ public final class BridgePracticeManager {
         if (session == null) {
             return false;
         }
-        removeFromRoom(session);
-        clearBlocks(session);
-        session.savedState.apply(player);
-        liveSidebar.hide(sidebarKey(session.playerId));
+        restore(session, player);
+        session.room.leave(player);
+        if (session.playerId.equals(session.room.owner) && !session.room.players().isEmpty()) {
+            session.room.owner = session.room.players().iterator().next();
+            transferOwner(session.course, session.room.owner);
+        }
         if (toLobby) {
             HubAPI.teleportToLobby(player);
         }
-        HubAPI.clearGame(player.getUniqueId());
         Chat.send(player, "&7已离开搭路练习。");
         return true;
     }
 
-    /** 玩家下线：清掉本次方块并释放房间，不做背包恢复。 */
-    public void quit(Player player) {
-        if (player == null) {
-            return;
+    private void restore(BridgeSession session, Player player) {
+        try {
+            clearBlocks(session);
+            if (player != null) {
+                session.savedState.apply(player);
+            }
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn("BridgePractice.收场/" + session.playerId, ex);
+        } finally {
+            liveSidebar.hide(sidebarKey(session.playerId));
+            HubAPI.clearGame(session.playerId);
         }
-        BridgeSession session = sessions.remove(player.getUniqueId());
-        if (session == null) {
-            return;
-        }
-        removeFromRoom(session);
-        clearBlocks(session);
-        liveSidebar.hide(sidebarKey(session.playerId));
-        HubAPI.clearGame(player.getUniqueId());
     }
 
     /** 主动回到起点（命令/道具）。 */
@@ -858,23 +890,6 @@ public final class BridgePracticeManager {
         });
     }
 
-    public boolean untrackPlacement(BridgeSession session, Block block) {
-        return session != null && block != null && session.placedBlocks.remove(Pos.of(block));
-    }
-
-    public boolean isTrackedByAnySession(Block block) {
-        if (block == null) {
-            return false;
-        }
-        Pos pos = Pos.of(block);
-        for (BridgeSession session : sessions.values()) {
-            if (session.placedBlocks.contains(pos)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     private void clearBlocks(BridgeSession session) {
         Material blockType = practiceBlock;
         for (Pos pos : session.placedBlocks) {
@@ -943,7 +958,7 @@ public final class BridgePracticeManager {
         if (findTool(player, PracticeItem.LEAVE) == null) {
             giveTool(player, PracticeItem.LEAVE);
         }
-        RoomState room = rooms.get(course.name());
+        PracticeRoom room = rooms.get(course.name());
         if (room != null && player.getUniqueId().equals(room.owner)) {
             giveRoomTool(player, room.allowJoin);
             giveBreakTool(player, room.allowBreakOthers);
@@ -1144,10 +1159,10 @@ public final class BridgePracticeManager {
 
     private void saveStats() {
         try {
-            PlayerStats.save(NAMESPACE, stats);
+            PlayerStats.save(GAME_KEY, stats);
             dirtyStats = false;
         } catch (IOException exception) {
-            plugin.getLogger().warning("保存搭路练习纪录失败: " + exception.getMessage());
+            Failures.recordAndWarn("BridgePractice.保存/data.yml", exception);
         }
     }
 
@@ -1170,11 +1185,4 @@ public final class BridgePracticeManager {
         return String.format(Locale.ROOT, "%d 分 %.2f 秒", minutes, seconds - minutes * 60);
     }
 
-    /** 运行时房间状态：房主、是否允许加入、房内玩家（按进房顺序）。 */
-    private static final class RoomState {
-        UUID owner;
-        boolean allowJoin = true;
-        boolean allowBreakOthers;
-        final java.util.LinkedHashSet<UUID> players = new java.util.LinkedHashSet<>();
-    }
 }
