@@ -1148,9 +1148,14 @@ public class HubManager implements HubService {
 
     /** 点游戏图标：只有 1 个场地才直接进，多个（或还没有场地信息）都打开场地子菜单。 */
     private void clickGame(Player p, String game) {
-        var gameInfo = plugin.getRegistry().get(game);
+        var registry = plugin.getRegistry();
+        var gameInfo = registry.get(game);
         if (gameInfo != null) {
-            String menuCommand = gamesCfg().getString("games." + gameInfo.id() + ".menu-command", "").trim();
+            var config = gamesCfg();
+            String legacyCommand = config.getString("games." + gameInfo.id() + ".menu-command", "");
+            String key = registry.keyOf(game);
+            String menuCommand = (key == null ? legacyCommand
+                    : config.getString("games." + key + ".menu-command", legacyCommand)).trim();
             if (!menuCommand.isEmpty()) {
                 p.closeInventory();
                 // 游戏自己的创建菜单可能需要打开新库存，等当前点击事件收尾后再执行。

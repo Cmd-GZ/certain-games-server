@@ -10,6 +10,7 @@
 | `build.sh` | Maven + JDK 25 全量构建 26 个模块 + PlayerTitles + JoinQuitBroadcast | 只写各模块 `target/`；`--deploy` 额外写 `.server/deploy/` |
 | `serve.sh` | **人工测试服**：前台起服，Ctrl-C 或 `stop` 优雅关服 | 写 `.server/.serve.fifo`；`--deploy` 覆盖 `plugins/*.jar`；`--fresh` 重建工作副本 |
 | `smoke.sh` | **冒烟台**：真起一个 Paper 服务器 → 灌命令 → 断言日志 → 干净关服 | 只写 `.server/smoke.log`；`--deploy` 会覆盖服务器 `plugins/*.jar` |
+| `pack-server.sh` | 打包已关服的交付副本，保留配置、地图快照与模板，生成 SHA-256 校验文件 | 只写指定的压缩包和校验文件 |
 | `version-check.py` | 检查/修正 `pom.xml` 版本与 `plugin.yml` 版本一致（R4） | `--fix` 时改 pom |
 | `region-report.py` | 生成《区域归属表》（I2 的取证） | **只读**，只写报告 md |
 | `fakeclient.py` | **假玩家**：协议直连登录，到点往聊天栏发命令、应答心跳 | 只在服务器里留一个"站着不动的玩家"（断开即消失） |
@@ -39,6 +40,7 @@ tools/smoke.sh --deploy --commands .server/arcade-party-cmds.txt \
 tools/version-check.py                 # 不一致就 exit 1
 tools/region-report.py --out 服务器小游戏插件/docs/区域归属表.md
 tools/smoke.sh --deploy --expect 'SkyPit v1\.0\.3'
+tools/pack-server.sh --server .server/run/small_games/20261205 dist/small-games.tar.gz
 ```
 
 ### `fakeclient.py`：为什么需要它 / 怎么用

@@ -1,23 +1,43 @@
 #!/usr/bin/env bash
-# 把**交付副本**（.server/run/small_games/<hash>）打成一个可以直接上传到面板的包。
-#
-# 为什么要脚本：直接 `tar` 整个目录会带上 4 类东西，上传后要么开不了服、要么白占空间：
-#   ① world/session.lock、各世界 data/paper/metadata.dat 之类"世界身份"文件（Paper 会拒绝加载/判定重复世界）
-#   ② cache/、logs/、crash-reports/（几百 MB 的运行期垃圾）
-#   ③ plugins-disabled/ 里的 SkinsRestorer（**只在没外网的测试机**上禁用；上游有机房网络，按需恢复）
-#   ④ 测试期生成的 room_* 世界（房间会按需从模板重建，不该随包走）
-#
-# 用法：
-#   tools/pack-server.sh                 # → dist/small_games-server-<日期>.tar.gz
-#   tools/pack-server.sh /path/out.tar.gz
+# 打包已关服的交付副本，保留模板、游戏配置和快照，并写出 SHA-256 校验文件。
+# 用法：tools/pack-server.sh [--server 交付目录] [out.tar.gz]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC="$(ls -d "$ROOT"/.server/run/small_games/*/ 2>/dev/null | head -1)"
+SRC=""
+if [[ "${1:-}" == "--server" ]]; then
+    if (( $# < 2 )); then
+        echo "--server 需要交付目录" >&2
+        exit 2
+    fi
+    SRC="$2"
+    shift 2
+fi
+if (( $# > 1 )) || [[ "${1:-}" == -* ]]; then
+    echo "用法：tools/pack-server.sh [--server 交付目录] [out.tar.gz]" >&2
+    exit 2
+fi
+if [[ -z "$SRC" ]]; then
+    shopt -s nullglob
+    candidates=("$ROOT"/.server/run/small_games/*/)
+    if (( ${#candidates[@]} != 1 )); then
+        echo "请用 --server 指定一个交付目录" >&2
+        exit 2
+    fi
+    SRC="${candidates[0]}"
+fi
 OUT="${1:-$ROOT/dist/small_games-server-$(date +%Y%m%d-%H%M).tar.gz}"
 
-[ -d "$SRC" ] || { echo "找不到交付副本（.server/run/small_games/*/）" >&2; exit 2; }
-mkdir -p "$(dirname "$OUT")"
+if [[ ! -f "$SRC/server.jar" || ! -d "$SRC/world" ]]; then
+    echo "交付目录需要包含 server.jar 和 world/：$SRC" >&2
+    exit 2
+fi
+SRC="$(realpath -- "$SRC")"
+OUT="$(realpath -m -- "$OUT")"
+if [[ "$OUT" == "$SRC" || "$OUT" == "$SRC/"* ]]; then
+    echo "输出压缩包应放在交付目录外" >&2
+    exit 2
+fi
 
 # ① 服务器在跑就不要打包（会打出半截世界）
 if pgrep -f "server\.jar" >/dev/null 2>&1; then
@@ -25,22 +45,34 @@ if pgrep -f "server\.jar" >/dev/null 2>&1; then
     exit 2
 fi
 
-# ② 清世界身份（session.lock 必须删；metadata.dat 只在"复制成新世界"时才需要删，模板本体要留）
-find "$SRC" -name 'session.lock' -delete 2>/dev/null || true
-
-# ③ 打包（排除运行期垃圾 + 测试期房间世界）
-cd "$SRC"
-tar czf "$OUT" \
+# 世界身份随模板保留，锁文件仅从压缩包中排除。
+mkdir -p -- "$(dirname -- "$OUT")"
+archive_tmp="$(mktemp -- "${OUT}.XXXXXX")"
+trap 'rm -f -- "$archive_tmp"' EXIT
+tar --create --gzip --file "$archive_tmp" --directory "$SRC" \
+    --exclude='session.lock' \
+    --exclude='.session.lock' \
+    --anchored --no-wildcards-match-slash \
     --exclude='./cache' \
-    --exclude='./logs/*' \
-    --exclude='./crash-reports/*' \
+    --exclude='./logs' \
+    --exclude='./crash-reports' \
+    --exclude='./plugins/.paper-remapped' \
+    --exclude='./plugins-pending' \
+    --exclude='./plugins-disabled' \
     --exclude='./world/dimensions/minecraft/room_*' \
-    --exclude='./.session.lock' \
-    --exclude='./plugins/*/arena-*.yml' \
+    --exclude='./smoke-*.log' \
+    --exclude='./*.zip' \
     .
+mv -- "$archive_tmp" "$OUT"
+(
+    cd -- "$(dirname -- "$OUT")"
+    name="$(basename -- "$OUT")"
+    sha256sum -- "$name" > "${name}.sha256"
+)
 
 SIZE="$(du -h "$OUT" | cut -f1)"
 echo "== 打包完成：$OUT（$SIZE） =="
+echo "校验文件：$OUT.sha256"
 cat <<'EOF'
 
 上传到 MCSManager 后，实例里这样填：
@@ -51,10 +83,5 @@ cat <<'EOF'
       # 面板上 Java 不在 PATH 时用绝对路径：/usr/lib/jvm/java-25-openjdk/bin/java
   停止命令（stopCommand）：
       stop
-  端口：server.properties 里是 25560（改端口就改这里，MCSM 的端口映射跟着改）
-
-第一次开服前请再确认三件事：
-  1) Java 必须是 **25**（Paper 26.2 要求）；
-  2) world/session.lock 已随包删除（脚本已处理）；
-  3) plugins-disabled/ 里的 SkinsRestorer 只在"没有外网"的机器上禁用 —— 上游有机房网络，想用皮肤就移回 plugins/。
+  端口：使用包内 server.properties 的 server-port，并与面板端口映射及 Velocity 后端一致。
 EOF

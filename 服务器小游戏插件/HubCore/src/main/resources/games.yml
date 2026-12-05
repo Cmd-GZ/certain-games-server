@@ -48,9 +48,10 @@ games:
   quark:         { join-command: "quark join", start-command: "quark start" }
   deathswap:     { join-command: "ds join" }
   arcadeparty:   { join-command: "arcade join", start-command: "arcade start", stop-command: "arcade stop" }
-  holdthefort:   { join-command: "htf join", start-command: "htf start" }
+  holdthefort:   { join-command: "htf join", start-command: "htf start", stop-command: "htf stop" }
   gtb:           { join-command: "gtb join", start-command: "gtb start", stop-command: "gtb stop" }
   dontdoit:      { join-command: "ddi join {arena}", start-command: "ddi start {room}", stop-command: "ddi stop {room}" }
   superniuma:    { menu-command: "sn menu", join-command: "sn join {room}", start-command: "sn start", stop-command: "sn stop" }
   luckybedwars:  { join-command: "lbw join {arena}", start-command: "lbw start {room}", stop-command: "lbw stop {room}" }
+  liarbar:       { menu-command: "liarbar join" }
   blockedcombat: { join-command: "bc join {arena}", start-command: "bc start {room}", stop-command: "bc stop {room}" }

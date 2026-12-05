@@ -71,6 +71,8 @@ public final class SetupMode {
 
     /** 所有实例，关服时统一还原（避免 OP 背包卡在配置模式里）。 */
     private static final List<SetupMode> INSTANCES = new ArrayList<>();
+    private static final Map<Plugin, java.util.function.Predicate<org.bukkit.event.player.PlayerInteractEvent>>
+            TOOL_HANDLERS = new LinkedHashMap<>();
 
     private final Plugin plugin;
     private boolean frameworkDispatch;
@@ -93,6 +95,13 @@ public final class SetupMode {
         frameworkDispatch = true;
     }
 
+    /** 为已有背包处理流程的建场工具接入同一个事件入口，返回注销动作。 */
+    public static Runnable registerToolHandler(
+            Plugin plugin, java.util.function.Predicate<org.bukkit.event.player.PlayerInteractEvent> handler) {
+        TOOL_HANDLERS.put(plugin, handler);
+        return () -> TOOL_HANDLERS.remove(plugin, handler);
+    }
+
     public static boolean dispatchInteract(org.bukkit.event.player.PlayerInteractEvent event) {
         if (event.getHand() == org.bukkit.inventory.EquipmentSlot.OFF_HAND) {
             return false;
@@ -100,6 +109,12 @@ public final class SetupMode {
         Player player = event.getPlayer();
         for (SetupMode mode : frameworkModes()) {
             if (mode.handleInteract(player, event.getAction(), event.getItem(), event.getClickedBlock())) {
+                event.setCancelled(true);
+                return true;
+            }
+        }
+        for (var entry : TOOL_HANDLERS.entrySet()) {
+            if (entry.getKey().isEnabled() && entry.getValue().test(event)) {
                 event.setCancelled(true);
                 return true;
             }
