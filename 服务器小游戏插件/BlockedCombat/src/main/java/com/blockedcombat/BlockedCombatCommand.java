@@ -97,7 +97,7 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
                     return true;
                 }
                 a.setPos1(p.getLocation());
-                m.saveAll();
+                m.saveArena(a);
                 Chat.send(sender, "&a对角 1：&e" + shortLoc(p.getLocation()) + "&a。再设 &e/bc pos2&a。");
                 return true;
             }
@@ -111,7 +111,7 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
                     return true;
                 }
                 a.setPos2(p.getLocation());
-                m.saveAll();
+                m.saveArena(a);
                 Chat.send(sender, "&a对角 2：&e" + shortLoc(p.getLocation()) + "&a。区域 &e"
                         + (a.maxX() - a.minX() + 1) + "×" + (a.maxY() - a.minY() + 1) + "×"
                         + (a.maxZ() - a.minZ() + 1) + "&a（&e" + a.volume() + "&a 格）。");
@@ -123,7 +123,7 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
                 BlockedCombatArena a = editing(p);
                 if (a == null) return true;
                 a.setLobby(p.getLocation());
-                m.saveAll();
+                m.saveArena(a);
                 Chat.send(sender, "&a等待点已设为 &e" + shortLoc(p.getLocation()) + "&a。");
                 return true;
             }
@@ -133,7 +133,7 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
                 BlockedCombatArena a = editing(p);
                 if (a == null) return true;
                 a.setSpectator(p.getLocation());
-                m.saveAll();
+                m.saveArena(a);
                 Chat.send(sender, "&a观战落点已设为 &e" + shortLoc(p.getLocation())
                         + "&a（不设则默认在区域上方 8 格）。");
                 return true;
@@ -181,18 +181,17 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
                             Chat.send(sender, "&c自动生成失败：区域太小，请扩大区域或手动 /bc spawn add。");
                             return true;
                         }
-                        a.getSpawns().clear();
-                        a.getSpawns().addAll(accepted);
+                        a.setSpawns(accepted);
                         a.setBuilt(false);
-                        m.saveAll();
+                        m.saveArena(a);
                         Chat.send(sender, "&a已生成 &e" + accepted.size() + "&a 个出生点（Y=&e"
                                 + p.getLocation().getBlockY() + "&a）。确认位置后 /bc build 生成预览。");
                         return true;
                     }
                     case "clear" -> {
-                        a.getSpawns().clear();
+                        a.setSpawns(java.util.List.of());
                         a.setBuilt(false);
-                        m.saveAll();
+                        m.saveArena(a);
                         Chat.send(sender, "&a已清空出生点。");
                         return true;
                     }
@@ -222,7 +221,7 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
                     Chat.send(sender, "&c模式只能是 team 或 ffa。");
                     return true;
                 }
-                m.saveAll();
+                m.saveArena(a);
                 Chat.send(sender, "&a模式已设为 &e" + a.getMode() + "&a。");
                 return true;
             }
@@ -243,7 +242,7 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
                     return true;
                 }
                 a.setTeams(n);
-                m.saveAll();
+                m.saveArena(a);
                 Chat.send(sender, "&a队伍模式最多 &e" + n + "&a 队（人数少时会自动减少）。");
                 return true;
             }
@@ -259,49 +258,31 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
                 if (!admin) { noPerm(sender); return true; }
                 BlockedCombatArena a = editing(sender);
                 if (a == null) return true;
-                m.saveAll();
+                m.saveArena(a);
                 Chat.send(sender, "&a场 &e" + a.getName() + "&a 已保存到 config.yml。");
                 return true;
             }
             case "start" -> {
                 if (!admin) { noPerm(sender); return true; }
-                Player player = sender instanceof Player p ? p : null;
-                String arenaName;
-                if (args.length >= 2) {
-                    arenaName = args[1];
-                } else if (player != null) {
-                    BlockedCombatArena a = editing(player);
-                    if (a == null) return true;
-                    arenaName = a.getName();
-                } else {
-                    Chat.send(sender, "&c控制台启动需要指定场地：/bc start <场名>");
-                    return true;
+                String requested = args.length >= 2 ? args[1] : null;
+                BlockedCombatArena arena = m.liveArena(sender, requested);
+                if (arena != null) {
+                    m.start(sender, arena);
                 }
-                m.start(player, arenaName);
                 return true;
             }
             case "stop" -> {
                 if (!admin) { noPerm(sender); return true; }
-                String arenaName = args.length >= 2 ? args[1]
-                        : (sender instanceof Player p ? editingName(p) : null);
-                if (arenaName == null) {
-                    Chat.send(sender, "&c用法：/bc stop <场名>");
-                    return true;
-                }
-                BlockedCombatArena a = m.getArena(arenaName);
-                if (a == null) {
-                    Chat.send(sender, "&c场不存在。");
-                    return true;
-                }
-                if (m.stop(a)) {
-                    Chat.send(sender, "&a已强制结束 &e" + a.getName() + "&a 的对局。");
-                } else {
-                    Chat.send(sender, "&c该场没有正在进行的对局。");
+                String requested = args.length >= 2 ? args[1] : null;
+                BlockedCombatArena arena = m.liveArena(sender, requested);
+                if (arena != null) {
+                    m.stop(arena);
+                    Chat.send(sender, "&a已关闭房间 &e" + arena.runtimeKey() + "&a。");
                 }
                 return true;
             }
             case "join" -> {
-                if (args.length < 2) { Chat.send(sender, "&c用法：/bc join <场名>"); return true; }
+                if (args.length < 2) { Chat.send(sender, "&c用法：/bc join <地图或房间>"); return true; }
                 if (!(sender instanceof Player p)) return true;
                 m.join(p, args[1]);
                 return true;
@@ -317,11 +298,13 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
                     return true;
                 }
                 for (BlockedCombatArena a : m.getArenas().values()) {
-                    Chat.send(sender, "&e" + a.getName() + " &f[" + a.getState().name() + "] "
-                            + (a.isReady() ? "&a已建好" : "&c未建好")
-                            + " &7" + a.getPlayers().size() + "人 &7模式=" + a.getMode()
-                            + " 出生点=" + a.getSpawns().size()
-                            + (a.isFilling() ? " &6生成中" : ""));
+                    Chat.send(sender, "&e" + a.getName() + " "
+                            + (a.isBuilt() ? "&a已生成预览" : "&c待生成预览")
+                            + " &7模式=" + a.getMode());
+                }
+                for (BlockedCombatSession session : m.liveSessions()) {
+                    Chat.send(sender, "&e" + session.roomId() + " &f[" + session.state() + "] "
+                            + session.arenaName() + " &7" + session.players().size() + " 人");
                 }
                 return true;
             }
@@ -373,6 +356,10 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
     }
 
     private BlockedCombatArena editing(Player p) {
+        if (com.hub.room.RoomManager.room(p.getWorld().getName()) != null) {
+            Chat.send(p, "&c请在原模板世界编辑场地。");
+            return null;
+        }
         String name = editing.get(p.getUniqueId());
         if (name == null) {
             Chat.send(p, "&c请先 /bc create 或 /bc edit <场名>。");
@@ -402,7 +389,7 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
     private void help(CommandSender sender) {
         boolean admin = sender instanceof Player p ? isAdmin(p) : true;
         Chat.send(sender, "&6====== 惊天矿工团 /bc ======");
-        Chat.send(sender, "&e/bc join <场名>&f 加入  &e/bc leave&f 离开  &e/bc list&f 场列表  &e/bc stats [玩家]&f 战绩");
+        Chat.send(sender, "&e/bc join <地图或房间>&f 加入  &e/bc leave&f 离开  &e/bc list&f 场列表  &e/bc stats [玩家]&f 战绩");
         if (admin) {
             Chat.send(sender, "&6-- OP 建场 --");
             Chat.send(sender, "&e/bc create <场名>&f 创建  &e/bc edit <场名>&f 编辑  &e/bc remove / rename");
@@ -410,7 +397,7 @@ public class BlockedCombatCommand implements CommandExecutor, TabCompleter {
             Chat.send(sender, "&e/bc spawn auto <数量>&f 环形生成出生点（用你脚下的 Y）  &e/bc spawn add&f 手动加一个  &e/bc spawn clear/list");
             Chat.send(sender, "&e/bc lobby&f 等待点  &e/bc spectator&f 观战落点（可选）");
             Chat.send(sender, "&e/bc mode team|ffa&f 队伍/混战  &e/bc teams <2-4>&f 最多几队");
-            Chat.send(sender, "&e/bc build&f 生成随机预览图  &e/bc save&f 保存  &e/bc start [场名]&f 开始  &e/bc stop [场名]&f 强停");
+            Chat.send(sender, "&e/bc build&f 生成随机预览图  &e/bc save&f 保存  &e/bc start [房间]&f 开始  &e/bc stop [房间]&f 强停");
             Chat.send(sender, "&7生命数/时限/方块池/木桶战利品都在 config.yml。");
         }
     }

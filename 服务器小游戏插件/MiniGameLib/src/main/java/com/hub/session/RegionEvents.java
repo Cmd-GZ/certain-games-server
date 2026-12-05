@@ -303,7 +303,9 @@ public final class RegionEvents implements Listener {
         if (com.hub.util.SetupMode.dispatchInteract(event) || com.hub.util.ReadyItems.handleInteract(event)) {
             return;
         }
-        GameSession owner = ownerOfPlayerOrVisitor(event.getPlayer());
+        Block clicked = event.getClickedBlock();
+        GameSession owner = event.getAction() == org.bukkit.event.block.Action.RIGHT_CLICK_BLOCK && clicked != null
+                ? ownerOfBlockInteraction(event.getPlayer(), clicked) : ownerOfPlayerOrVisitor(event.getPlayer());
         if (owner == null) {
             // **公共区兜底**：建场工具这类"还没有对局"的交互，派给声明 wantsPublicEvents 的会话
             for (GameSession s : GameSession.activeSessions()) {
@@ -322,11 +324,15 @@ public final class RegionEvents implements Listener {
         if (event.isCancelled()) {
             return;
         }
-        Block clicked = event.getClickedBlock();
         EventContext ctx = new EventContext(EventKind.INTERACT, event.getPlayer(), null, clicked,
                 clicked == null ? event.getPlayer().getLocation() : clicked.getLocation(),
                 event.getItem(), event);
         dispatch(owner, ctx, () -> event.setCancelled(true), event);
+    }
+
+    private static GameSession ownerOfBlockInteraction(Player player, Block block) {
+        GameSession region = ownerAt(block.getLocation());
+        return region != null && region.protectsArenaInteractions() ? region : ownerOfPlayerOrVisitor(player);
     }
 
     // ---------- 移动 ----------

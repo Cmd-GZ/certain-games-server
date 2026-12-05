@@ -142,6 +142,12 @@ public final class Worlds {
 
     /** 有明确的实例世界时，只接受属于这个世界或其模板的 token。 */
     public static Location parse(String raw, World worldContext) {
+        return parseWithResolver(raw, token -> worldContext == null ? resolve(token)
+                : token.equals(tokenOf(worldContext)) || token.equals(worldContext.getName()) ? worldContext : null);
+    }
+
+    /** 由调用方提供作用域；解析失败时不回退到其他房间。 */
+    public static Location parseWithResolver(String raw, java.util.function.Function<String, World> resolver) {
         if (raw == null || raw.isBlank()) {
             return null;
         }
@@ -150,8 +156,7 @@ public final class Worlds {
             return null;
         }
         String token = parts[0].trim();
-        World world = worldContext == null ? resolve(token)
-                : token.equals(tokenOf(worldContext)) || token.equals(worldContext.getName()) ? worldContext : null;
+        World world = resolver.apply(token);
         if (world == null) {
             return null;
         }

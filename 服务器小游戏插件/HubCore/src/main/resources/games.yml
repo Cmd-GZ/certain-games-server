@@ -53,3 +53,4 @@ games:
   dontdoit:      { join-command: "ddi join {arena}", start-command: "ddi start {room}", stop-command: "ddi stop {room}" }
   superniuma:    { menu-command: "sn menu", join-command: "sn join {room}", start-command: "sn start", stop-command: "sn stop" }
   luckybedwars:  { join-command: "lbw join {arena}", start-command: "lbw start {room}", stop-command: "lbw stop {room}" }
+  blockedcombat: { join-command: "bc join {arena}", start-command: "bc start {room}", stop-command: "bc stop {room}" }

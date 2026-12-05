@@ -399,6 +399,11 @@ public abstract class GameSession {
         return false;
     }
 
+    /** 右键方块由目标区域的会话裁决。 */
+    protected boolean protectsArenaInteractions() {
+        return false;
+    }
+
     /** 动态搭建设施可以保护自己正在跟踪的方块，包括路线边界外的方块。 */
     protected boolean ownsPlacedBlock(org.bukkit.block.Block block) {
         return false;

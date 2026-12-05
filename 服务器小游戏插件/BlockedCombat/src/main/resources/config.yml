@@ -1,6 +1,6 @@
 # ========== 惊天矿工团（BlockedCombat）配置 ==========
 # 场地由 OP 用 /bc create、/bc pos1、pos2、spawn、lobby、build 生成；这里只放全局规则。
-# 注意：arenas 段由插件自动写回；面板里手改的全局项不会被内存旧值覆盖。
+# 建场命令保存目标场地。正式游玩前在 MiniGameLib/maps.yml 登记地图和战斗区域。
 
 arenas: {}
 

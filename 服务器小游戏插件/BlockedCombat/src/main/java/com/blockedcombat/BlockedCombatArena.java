@@ -1,5 +1,9 @@
 package com.blockedcombat;
 
+import com.hub.room.RoomManager;
+import com.hub.session.SessionState;
+import com.hub.world.Worlds;
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
@@ -25,11 +29,16 @@ public class BlockedCombatArena {
         FFA
     }
 
-    public enum State {
-        WAITING, RUNNING
-    }
-
     private String name;
+    private String pos1Token;
+    private String pos2Token;
+    private String lobbyToken;
+    private String spectatorToken;
+    private final List<String> spawnTokens = new ArrayList<>();
+
+    // 房间坐标只在绑定时解析一次。编辑侧保留模板令牌，可在模板未加载时存盘。
+    private RoomManager.Room room;
+    private BlockedCombatSession session;
     private Location pos1;
     private Location pos2;
     private Location lobby;
@@ -42,9 +51,7 @@ public class BlockedCombatArena {
     private boolean built;
 
     // ---------- 运行时 ----------
-    private State state = State.WAITING;
     private boolean filling;
-    private long round;
     /** 等待室 + 对局中的全部参与者（被淘汰的观战者也留在这里）。 */
     private final List<UUID> players = new ArrayList<>();
     private final Map<UUID, String> names = new LinkedHashMap<>();
@@ -60,7 +67,6 @@ public class BlockedCombatArena {
     private final Set<Integer> eliminatedTeams = new LinkedHashSet<>();
     /** 因越界被系统击杀的玩家（下一条死亡消息用“逃出了竞技场”）。 */
     private final Set<UUID> outOfBounds = new LinkedHashSet<>();
-    private long roundStartMs;
     private long gameEndMs;
 
     public BlockedCombatArena(String name) {
@@ -76,41 +82,46 @@ public class BlockedCombatArena {
     }
 
     public Location getPos1() {
-        return pos1;
+        return room == null ? Worlds.parseWithResolver(pos1Token, BlockedCombatArena::editingWorld) : pos1;
     }
 
     public void setPos1(Location pos1) {
-        this.pos1 = pos1 == null ? null : pos1.clone();
+        this.pos1Token = encode(pos1);
         this.built = false;
     }
 
     public Location getPos2() {
-        return pos2;
+        return room == null ? Worlds.parseWithResolver(pos2Token, BlockedCombatArena::editingWorld) : pos2;
     }
 
     public void setPos2(Location pos2) {
-        this.pos2 = pos2 == null ? null : pos2.clone();
+        this.pos2Token = encode(pos2);
         this.built = false;
     }
 
     public Location getLobby() {
-        return lobby;
+        return room == null ? Worlds.parseWithResolver(lobbyToken, BlockedCombatArena::editingWorld) : lobby;
     }
 
     public void setLobby(Location lobby) {
-        this.lobby = lobby == null ? null : lobby.clone();
+        this.lobbyToken = encode(lobby);
     }
 
     public Location getSpectator() {
-        return spectator;
+        return room == null ? Worlds.parseWithResolver(spectatorToken, BlockedCombatArena::editingWorld) : spectator;
     }
 
     public void setSpectator(Location spectator) {
-        this.spectator = spectator == null ? null : spectator.clone();
+        this.spectatorToken = encode(spectator);
     }
 
     public List<Location> getSpawns() {
-        return spawns;
+        if (room != null) {
+            return spawns;
+        }
+        return spawnTokens.stream()
+                .map(token -> Worlds.parseWithResolver(token, BlockedCombatArena::editingWorld))
+                .filter(java.util.Objects::nonNull).toList();
     }
 
     public Mode getMode() {
@@ -137,12 +148,94 @@ public class BlockedCombatArena {
         this.built = built;
     }
 
-    public State getState() {
-        return state;
+    public void setSpawns(List<Location> locations) {
+        spawnTokens.clear();
+        for (Location location : locations) {
+            addSpawn(location);
+        }
+        built = false;
     }
 
-    public void setState(State state) {
-        this.state = state;
+    public void addSpawn(Location location) {
+        spawnTokens.add(encode(location));
+        built = false;
+    }
+
+    BlockedCombatArena inRoom(RoomManager.Room target) {
+        BlockedCombatArena instance = new BlockedCombatArena(name);
+        instance.room = target;
+        instance.pos1 = inRoom(pos1Token, target);
+        instance.pos2 = inRoom(pos2Token, target);
+        instance.lobby = inRoom(lobbyToken, target);
+        instance.spectator = inRoom(spectatorToken, target);
+        instance.mode = mode;
+        instance.teams = teams;
+        instance.built = built;
+        if (spectatorToken != null && instance.spectator == null) {
+            return null;
+        }
+        for (String token : spawnTokens) {
+            Location spawn = inRoom(token, target);
+            if (spawn == null || !instance.contains(spawn, -1)) {
+                return null;
+            }
+            instance.spawns.add(spawn);
+        }
+        return instance.isReady() ? instance : null;
+    }
+
+    private static Location inRoom(String raw, RoomManager.Room room) {
+        return Worlds.parseWithResolver(raw, token -> {
+            String key = Worlds.templateKey(token);
+            if (key != null) {
+                var instance = room.instanceOf(key);
+                return instance == null ? null : instance.world;
+            }
+            for (var instance : room.instances()) {
+                var template = RoomManager.template(instance.templateKey);
+                if (template != null && template.folder().equals(token)) {
+                    return instance.world;
+                }
+            }
+            return null;
+        });
+    }
+
+    private static World editingWorld(String token) {
+        String key = Worlds.templateKey(token);
+        if (key == null) {
+            return Bukkit.getWorld(token);
+        }
+        var template = RoomManager.template(key);
+        return template == null ? null : Bukkit.getWorld(template.folder());
+    }
+
+    private static String encode(Location location) {
+        if (location == null || location.getWorld() == null) {
+            return null;
+        }
+        return Worlds.tokenOf(location.getWorld()) + "," + location.getX() + "," + location.getY() + ","
+                + location.getZ() + "," + location.getYaw() + "," + location.getPitch();
+    }
+
+    RoomManager.Room room() {
+        return room;
+    }
+
+    String runtimeKey() {
+        return room == null ? name : room.roomId;
+    }
+
+    BlockedCombatSession session() {
+        return session;
+    }
+
+    void bindSession(BlockedCombatSession value) {
+        session = value;
+    }
+
+    public boolean isRunning() {
+        return session != null && session.state() == SessionState.RUNNING;
     }
 
     public boolean isFilling() {
@@ -151,14 +244,6 @@ public class BlockedCombatArena {
 
     public void setFilling(boolean filling) {
         this.filling = filling;
-    }
-
-    public long getRound() {
-        return round;
-    }
-
-    public long nextRound() {
-        return ++round;
     }
 
     public List<UUID> getPlayers() {
@@ -193,14 +278,6 @@ public class BlockedCombatArena {
         return outOfBounds;
     }
 
-    public long getRoundStartMs() {
-        return roundStartMs;
-    }
-
-    public void setRoundStartMs(long roundStartMs) {
-        this.roundStartMs = roundStartMs;
-    }
-
     public long getGameEndMs() {
         return gameEndMs;
     }
@@ -211,41 +288,43 @@ public class BlockedCombatArena {
 
     /** 两个角都设了、同一世界。 */
     public boolean hasGeometry() {
-        return pos1 != null && pos2 != null && pos1.getWorld() != null && pos2.getWorld() != null
-                && pos1.getWorld().equals(pos2.getWorld());
+        Location first = getPos1();
+        Location second = getPos2();
+        return first != null && second != null && first.getWorld().equals(second.getWorld());
     }
 
     /** 可以等待/开局：区域 + 等待点 + 至少一个出生点 + 已生成预览。 */
     public boolean isReady() {
-        return hasGeometry() && lobby != null && !spawns.isEmpty() && built;
+        return hasGeometry() && getLobby() != null && !getSpawns().isEmpty() && built;
     }
 
     public World getWorld() {
-        return pos1 == null ? null : pos1.getWorld();
+        Location first = getPos1();
+        return first == null ? null : first.getWorld();
     }
 
     public int minX() {
-        return Math.min(pos1.getBlockX(), pos2.getBlockX());
+        return Math.min(getPos1().getBlockX(), getPos2().getBlockX());
     }
 
     public int maxX() {
-        return Math.max(pos1.getBlockX(), pos2.getBlockX());
+        return Math.max(getPos1().getBlockX(), getPos2().getBlockX());
     }
 
     public int minY() {
-        return Math.min(pos1.getBlockY(), pos2.getBlockY());
+        return Math.min(getPos1().getBlockY(), getPos2().getBlockY());
     }
 
     public int maxY() {
-        return Math.max(pos1.getBlockY(), pos2.getBlockY());
+        return Math.max(getPos1().getBlockY(), getPos2().getBlockY());
     }
 
     public int minZ() {
-        return Math.min(pos1.getBlockZ(), pos2.getBlockZ());
+        return Math.min(getPos1().getBlockZ(), getPos2().getBlockZ());
     }
 
     public int maxZ() {
-        return Math.max(pos1.getBlockZ(), pos2.getBlockZ());
+        return Math.max(getPos1().getBlockZ(), getPos2().getBlockZ());
     }
 
     public long volume() {
@@ -279,44 +358,32 @@ public class BlockedCombatArena {
         return Math.max(dx, Math.max(dy, dz)) < minDistance;
     }
 
-    /** 清空本局运行时数据（不动等待中的 players / names）。 */
-    public void resetRoundState() {
-        teamOf.clear();
-        spawnOf.clear();
-        lives.clear();
-        kills.clear();
-        eliminatedTeams.clear();
-        outOfBounds.clear();
-        roundStartMs = 0L;
-        gameEndMs = 0L;
-    }
-
     public void save(ConfigurationSection sec) {
-        sec.set("pos1", pos1);
-        sec.set("pos2", pos2);
-        sec.set("lobby", lobby);
-        sec.set("spectator", spectator);
-        sec.set("spawns", new ArrayList<>(spawns));
+        sec.set("pos1", pos1Token);
+        sec.set("pos2", pos2Token);
+        sec.set("lobby", lobbyToken);
+        sec.set("spectator", spectatorToken);
+        sec.set("spawns", new ArrayList<>(spawnTokens));
         sec.set("mode", mode.name());
         sec.set("teams", teams);
         sec.set("built", built);
     }
 
-    @SuppressWarnings("unchecked")
     public static BlockedCombatArena load(String name, ConfigurationSection sec) {
         BlockedCombatArena a = new BlockedCombatArena(name);
         if (sec == null) {
             return a;
         }
-        a.pos1 = (Location) sec.get("pos1");
-        a.pos2 = (Location) sec.get("pos2");
-        a.lobby = (Location) sec.get("lobby");
-        a.spectator = (Location) sec.get("spectator");
+        a.pos1Token = readPoint(sec.get("pos1"));
+        a.pos2Token = readPoint(sec.get("pos2"));
+        a.lobbyToken = readPoint(sec.get("lobby"));
+        a.spectatorToken = readPoint(sec.get("spectator"));
         List<?> raw = sec.getList("spawns");
         if (raw != null) {
             for (Object o : raw) {
-                if (o instanceof Location loc) {
-                    a.spawns.add(loc);
+                String token = readPoint(o);
+                if (token != null) {
+                    a.spawnTokens.add(token);
                 }
             }
         }
@@ -328,5 +395,12 @@ public class BlockedCombatArena {
         a.teams = Math.max(2, Math.min(4, sec.getInt("teams", 4)));
         a.built = sec.getBoolean("built", false);
         return a;
+    }
+
+    private static String readPoint(Object raw) {
+        if (raw instanceof String token) {
+            return token;
+        }
+        return raw instanceof Location location ? encode(location) : null;
     }
 }
