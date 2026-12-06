@@ -13,7 +13,7 @@
 | 自身远端 | `origin` = `git@github.com:Cmd-GZ/certain-games-server.git` |
 | 推送注意 | 若默认 `ssh` 受 `/etc/ssh/ssh_config.d/` 权限影响，使用：<br>`GIT_SSH_COMMAND="ssh -F /dev/null -o StrictHostKeyChecking=no" git push` |
 | 重构状态 | **框架重构与交付包收尾已完成**：48 个 Maven 模块版本 0 差异，47 个 Maven jar + `HoldTheFort 0.3.1` 全量构建通过；交付服加载 **49 个插件**、**37/37 契约一致**、**22 模板 / 43 地图**（已同步回仓库资源）、**0 目录漂移**、**0 区域重叠**、**全部 36 个活跃游戏/设施 0 `@EventHandler`** |
-| 最新交付包（本机） | `.server/release-20261205-audit/minigame-20261205-restruction-audit.tar.gz`（详见 [交接.md](服务器小游戏插件/docs/交接.md)） |
+| 最新交付包（本机） | `.server/release-20261205-menu/minigame-20261205-restruction-menu.tar.gz`（详见 [交接.md](服务器小游戏插件/docs/交接.md)） |
 
 ---
 

@@ -871,6 +871,9 @@ public class HubManager implements HubService {
         if (game == null || game.isEmpty()) {
             return;
         }
+        if (openRoomMenu(p, matchRoomGame(game))) {
+            return;
+        }
         plugin.getMenuEditor().openMenu(p, MenuLayout.Place.SUB, game, false);
     }
 
@@ -990,9 +993,22 @@ public class HubManager implements HubService {
      */
     private String matchRoomGame(String game) {
         com.hub.gui.RoomGui.init(plugin);
+        String key = layout().resolveGameKey(game);
+        if (key != null) {
+            return com.hub.gui.RoomGui.matchTemplateGame(key);
+        }
         var regInfo = plugin.getRegistry().get(game);
-        String gameKey = regInfo == null ? null : regInfo.id();
+        String gameKey = regInfo == null ? game : regInfo.id();
         return com.hub.gui.RoomGui.matchTemplateGame(gameKey);
+    }
+
+    private boolean openRoomMenu(Player p, String gameKey) {
+        if (gameKey == null) {
+            return false;
+        }
+        p.closeInventory();
+        com.hub.gui.RoomGui.open(p, gameKey, com.hub.gui.RoomGui.Mode.ROOMS);
+        return true;
     }
 
     /**
@@ -1146,14 +1162,15 @@ public class HubManager implements HubService {
         }
     }
 
-    /** 点游戏图标：只有 1 个场地才直接进，多个（或还没有场地信息）都打开场地子菜单。 */
+    /** 点游戏图标：先处理专用菜单和房间列表，再处理遗留场地。 */
     private void clickGame(Player p, String game) {
         var registry = plugin.getRegistry();
+        String key = layout().gameEntryKey(game);
         var gameInfo = registry.get(game);
-        if (gameInfo != null) {
+        if (key != null || gameInfo != null) {
             var config = gamesCfg();
-            String legacyCommand = config.getString("games." + gameInfo.id() + ".menu-command", "");
-            String key = registry.keyOf(game);
+            String legacyCommand = gameInfo == null ? ""
+                    : config.getString("games." + gameInfo.id() + ".menu-command", "");
             String menuCommand = (key == null ? legacyCommand
                     : config.getString("games." + key + ".menu-command", legacyCommand)).trim();
             if (!menuCommand.isEmpty()) {
@@ -1170,10 +1187,7 @@ public class HubManager implements HubService {
         // R3：房间化分流要放在**这一层**，不能只在 joinArena 里做 ——
         // 因为"只有 1 个场地"的游戏会走到下面的 bestJoinCommand + dispatchCommand，
         // 那条路径**根本不经过 joinArena**（曾经因此让房间流程在最常见的入口上失效）。
-        String matched = matchRoomGame(game);
-        if (matched != null) {
-            p.closeInventory();
-            com.hub.gui.RoomGui.open(p, matched, com.hub.gui.RoomGui.Mode.ROOMS);
+        if (openRoomMenu(p, matchRoomGame(key == null ? game : key))) {
             return;
         }
         Map<String, ArenaInfo> arenas = arenasOf(game);
@@ -1205,10 +1219,7 @@ public class HubManager implements HubService {
         // 没有模板的游戏保持旧行为 —— 这样房间化可以按游戏逐个开启，不用一次性全切。
         // 菜单里是**显示名**（"建筑猜猜乐"），模板登记的是 gameKey（"gtb"）——
         // 先让注册表把显示名解析成 id，再按 id 找模板（大小写不敏感）。
-        String matched = matchRoomGame(game);
-        if (matched != null) {
-            p.closeInventory();
-            com.hub.gui.RoomGui.open(p, matched, com.hub.gui.RoomGui.Mode.ROOMS);
+        if (openRoomMenu(p, matchRoomGame(game))) {
             return;
         }
         if (arena == null || arena.isEmpty()) {

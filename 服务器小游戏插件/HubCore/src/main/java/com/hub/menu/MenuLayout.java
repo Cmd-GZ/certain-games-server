@@ -748,15 +748,19 @@ public final class MenuLayout {
      * <p>这里统一按"命令首词 → games.yml 的 join-command 首词"反查游戏 key。
      */
     private String gameKeyOfAction(String action) {
+        return gameKeyOfAction(action, true);
+    }
+
+    private String gameKeyOfAction(String action, boolean followLegacySubmenu) {
         String[] parsed = parseAction(action);
         if (parsed == null) {
             return null;
         }
         switch (parsed[0]) {
             case "game" -> {
-                return resolveGameKey(parsed[1]);
+                return followLegacySubmenu ? gameEntryKey(parsed[1]) : resolveGameKey(parsed[1]);
             }
-            case "arena" -> {
+            case "arena", "open" -> {
                 return resolveGameKey(parsed[1]);
             }
             case "cmd" -> {
@@ -846,7 +850,7 @@ public final class MenuLayout {
      * 两套名字对不上 → 派生入口时认不出"这个游戏已经有入口了"，于是**同一个游戏在菜单里出现两份**
      * （玩家看到的"一排多出来的纸"，2026-11-07）。
      */
-    private String resolveGameKey(String name) {
+    public String resolveGameKey(String name) {
         if (name == null || name.isBlank()) {
             return null;
         }
@@ -905,6 +909,27 @@ public final class MenuLayout {
             }
         }
         return null;
+    }
+
+    /** 旧游戏入口的名称可能只存在于子菜单，且该子菜单的所有场地都属于同一个游戏。 */
+    public String gameEntryKey(String name) {
+        String registered = resolveGameKey(name);
+        if (registered != null || name == null) {
+            return registered;
+        }
+        String onlyGame = null;
+        for (SubItem item : subItems(name).values()) {
+            String action = item.action();
+            if (action == null || action.isBlank() || action.equals("none")) {
+                continue;
+            }
+            String key = gameKeyOfAction(action, false);
+            if (!com.hub.gui.RoomGui.hasTemplates(key) || (onlyGame != null && !onlyGame.equals(key))) {
+                return null;
+            }
+            onlyGame = key;
+        }
+        return onlyGame;
     }
 
     /** 名字归一化：去颜色码、去空白、小写（上游与注册表的写法差异只在这些地方）。 */
