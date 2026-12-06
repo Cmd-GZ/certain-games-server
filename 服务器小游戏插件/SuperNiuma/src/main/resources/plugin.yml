@@ -9,6 +9,7 @@ softdepend: [GameWorlds]
 # ===== 给主城插件（HubCore）的标记：自动登记到 tab / 播报 =====
 minigame-game: true
 minigame:
+  contract: 1
   key: superniuma
   name: 超级牛马
   icon: LEATHER_HORSE_ARMOR

@@ -10,6 +10,7 @@ softdepend: [GameWorlds]
 # name 必须与 HubCore config.yml games 段的 name 一致（显示名 幸运起床战争）。
 minigame-game: true
 minigame:
+  contract: 1
   key: luckybedwars
   name: 幸运起床战争
   icon: RED_BED

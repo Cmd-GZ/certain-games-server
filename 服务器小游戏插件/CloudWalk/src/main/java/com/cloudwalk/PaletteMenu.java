@@ -1,11 +1,13 @@
 package com.cloudwalk;
 
+import com.hub.session.GameMenu;
 import com.hub.util.Chat;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
-import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
@@ -15,7 +17,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /** 方块选择菜单：列出配置里的方块池，点击切换是否在跑酷里出现。 */
-public class PaletteMenu implements InventoryHolder {
+public class PaletteMenu implements GameMenu {
 
     public static final int SLOT_ENABLE_ALL = 45;
     public static final int SLOT_CLOSE = 53;
@@ -41,12 +43,18 @@ public class PaletteMenu implements InventoryHolder {
         return inventory;
     }
 
-    public UUID owner() {
-        return owner;
+    @Override
+    public void onClick(InventoryClickEvent event) {
+        if (event.getClickedInventory() == inventory && onClick(event.getRawSlot())) {
+            event.getWhoClicked().closeInventory();
+        }
     }
 
-    public boolean dirty() {
-        return dirty;
+    @Override
+    public void onClose(InventoryCloseEvent event) {
+        if (dirty) {
+            manager.saveBlocks(owner);
+        }
     }
 
     public void render() {
@@ -67,7 +75,7 @@ public class PaletteMenu implements InventoryHolder {
     }
 
     /** @return true 表示要关闭菜单 */
-    public boolean onClick(int slot) {
+    private boolean onClick(int slot) {
         Material material = slots.get(slot);
         if (material != null) {
             manager.toggleBlock(owner, material);

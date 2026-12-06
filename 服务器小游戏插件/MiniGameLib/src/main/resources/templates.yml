@@ -26,10 +26,23 @@ templates:
   lp:
     folder: tmpl_lp
   htf:
-    folder: world_htf      # 暂时用持久世界当模板来源（没有 tmpl_htf 目录）
+    folder: tmpl_htf
+  arrowrain:
+    folder: tmpl_arrowrain
+  hp:
+    folder: tmpl_hp
+  tr:
+    folder: tmpl_tr
+  colorparty:
+    folder: tmpl_colorparty
   ds:
     folder: tmpl_ds
-
+  ddi:
+    folder: tmpl_ddi
+  sn:
+    folder: tmpl_sn
+  lbw:
+    folder: tmpl_lbw
 limits:
   max-rooms: 0
   max-per-game: 8

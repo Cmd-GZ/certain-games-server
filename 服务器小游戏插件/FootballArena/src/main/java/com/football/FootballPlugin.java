@@ -32,7 +32,6 @@ public class FootballPlugin extends JavaPlugin {
     public void onDisable() {
         if (manager != null) {
             manager.cleanupBalls(); // 清掉展示实体球（球不落盘，这里兜底防残留）
-            manager.saveAll();
         }
     }
 

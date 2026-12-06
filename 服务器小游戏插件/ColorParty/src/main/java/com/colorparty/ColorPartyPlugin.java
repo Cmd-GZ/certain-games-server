@@ -33,7 +33,6 @@ public class ColorPartyPlugin extends JavaPlugin {
     public void onDisable() {
         if (manager != null) {
             manager.shutdown();
-            manager.saveAll();
         }
     }
 

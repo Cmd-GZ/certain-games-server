@@ -51,7 +51,7 @@ public abstract class GameSession {
     private final SessionArbiter arbiter = new SessionArbiter(this);
     private final long createdAt = System.currentTimeMillis();
 
-    private SessionState state = SessionState.CREATED;
+    private volatile SessionState state = SessionState.CREATED;
     private EndReason endReason;
     private long endedAt;
 
@@ -392,6 +392,21 @@ public abstract class GameSession {
     /** 场地可声明自己发出的特殊投掷物。 */
     protected boolean ownsProjectile(org.bukkit.entity.Projectile projectile) {
         return false;
+    }
+
+    /** 射出后仍由本局管理、只用于计分的抛射物。 */
+    protected boolean blocksProjectileDamage(org.bukkit.entity.Projectile projectile) {
+        return false;
+    }
+
+    /** 实体专用交互（例如主城排行榜的翻页按钮）。 */
+    protected boolean ownsInteraction(org.bukkit.entity.Entity entity) {
+        return false;
+    }
+
+    /** 一个游戏同时有多份持久场地会话时，可精确匹配声明的场地。 */
+    protected boolean ownsRegion(com.hub.region.ArenaRegion region) {
+        return true;
     }
 
     /** 由场地会话判断局外玩家能否在其区域内放置或破坏方块。 */

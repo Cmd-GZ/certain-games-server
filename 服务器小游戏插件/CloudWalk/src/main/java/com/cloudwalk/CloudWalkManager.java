@@ -3,6 +3,10 @@ package com.cloudwalk;
 import com.hub.api.GameTitles;
 import com.hub.api.HubAPI;
 import com.hub.data.PlayerStats;
+import com.hub.diagnostics.Failures;
+import com.hub.region.RegionRegistry;
+import com.hub.session.EndReason;
+import com.hub.session.SessionState;
 import com.hub.util.Chat;
 import com.hub.voice.VoiceChat;
 import net.kyori.adventure.text.Component;
@@ -62,7 +66,7 @@ import java.util.UUID;
  */
 public class CloudWalkManager {
 
-    private static final String NAMESPACE = "cloudwalk";
+    static final String NAMESPACE = "cloudwalk";
     private static final int TICK_PERIOD = 1;
     private static final long PAGE_VIEW_MILLIS = 20_000L;
     /** 全息文字的行高（字体行高 0.25 × 显示缩放 1.3）。 */
@@ -100,6 +104,8 @@ public class CloudWalkManager {
     private long lastTickErrorLog;
 
     private final List<LeaderBoard> leaderboards = new ArrayList<>();
+
+    private CloudWalkVenueSession venue;
 
     public CloudWalkManager(CloudWalkPlugin plugin) {
         this.plugin = plugin;
@@ -141,6 +147,9 @@ public class CloudWalkManager {
         GameTitles.ensureHidden(TITLE_SHRUNK, TITLE_SHRUNK_NAME,
                 TITLE_SHRUNK_COLOR, TITLE_SHRUNK_DESC);
         loadLeaderboards();
+        if (venue == null) {
+            venue = new CloudWalkVenueSession(this);
+        }
         if (leaderboardTask == null) {
             leaderboardTask = Bukkit.getScheduler().runTaskTimer(plugin, this::maintenance, 100L, 100L);
         }
@@ -157,14 +166,18 @@ public class CloudWalkManager {
         clearPageViews();
         for (ParkourSession s : new ArrayList<>(sessions.values())) {
             Player p = Bukkit.getPlayer(s.playerId);
-            finish(p, s, "服务器关闭", false, false);
+            s.complete(p, EndReason.ADMIN_STOP, "服务器关闭", false, false);
+        }
+        if (venue != null) {
+            venue.end(EndReason.ADMIN_STOP);
+            venue = null;
         }
     }
 
     public void reload() {
         for (ParkourSession s : new ArrayList<>(sessions.values())) {
             Player p = Bukkit.getPlayer(s.playerId);
-            finish(p, s, "重载", true, true);
+            s.complete(p, EndReason.ADMIN_STOP, "重载", true, true);
         }
         plugin.reloadConfig();
         load();
@@ -440,6 +453,13 @@ public class CloudWalkManager {
         }
 
         LaneBox box = laneBox(lane);
+        var region = ParkourSession.region(lane, box);
+        if (RegionRegistry.all().stream().anyMatch(region::intersects)) {
+            freeLane(lane);
+            Chat.send(p, "&c跑道与另一个游戏场地重叠，请联系管理员。");
+            plugin.getLogger().warning("跑道与已声明区域重叠：" + region.describe());
+            return;
+        }
         float yaw = p.getLocation().getYaw();
         Direction heading = Direction.fromYaw(yaw);
 
@@ -468,47 +488,59 @@ public class CloudWalkManager {
             cursor = heading;
         }
 
-        if (p.isInsideVehicle()) {
-            p.leaveVehicle();
-        }
-        p.removePotionEffect(PotionEffectType.JUMP_BOOST);
-        p.removePotionEffect(PotionEffectType.LEVITATION);
-        p.removePotionEffect(PotionEffectType.SLOW_FALLING);
-        p.setFlying(false);
-
-        // 进入时视角正对第一块：用起点到第一块的方向，而不是玩家原来的朝向
-        Direction firstDirection = path.size() > 1 ? Direction.between(start, path.get(1)) : heading;
-        float viewYaw = firstDirection == null ? yaw : firstDirection.yaw();
-        Location spawn = new Location(box.world(),
-                start.x() + 0.5, start.y() + 1.0, start.z() + 0.5, viewYaw, 0f);
-        if (!p.teleport(spawn)) {
-            freeLane(lane);
-            Chat.send(p, "&c传送到起点失败，请稍后再试。");
+        ParkourSession session = new ParkourSession(this, id, p.getName(), lane, box, difficulty);
+        if (!session.join(p)) {
+            session.end(EndReason.ABORT);
+            Chat.send(p, "&c你正在其它游戏中，先退出再来。");
             return;
         }
-        p.setFallDistance(0f);
-        p.setVelocity(new Vector(0, 0, 0));
 
-        for (BlockPos pos : path) {
-            place(box.world(), pos, pickMaterial(id));
+        try {
+            if (p.isInsideVehicle()) {
+                p.leaveVehicle();
+            }
+            p.removePotionEffect(PotionEffectType.JUMP_BOOST);
+            p.removePotionEffect(PotionEffectType.LEVITATION);
+            p.removePotionEffect(PotionEffectType.SLOW_FALLING);
+            p.setFlying(false);
+
+            // 视角正对第一块。
+            Direction firstDirection = path.size() > 1 ? Direction.between(start, path.get(1)) : heading;
+            float viewYaw = firstDirection == null ? yaw : firstDirection.yaw();
+            Location spawn = new Location(box.world(), start.x() + 0.5, start.y() + 1.0, start.z() + 0.5, viewYaw, 0f);
+            if (!p.teleport(spawn)) {
+                session.end(EndReason.ABORT);
+                Chat.send(p, "&c传送到起点失败，请稍后再试。");
+                return;
+            }
+
+            sessions.put(id, session);
+            RegionRegistry.register(region);
+            p.setFallDistance(0f);
+            p.setVelocity(new Vector(0, 0, 0));
+            for (BlockPos pos : path) {
+                place(box.world(), pos, pickMaterial(id));
+                session.path.add(pos);
+            }
+            for (int i = 1; i < path.size(); i++) {
+                sparkle(box.world(), path.get(i));
+            }
+            inventories.put(id, new SavedInventory(p));
+            p.getInventory().clear();
+            p.getInventory().setItem(0, createTool());
+            p.getInventory().setItem(1, createSoundItem(id));
+            session.heading = cursor;
+            session.generated = path.size() - 1;
+            HubAPI.setPlaying(id, "云中漫步");
+            VoiceChat.joinHub(id);
+            updateGlow(session, path.get(1));
+            session.start();
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn(NAMESPACE + ".开局", ex);
+            session.end(EndReason.ERROR);
+            Chat.send(p, "&c云中漫步开局失败，请稍后再试。");
+            return;
         }
-        for (int i = 1; i < path.size(); i++) {
-            sparkle(box.world(), path.get(i));
-        }
-
-        inventories.put(id, new SavedInventory(p));
-        p.getInventory().clear();
-        p.getInventory().setItem(0, createTool());
-        p.getInventory().setItem(1, createSoundItem(id));
-
-        ParkourSession session = new ParkourSession(id, p.getName(), lane, box, difficulty);
-        session.path.addAll(path);
-        session.heading = cursor;
-        session.generated = path.size() - 1;
-        sessions.put(id, session);
-        HubAPI.setPlaying(id, "云中漫步");
-        VoiceChat.joinHub(id); // 云中漫步整局与主城共用公共语音组
-        updateGlow(session, path.get(1));
 
         Chat.send(p, "&b&l云中漫步 &7· " + difficulty.color + difficulty.name
                 + " &7· &f跳到前方方块，每块 +1 分, 三远一高与四格跳 +2 分；掉下去本局结束。");
@@ -516,22 +548,18 @@ public class CloudWalkManager {
     }
 
     public void leave(Player p) {
-        stop(p, "主动退出", true, true);
+        stop(p, "主动退出", true);
     }
 
     public void exitForLobby(Player p) {
-        stop(p, "回主城", true, false);
+        stop(p, "回主城", false);
     }
 
-    public void stop(Player p, String reason, boolean record, boolean teleport) {
+    private void stop(Player p, String reason, boolean teleport) {
         ParkourSession session = sessions.get(p.getUniqueId());
         if (session != null) {
-            finish(p, session, reason, record, teleport);
+            session.complete(p, EndReason.PLAYER_QUIT, reason, true, teleport);
         }
-    }
-
-    public boolean isPlaying(UUID id) {
-        return sessions.containsKey(id);
     }
 
     /** 排障：站在没被判定到的方块上执行 /cloudwalk debug，看目标块、距离和 Y 判定值。 */
@@ -571,22 +599,8 @@ public class CloudWalkManager {
         return pos.x() + "," + pos.y() + "," + pos.z();
     }
 
-    public boolean isPathBlock(Block block) {        for (ParkourSession s : sessions.values()) {
-            if (!s.box.world().equals(block.getWorld())) {
-                continue;
-            }
-            for (BlockPos pos : s.path) {
-                if (pos.x() == block.getX() && pos.y() == block.getY() && pos.z() == block.getZ()) {
-                    return true;
-                }
-            }
-        }
-        return false;
-    }
-
     // ---------- 每 tick ----------
 
-    /** 包一层异常保护：任何一局出错都不能让整个检测任务死掉。 */
     private void tick() {
         if (sessions.isEmpty()) {
             return;
@@ -608,16 +622,16 @@ public class CloudWalkManager {
         boolean showBar = tickCounter % 10 == 0;
 
         for (ParkourSession s : new ArrayList<>(sessions.values())) {
-            if (s.finished) {
+            if (s.state() != SessionState.RUNNING) {
                 continue;
             }
             Player p = Bukkit.getPlayer(s.playerId);
             if (p == null || !p.isOnline()) {
-                finish(null, s, "下线", true, false);
+                s.complete(null, EndReason.PLAYER_QUIT, "下线", true, false);
                 continue;
             }
             if (!p.getWorld().equals(s.box.world())) {
-                finish(p, s, "离开区域", true, false);
+                s.complete(p, EndReason.PLAYER_QUIT, "离开区域", true, false);
                 continue;
             }
 
@@ -634,18 +648,18 @@ public class CloudWalkManager {
                         && feetY >= target.y() + 0.9
                         && feetY < target.y() + 1.6) {
                     score(p, s, target);
-                    if (s.finished) {
+                    if (s.state() != SessionState.RUNNING) {
                         continue;
                     }
                 }
             }
 
             if (loc.getY() < s.current().y() - 3 || !s.box.containsXZ(loc)) {
-                finish(p, s, "掉落", true, true);
+                s.complete(p, EndReason.ROUND_END, "掉落", true, true);
                 continue;
             }
             if (p.isFlying() || p.isGliding()) {
-                finish(p, s, "使用了飞行", true, true);
+                s.complete(p, EndReason.ABORT, "使用了飞行", true, true);
                 continue;
             }
             if (showBar) {
@@ -695,7 +709,7 @@ public class CloudWalkManager {
                 : generator.next(tail, s.heading, new HashSet<>(s.path), s.box, allowSpecial,
                         previousDrop(s.path));
         if (next == null) {
-            finish(p, s, "路径到达区域边界", true, true);
+            s.complete(p, EndReason.ROUND_END, "路径到达区域边界", true, true);
             return;
         }
         Direction direction = Direction.between(tail, next);
@@ -719,13 +733,12 @@ public class CloudWalkManager {
         return scale != null && scale.getValue() < 0.999;
     }
 
-    private void finish(Player p, ParkourSession s, String reason, boolean record, boolean teleport) {
-        if (s.finished) {
+    void finishRound(Player p, ParkourSession s, String reason, boolean record, boolean teleport) {
+        freeLane(s.lane);
+        if (!sessions.remove(s.playerId, s)) {
             return;
         }
-        s.finished = true;
-        sessions.remove(s.playerId);
-        freeLane(s.lane);
+        RegionRegistry.unregister(NAMESPACE, s.arenaName(), s.box.world().getName());
         HubAPI.clearGame(s.playerId);
 
         if (s.glow != null) {
@@ -996,6 +1009,7 @@ public class CloudWalkManager {
 
     /** 玩家上线：恢复上次没来得及归还的物品栏，清掉残留的选择道具，并隐藏别人的私有榜单页。 */
     public void handleJoin(Player p) {
+        removePageView(p.getUniqueId());
         SavedInventory saved = inventories.remove(p.getUniqueId());
         if (saved != null) {
             saved.apply(p);
@@ -1492,7 +1506,7 @@ public class CloudWalkManager {
         long now = System.currentTimeMillis();
         for (UUID id : new ArrayList<>(pageViews.keySet())) {
             PageView view = pageViews.get(id);
-            if (view != null && view.expiresAt <= now) {
+            if (view != null && (view.expiresAt <= now || Bukkit.getPlayer(id) == null)) {
                 removePageView(id);
             }
         }

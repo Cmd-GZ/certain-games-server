@@ -994,10 +994,7 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
      */
     private org.bukkit.configuration.file.FileConfiguration gamesConfig() {
         java.io.File f = new java.io.File(getDataFolder(), "games.yml");
-        if (!f.isFile()) {
-            saveResource("games.yml", false);
-            return org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(f);
-        }
+        boolean firstRun = !f.isFile();
         var onDisk = org.bukkit.configuration.file.YamlConfiguration.loadConfiguration(f);
         var shipped = new org.bukkit.configuration.file.YamlConfiguration();
         try (java.io.InputStream in = getResource("games.yml")) {
@@ -1016,23 +1013,34 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
             return onDisk;
         }
         java.util.List<String> added = new java.util.ArrayList<>();
+        var result = firstRun ? shipped : onDisk;
         for (String key : shippedGames.getKeys(false)) {
-            if (onDisk.isConfigurationSection("games." + key) || onDisk.contains("games." + key)) {
+            String path = "games." + key;
+            String required = shippedGames.getString(key + ".requires-plugin");
+            if (required != null && getServer().getPluginManager().getPlugin(required) == null) {
+                if (firstRun) {
+                    result.set(path, null);
+                }
+                continue;
+            }
+            if (firstRun || onDisk.contains(path)) {
                 continue;   // 已存在（哪怕被运维改过）—— 一律不动
             }
-            onDisk.set("games." + key, shipped.get("games." + key));
+            onDisk.set(path, shipped.get(path));
             added.add(key);
         }
-        if (!added.isEmpty()) {
+        if (firstRun || !added.isEmpty()) {
             try {
-                onDisk.save(f);
-                getLogger().info("games.yml 已补齐 " + added.size() + " 个游戏："
-                        + String.join(", ", added) + "（已有的条目未改动）");
+                result.save(f);
+                if (!firstRun) {
+                    getLogger().info("games.yml 已补齐 " + added.size() + " 个游戏："
+                            + String.join(", ", added) + "（已有的条目未改动）");
+                }
             } catch (java.io.IOException ex) {
                 com.hub.diagnostics.Failures.recordAndWarn("HubCore.games.yml 保存", ex);
             }
         }
-        return onDisk;
+        return result;
     }
 
     // ---------- /hub room：房间引擎的管理入口（R1 的验收入口，R3 之后保留给 OP 排障） ----------

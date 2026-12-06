@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 玩家归属链 —— {@code docs/框架不变量.md} 的 <b>I1（玩家归属是一条链）</b>。
@@ -29,7 +30,7 @@ import java.util.UUID;
 public final class PlayerSessions {
 
     /** 玩家 → 他所在的**叶子**会话。没有条目 = 在大厅。 */
-    private static final Map<UUID, GameSession> LEAF = new LinkedHashMap<>();
+    private static final Map<UUID, GameSession> LEAF = new ConcurrentHashMap<>();
 
     private PlayerSessions() {
     }

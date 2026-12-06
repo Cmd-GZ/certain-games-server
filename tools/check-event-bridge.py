@@ -24,22 +24,24 @@ FRAMEWORK = [
     os.path.join(PLUG, "MiniGameLib/src/main/java/com/hub/session/SessionEvents.java"),
 ]
 
-# 这些事件是"子类型 / 异步包装"，框架通过其父类型或专用方法已经派发，不算漏
+# 这些子事件沿用父类的 HandlerList，桥接收到的是同一个实例。
 KNOWN_SUBTYPES = {
-    "EntityDamageByEntityEvent",   # RegionEvents#onDamage 收到的是同一个实例
+    "EntityDamageByEntityEvent": "EntityDamageEvent",
+    "HangingBreakByEntityEvent": "HangingBreakEvent",
 }
 
 
 def handled_events():
     """游戏会话里 instanceof 过的所有事件类名 → 涉及的游戏模块。"""
     out = {}
-    for path in glob.glob(os.path.join(PLUG, "*/src/main/java/**/*Session.java"), recursive=True):
+    for path in glob.glob(os.path.join(PLUG, "*/src/main/java/**/*.java"), recursive=True):
         game = os.path.relpath(path, PLUG).split(os.sep)[0]
         with open(path, encoding="utf-8") as fh:
             src = fh.read()
+        if not path.endswith("Session.java") and not re.search(r"\bextends\s+GameSession\b", src):
+            continue
         for m in re.finditer(r"instanceof\s+([A-Z][A-Za-z0-9]*Event)\b", src):
             out.setdefault(m.group(1), set()).add(game)
-        # 还有些游戏在 Manager 里用 instanceof 处理（通过 session 转发）
     return out
 
 
@@ -59,7 +61,7 @@ def main():
     handled = handled_events()
     bridged = bridged_events()
     missing = {k: v for k, v in handled.items()
-               if k not in bridged and k not in KNOWN_SUBTYPES}
+               if k not in bridged and KNOWN_SUBTYPES.get(k) not in bridged}
 
     print(f"游戏会话处理的事件：{len(handled)} 种")
     print(f"框架桥接的事件：    {len(bridged)} 种")

@@ -36,6 +36,12 @@ public final class RegionEvents implements Listener {
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onDamage(EntityDamageEvent event) {
+        if (event instanceof EntityDamageByEntityEvent by
+                && by.getDamager() instanceof org.bukkit.entity.Projectile projectile
+                && GameSession.activeSessions().stream().anyMatch(s -> s.blocksProjectileDamage(projectile))) {
+            event.setCancelled(true);
+            return;
+        }
         // **公共区 / 跨区互打一律禁止**（2026-11-07 补回：重构时删掉了上游 SkyPitListener 的全服护栏，
         // 于是大厅能互砍、天坑里的玩家能打到主城路人、上方天坑外也能被天坑内的人打到）。
         // 规则：玩家对玩家的伤害，**只有双方属于同一个对局**时才交给该对局裁决。
@@ -221,7 +227,10 @@ public final class RegionEvents implements Listener {
     /** 聊天（GTB 靠玩家打字猜词）：异步事件，只转给该玩家所在的那一场。 */
     @EventHandler(priority = EventPriority.LOWEST)
     public void onAsyncChat(io.papermc.paper.event.player.AsyncChatEvent event) {
-        bridgePlayer(event, event.getPlayer());
+        GameSession session = ownerOfPlayer(event.getPlayer());
+        if (session != null) {
+            session.fireGameEvent(event);
+        }
     }
 
     /** 老式聊天事件（部分插件仍注册它，Paper 会同时触发）。 */
@@ -523,7 +532,7 @@ public final class RegionEvents implements Listener {
         bridgeLocation(event, event.getEntity().getLocation());
     }
 
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onProjectileLaunch(org.bukkit.event.entity.ProjectileLaunchEvent event) {
         if (event.getEntity().getShooter() instanceof Player shooter) {
             bridgePlayer(event, shooter);
@@ -588,8 +597,17 @@ public final class RegionEvents implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.HIGHEST)
     public void onInteractEntity(org.bukkit.event.player.PlayerInteractEntityEvent event) {
+        for (GameSession session : GameSession.activeSessions()) {
+            if (session.ownsInteraction(event.getRightClicked())) {
+                session.fireGameEvent(event);
+                return;
+            }
+        }
+        if (event.isCancelled()) {
+            return;
+        }
         if (event.getRightClicked() instanceof org.bukkit.entity.ItemFrame) {
             GameSession owner = ownerAt(event.getRightClicked().getLocation());
             if (owner != null && owner != ownerOfPlayer(event.getPlayer())) {
@@ -608,6 +626,18 @@ public final class RegionEvents implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onTeleport(org.bukkit.event.player.PlayerTeleportEvent event) {
         bridgePlayer(event, event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onToggleFlight(org.bukkit.event.player.PlayerToggleFlightEvent event) {
+        bridgePlayer(event, event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onToggleGlide(org.bukkit.event.entity.EntityToggleGlideEvent event) {
+        if (event.getEntity() instanceof Player player) {
+            bridgePlayer(event, player);
+        }
     }
 
     /**
@@ -656,7 +686,7 @@ public final class RegionEvents implements Listener {
         for (GameSession session : GameSession.activeSessions()) {
             boolean gameMatches = session.gameKey().equalsIgnoreCase(region.gameKey())
                     || "arcade".equalsIgnoreCase(session.gameKey()) && "arcadeparty".equalsIgnoreCase(region.gameKey());
-            if (session.isActive() && gameMatches
+            if (session.isActive() && gameMatches && session.ownsRegion(region)
                     && (room != null ? room.roomId.equals(session.roomId())
                             : session.roomId() == null)) {
                 return session;

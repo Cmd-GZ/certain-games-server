@@ -1,11 +1,12 @@
 package com.cloudwalk;
 
+import com.hub.session.GameMenu;
 import com.hub.util.Chat;
+import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
-import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
@@ -14,12 +15,14 @@ import java.util.List;
 import java.util.Map;
 
 /** 选择难度的 27 格菜单。 */
-public class DifficultyMenu implements InventoryHolder {
+public class DifficultyMenu implements GameMenu {
 
     private final Map<Integer, CloudWalkSettings.Difficulty> slots = new HashMap<>();
     private final Inventory inventory;
+    private final CloudWalkManager manager;
 
     public DifficultyMenu(CloudWalkManager manager, Player player) {
+        this.manager = manager;
         this.inventory = Bukkit.createInventory(this, 27, Chat.color("&8云中漫步 · 选择难度"));
 
         List<CloudWalkSettings.Difficulty> difficulties = manager.difficulties();
@@ -43,8 +46,21 @@ public class DifficultyMenu implements InventoryHolder {
         }
     }
 
-    public CloudWalkSettings.Difficulty difficultyAt(int slot) {
-        return slots.get(slot);
+    @Override
+    public void onClick(InventoryClickEvent event) {
+        if (event.getClickedInventory() != inventory || !(event.getWhoClicked() instanceof Player player)) {
+            return;
+        }
+        CloudWalkSettings.Difficulty difficulty = slots.get(event.getRawSlot());
+        if (difficulty == null) {
+            return;
+        }
+        player.closeInventory();
+        if (!difficulty.enabled) {
+            Chat.send(player, "&c这个难度还没有开放。");
+            return;
+        }
+        manager.join(player, difficulty);
     }
 
     @Override

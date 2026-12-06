@@ -3,9 +3,18 @@ package com.archery;
 import com.hub.api.GameTitles;
 import com.hub.api.HubAPI;
 import com.hub.data.PlayerStats;
+import com.hub.diagnostics.Failures;
+import com.hub.region.ArenaRegion;
+import com.hub.region.RegionRegistry;
+import com.hub.region.Regions;
+import com.hub.session.EndReason;
+import com.hub.session.GameSession;
+import com.hub.session.SessionState;
 import com.hub.util.Chat;
 import com.hub.voice.VoiceChat;
+import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.Location;
@@ -29,7 +38,11 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.Interaction;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.TextDisplay;
+import org.bukkit.event.Event;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
@@ -57,7 +70,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /** 箭术大师主逻辑：难度、区域编辑、开局、靶子、箭矢命中、结算、排行榜。 */
 public class ArcheryManager {
 
-    private static final String NAMESPACE = "archery";
+    static final String NAMESPACE = "archery";
     /** 上报给 HubCore / LobbyToys 的显示名。 */
     private static final String GAME_NAME = "箭术大师";
     private static final int TICK_PERIOD = 1;
@@ -109,6 +122,8 @@ public class ArcheryManager {
     private BukkitTask maintenanceTask;
     private long lastTickErrorLog;
 
+    private ArcheryVenueSession venue;
+
     public ArcheryManager(ArcheryPlugin plugin) {
         this.plugin = plugin;
         this.bowKey = new NamespacedKey(plugin, "archery_bow");
@@ -131,6 +146,10 @@ public class ArcheryManager {
         }
         migrateLegacyRecords();
         loadLeaderboards();
+        if (venue == null) {
+            venue = new ArcheryVenueSession(this);
+        }
+        publishRegions();
 
         if (tickTask == null) {
             tickTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, TICK_PERIOD);
@@ -162,40 +181,68 @@ public class ArcheryManager {
     }
 
     public void onDisable() {
-        for (UUID id : new ArrayList<>(edits.keySet())) {
-            Player p = Bukkit.getPlayer(id);
-            if (p != null) {
-                exitEdit(p, true, false);
-            } else {
-                edits.remove(id);
-                awaitingScore.remove(id);
-                awaitingParams.remove(id);
-            }
+        closeEdits(EndReason.ADMIN_STOP, false);
+        for (ArcherySession session : new ArrayList<>(sessions.values())) {
+            session.complete(Bukkit.getPlayer(session.playerId), EndReason.ADMIN_STOP, "服务器关闭", false, true);
         }
-        for (ArcherySession s : new ArrayList<>(sessions.values())) {
-            Player p = Bukkit.getPlayer(s.playerId);
-            finish(p, s, "服务器关闭", false, true);
+        if (venue != null) {
+            venue.end(EndReason.ADMIN_STOP);
+            venue = null;
         }
         purgeAll(false);
     }
 
     public void reload() {
-        for (UUID id : new ArrayList<>(edits.keySet())) {
-            Player p = Bukkit.getPlayer(id);
-            if (p != null) {
-                exitEdit(p, true, true);
-            } else {
-                edits.remove(id);
-                awaitingScore.remove(id);
-                awaitingParams.remove(id);
-            }
-        }
-        for (ArcherySession s : new ArrayList<>(sessions.values())) {
-            Player p = Bukkit.getPlayer(s.playerId);
-            finish(p, s, "重载", true, true);
+        closeEdits(EndReason.ADMIN_STOP, true);
+        for (ArcherySession session : new ArrayList<>(sessions.values())) {
+            session.complete(Bukkit.getPlayer(session.playerId), EndReason.ADMIN_STOP, "重载", true, true);
         }
         plugin.reloadConfig();
         load();
+    }
+
+    private void closeEdits(EndReason reason, boolean message) {
+        for (EditSession edit : new ArrayList<>(edits.values())) {
+            edit.showExit = message;
+            edit.end(reason);
+        }
+    }
+
+    private void publishRegions() {
+        // 难度可以复用同一片靶场。重叠的靶区只由公共靶场会话声明一次。
+        List<ArenaRegion> bounds = new ArrayList<>();
+        if (start != null) {
+            bounds.add(ArenaRegion.box(NAMESPACE, "", start.getBlock().getLocation(),
+                    start.getBlock().getLocation().add(0.99, 1.99, 0.99)));
+        }
+        for (ArcherySettings.Difficulty difficulty : settings.difficulties) {
+            if (!difficulty.enabled) {
+                continue;
+            }
+            for (TargetRegion target : difficulty.regions) {
+                ArenaRegion box = new ArenaRegion(NAMESPACE, "", target.world().getName(),
+                        target.minX(), target.minY(), target.minZ(), target.maxX(), target.maxY(), target.maxZ());
+                for (int i = 0; i < bounds.size();) {
+                    ArenaRegion other = bounds.get(i);
+                    if (box.intersects(other)) {
+                        box = new ArenaRegion(NAMESPACE, "", box.world(),
+                                Math.min(box.x1(), other.x1()), Math.min(box.y1(), other.y1()), Math.min(box.z1(), other.z1()),
+                                Math.max(box.x2(), other.x2()), Math.max(box.y2(), other.y2()), Math.max(box.z2(), other.z2()));
+                        bounds.remove(i);
+                        i = 0;
+                    } else {
+                        i++;
+                    }
+                }
+                bounds.add(box);
+            }
+        }
+        Regions.begin(NAMESPACE);
+        for (int i = 0; i < bounds.size(); i++) {
+            ArenaRegion box = bounds.get(i);
+            RegionRegistry.register(new ArenaRegion(NAMESPACE, "靶场-" + (i + 1), box.world(),
+                    box.x1(), box.y1(), box.z1(), box.x2(), box.y2(), box.z2()));
+        }
     }
 
     public List<ArcherySettings.Difficulty> difficulties() {
@@ -265,6 +312,7 @@ public class ArcheryManager {
         }
         plugin.getConfig().set("difficulties." + difficulty.id + ".regions", list);
         plugin.saveConfig();
+        publishRegions();
     }
 
     // ---------- 开局 / 结束 ----------
@@ -310,31 +358,42 @@ public class ArcheryManager {
         }
 
         World playWorld = start != null ? start.getWorld() : p.getWorld();
-        SavedInventory inventory = new SavedInventory(p);
-        if (p.isInsideVehicle()) {
-            p.leaveVehicle();
-        }
-        p.removePotionEffect(PotionEffectType.LEVITATION);
-        p.removePotionEffect(PotionEffectType.SLOW_FALLING);
-        p.setFlying(false);
-        p.setFallDistance(0f);
-        p.setVelocity(new Vector(0, 0, 0));
-
-        if (start != null && !p.teleport(start)) {
-            Chat.send(p, "&c传送到射击位失败，请稍后再试。");
+        ArcherySession session = new ArcherySession(this, id, p.getName(), playWorld, difficulty,
+                new SavedInventory(p), settings.gameSeconds * 20);
+        if (!session.join(p)) {
+            session.end(EndReason.ABORT);
+            Chat.send(p, "&c你正在其它游戏中，先退出再来。");
             return;
         }
-        p.getInventory().clear();
-        p.getInventory().setItem(0, createBow());
-        p.getInventory().setItem(1, createArrow());
-
-        ArcherySession session = new ArcherySession(id, p.getName(), playWorld, difficulty,
-                inventory, settings.gameSeconds * 20);
-        sessions.put(id, session);
-        HubAPI.setPlaying(id, GAME_NAME);
-        VoiceChat.joinHub(id); // 箭术大师整局与主城共用公共语音组
-        resetScale(p);
-        fillTargets(session);
+        try {
+            if (p.isInsideVehicle()) {
+                p.leaveVehicle();
+            }
+            p.removePotionEffect(PotionEffectType.LEVITATION);
+            p.removePotionEffect(PotionEffectType.SLOW_FALLING);
+            p.setFlying(false);
+            p.setFallDistance(0f);
+            p.setVelocity(new Vector(0, 0, 0));
+            if (start != null && !p.teleport(start)) {
+                session.end(EndReason.ABORT);
+                Chat.send(p, "&c传送到射击位失败，请稍后再试。");
+                return;
+            }
+            sessions.put(id, session);
+            p.getInventory().clear();
+            p.getInventory().setItem(0, createBow());
+            p.getInventory().setItem(1, createArrow());
+            HubAPI.setPlaying(id, GAME_NAME);
+            VoiceChat.joinHub(id);
+            resetScale(p);
+            session.start();
+            fillTargets(session);
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn(NAMESPACE + ".开局", ex);
+            session.end(EndReason.ERROR);
+            Chat.send(p, "&c箭术大师开局失败，请稍后再试。");
+            return;
+        }
 
         Chat.title(p, "&6&l箭术大师 · " + difficulty.color + difficulty.name,
                 "&f" + settings.gameSeconds + " 秒内射中更多靶子！", 2);
@@ -346,34 +405,25 @@ public class ArcheryManager {
     }
 
     public void leave(Player p) {
-        stop(p, "主动退出", true, true);
+        stop(p, EndReason.PLAYER_QUIT, "主动退出");
     }
 
     public void exitForLobby(Player p) {
-        stop(p, "回主城", true, true);
+        stop(p, EndReason.PLAYER_QUIT, "回主城");
+        exitEdit(p, false);
     }
 
-    public void stop(Player p, String reason, boolean record, boolean restoreInventory) {
-        if (p == null) {
-            return;
-        }
+    private void stop(Player p, EndReason reason, String message) {
         ArcherySession session = sessions.get(p.getUniqueId());
         if (session != null) {
-            finish(p, session, reason, record, restoreInventory);
+            session.complete(p, reason, message, true, true);
         }
     }
 
-    public boolean isPlaying(UUID id) {
-        return sessions.containsKey(id);
-    }
-
-    private void finish(Player p, ArcherySession s, String reason,
-                        boolean record, boolean restoreInventory) {
-        if (s.finished) {
+    void finishRound(Player p, ArcherySession s, String reason, boolean record, boolean restoreInventory) {
+        if (!sessions.remove(s.playerId, s)) {
             return;
         }
-        s.finished = true;
-        sessions.remove(s.playerId);
         HubAPI.clearGame(s.playerId);
         clearTargets(s);
         clearArrows(s);
@@ -531,26 +581,26 @@ public class ArcheryManager {
 
     private void tickSessions() {
         for (ArcherySession s : new ArrayList<>(sessions.values())) {
-            if (s.finished) {
+            if (s.state() != SessionState.RUNNING) {
                 continue;
             }
             Player p = Bukkit.getPlayer(s.playerId);
             if (p == null || !p.isOnline()) {
-                finish(null, s, "下线", true, false);
+                s.complete(null, EndReason.PLAYER_QUIT, "下线", true, false);
                 continue;
             }
             if (!p.getWorld().equals(s.world)) {
-                finish(p, s, "离开区域", true, true);
+                s.complete(p, EndReason.PLAYER_QUIT, "离开区域", true, true);
                 continue;
             }
             if (p.isFlying() || p.isGliding()) {
-                finish(p, s, "使用了飞行", true, true);
+                s.complete(p, EndReason.ABORT, "使用了飞行", true, true);
                 continue;
             }
 
             s.ticksLeft--;
             if (s.ticksLeft <= 0) {
-                finish(p, s, "时间到", true, true);
+                s.complete(p, EndReason.ROUND_END, "时间到", true, true);
                 continue;
             }
             s.tickCounter++;
@@ -688,7 +738,7 @@ public class ArcheryManager {
 
     private boolean spawnTarget(ArcherySession s, TargetRegion region) {
         ArcherySettings.TargetGen gen = s.difficulty.gen;
-        if (s.finished || s.targets.size() >= gen.safetyMax) {
+        if (s.state() != SessionState.RUNNING || s.targets.size() >= gen.safetyMax) {
             return false;
         }
 
@@ -826,7 +876,7 @@ public class ArcheryManager {
         UUID id = s.playerId;
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             ArcherySession current = sessions.get(id);
-            if (current != null && !current.finished
+            if (current != null && current.state() == SessionState.RUNNING
                     && countInRegion(current, region) < region.count()
                     && current.targets.size() < current.difficulty.gen.safetyMax) {
                 spawnTarget(current, region);
@@ -838,7 +888,7 @@ public class ArcheryManager {
 
     public void onArrowLaunched(Player p, Arrow arrow) {
         ArcherySession s = sessions.get(p.getUniqueId());
-        if (s == null || s.finished) {
+        if (s == null || s.state() != SessionState.RUNNING) {
             return;
         }
         arrow.setPickupStatus(AbstractArrow.PickupStatus.DISALLOWED);
@@ -846,23 +896,10 @@ public class ArcheryManager {
         s.arrows.put(arrow.getUniqueId(), new ArcherySession.ArrowTrack(arrow.getLocation().clone()));
     }
 
-    public boolean ownsArrow(Arrow arrow) {
-        for (ArcherySession s : sessions.values()) {
-            if (s.arrows.containsKey(arrow.getUniqueId())) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /** 箭命中方块/实体后立刻移除；靶子命中由每 tick 的扫掠检测负责。 */
-    public void onArrowHit(Arrow arrow) {
-        UUID arrowId = arrow.getUniqueId();
-        for (ArcherySession s : sessions.values()) {
-            if (s.arrows.remove(arrowId) != null) {
-                arrow.remove();
-                return;
-            }
+    void onArrowHit(ArcherySession session, Arrow arrow) {
+        if (session.arrows.remove(arrow.getUniqueId()) != null) {
+            arrow.remove();
         }
     }
 
@@ -1067,9 +1104,14 @@ public class ArcheryManager {
             Chat.send(p, "&c你正在其它游戏中，先退出再来。");
             return;
         }
-        SavedInventory inventory = new SavedInventory(p);
-        EditSession edit = new EditSession(inventory, difficulty, new ArrayList<>(difficulty.regions));
+        EditSession edit = new EditSession(p, difficulty);
+        if (!edit.join(p)) {
+            edit.end(EndReason.ABORT);
+            Chat.send(p, "&c你正在其它游戏中，先退出再来。");
+            return;
+        }
         edits.put(id, edit);
+        edit.enterEditing();
 
         p.getInventory().clear();
         p.getInventory().setItem(0, createEditStick());
@@ -1085,36 +1127,12 @@ public class ArcheryManager {
         Chat.send(p, "&7当前 &f" + difficulty.name + " &7难度已加载 &f" + edit.working.size() + " &7个区域。");
     }
 
-    public void exitEdit(Player p, boolean restoreInventory, boolean message) {
-        if (p == null) {
-            return;
+    public void exitEdit(Player p, boolean message) {
+        EditSession edit = edits.get(p.getUniqueId());
+        if (edit != null) {
+            edit.showExit = message;
+            edit.end(EndReason.PLAYER_QUIT);
         }
-        UUID id = p.getUniqueId();
-        awaitingScore.remove(id);
-        awaitingParams.remove(id);
-        EditSession edit = edits.remove(id);
-        if (edit == null) {
-            return;
-        }
-        if (restoreInventory && p.isOnline()) {
-            edit.inventory.apply(p);
-        }
-        if (message && p.isOnline()) {
-            Chat.actionBar(p, "");
-            Chat.send(p, "&a已退出箭术大师编辑模式。");
-        }
-    }
-
-    public boolean isEditing(UUID id) {
-        return edits.containsKey(id);
-    }
-
-    public boolean isAwaitingScore(UUID id) {
-        return awaitingScore.contains(id);
-    }
-
-    public boolean isAwaitingParams(UUID id) {
-        return awaitingParams.contains(id);
     }
 
     public boolean isEditItem(ItemStack item) {
@@ -1207,7 +1225,7 @@ public class ArcheryManager {
 
         if (isEditExit(item)) {
             boolean dirty = edit.dirty;
-            exitEdit(p, true, true);
+            exitEdit(p, true);
             if (dirty) {
                 Chat.send(p, "&7未保存的修改已丢弃。");
             }
@@ -1531,6 +1549,7 @@ public class ArcheryManager {
         cfg.set("start.yaw", (double) settings.startYaw);
         cfg.set("start.pitch", (double) settings.startPitch);
         plugin.saveConfig();
+        publishRegions();
     }
 
     public List<String> difficultyInfo() {
@@ -2065,7 +2084,8 @@ public class ArcheryManager {
         }
     }
 
-    private static final class EditSession {
+    private final class EditSession extends GameSession {
+        final UUID playerId;
         final SavedInventory inventory;
         final ArcherySettings.Difficulty difficulty;
         final List<TargetRegion> working;
@@ -2076,12 +2096,82 @@ public class ArcheryManager {
         int pendingBaseScore;
         TargetAxis pendingAxis = TargetAxis.X;
         boolean dirty;
+        boolean showExit;
 
-        EditSession(SavedInventory inventory, ArcherySettings.Difficulty difficulty,
-                    List<TargetRegion> working) {
-            this.inventory = inventory;
+        EditSession(Player p, ArcherySettings.Difficulty difficulty) {
+            super(NAMESPACE, "编辑-" + difficulty.id, null, null);
+            playerId = p.getUniqueId();
+            inventory = new SavedInventory(p);
             this.difficulty = difficulty;
-            this.working = working;
+            working = new ArrayList<>(difficulty.regions);
+            enterWaiting();
+        }
+
+        void enterEditing() {
+            enterRunning();
+        }
+
+        @Override
+        protected boolean ownsRegion(ArenaRegion region) {
+            return false;
+        }
+
+        @Override
+        protected void onStart() {
+        }
+
+        @Override
+        protected void onEnd(EndReason reason) {
+            if (!edits.remove(playerId, this)) {
+                return;
+            }
+            awaitingScore.remove(playerId);
+            awaitingParams.remove(playerId);
+            Player p = Bukkit.getPlayer(playerId);
+            if (p != null && p.isOnline()) {
+                inventory.apply(p);
+                if (showExit) {
+                    Chat.actionBar(p, "");
+                    Chat.send(p, "&a已退出箭术大师编辑模式。");
+                }
+            }
+        }
+
+        @Override
+        protected void onPlayerQuit(Player player) {
+            end(EndReason.PLAYER_QUIT);
+        }
+
+        @Override
+        protected void onPlayerInteract(PlayerInteractEvent event) {
+            ItemStack item = event.getItem();
+            if (isEditItem(item)) {
+                event.setCancelled(true);
+                if (event.getHand() != EquipmentSlot.OFF_HAND) {
+                    handleEditInteract(event.getPlayer(), item, event.getAction(), event.getClickedBlock());
+                }
+            }
+        }
+
+        @Override
+        protected void onPlayerDropItem(PlayerDropItemEvent event) {
+            if (isEditItem(event.getItemDrop().getItemStack())) {
+                event.setCancelled(true);
+            }
+        }
+
+        @Override
+        protected void onGameEvent(Event event) {
+            if (event instanceof AsyncChatEvent chat && !chat.isCancelled()
+                    && (awaitingScore.contains(playerId) || awaitingParams.contains(playerId))) {
+                String text = PlainTextComponentSerializer.plainText().serialize(chat.message());
+                chat.setCancelled(true);
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (edits.get(playerId) == this && !handleScoreInput(chat.getPlayer(), text)) {
+                        handleParamsInput(chat.getPlayer(), text);
+                    }
+                });
+            }
         }
     }
 }

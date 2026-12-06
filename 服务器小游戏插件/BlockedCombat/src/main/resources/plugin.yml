@@ -9,6 +9,7 @@ softdepend: [GameWorlds]
 # ===== 给主城插件（HubCore）的标记：自动登记到 tab / 播报 =====
 minigame-game: true
 minigame:
+  contract: 1
   key: blockedcombat
   name: 惊天矿工团
   icon: IRON_PICKAXE

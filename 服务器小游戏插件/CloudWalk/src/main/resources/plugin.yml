@@ -6,6 +6,15 @@ description: 云中漫步：主城随时可玩的无尽跑酷
 depend: [MiniGameLib]
 # PlayerTitles：启用时建好头衔定义、达成条件时发头衔；放在 softdepend 保证它先启用
 softdepend: [PlayerTitles]
+
+minigame-game: true
+minigame:
+  key: cloudwalk
+  contract: 1
+  name: 云中漫步
+  icon: WHITE_WOOL
+  color: 'b'
+
 commands:
   cloudwalk:
     description: 云中漫步跑酷

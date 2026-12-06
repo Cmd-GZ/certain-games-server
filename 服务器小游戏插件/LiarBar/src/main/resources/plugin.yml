@@ -9,6 +9,7 @@ softdepend: [GameWorlds]
 
 minigame-game: true
 minigame:
+  contract: 1
   key: liarbar
   name: 骗子酒馆
   icon: BELL

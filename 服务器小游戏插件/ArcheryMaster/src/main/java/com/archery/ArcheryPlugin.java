@@ -21,7 +21,6 @@ public class ArcheryPlugin extends JavaPlugin {
             pluginCommand.setExecutor(command);
             pluginCommand.setTabCompleter(command);
         }
-        getServer().getPluginManager().registerEvents(new ArcheryListener(this), this);
         HubAPI.registerLobbyHandler(manager::exitForLobby);
 
         getLogger().info("ArcheryMaster 箭术大师已启用，/archery help 查看帮助。");

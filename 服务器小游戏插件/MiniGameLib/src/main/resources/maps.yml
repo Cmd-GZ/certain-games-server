@@ -3,9 +3,11 @@ maps:
     snakeparty_mini_game:
       entry:
         template: mini_games
-        x: 258.0
-        y: 34
-        z: 296
+        x: 263.41
+        y: 34.0
+        z: 294.77
+        yaw: 86.1
+        pitch: 16.1
       worlds:
       - template: mini_games
         rules:
@@ -16,20 +18,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 蛇行派对
-          x1: 198.5
-          y1: 34
-          z1: 236.5
-          x2: 318.5
-          y2: 58
-          z2: 356.5
+          x1: 156.5
+          y1: -30.0
+          z1: 194.5
+          x2: 360.5
+          y2: 98.0
+          z2: 398.5
           game: snakeparty
   animalslaughter:
     animalslaughter_mini_game:
       entry:
         template: mini_games
-        x: 12.0
-        y: 50
-        z: 302
+        x: 12.53
+        y: 50.0
+        z: 301.42
+        yaw: 90.0
+        pitch: -1.4
       worlds:
       - template: mini_games
         rules:
@@ -40,20 +44,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 动物屠宰
-          x1: -7.5
-          y1: 50
-          z1: 281.5
-          x2: 32.5
-          y2: 74
-          z2: 321.5
+          x1: -22.5
+          y1: 30.0
+          z1: 269.5
+          x2: 45.5
+          y2: 70.0
+          z2: 337.5
           game: animalslaughter
   anvilbattle:
     anvilbattle_mini_game:
       entry:
         template: mini_games
-        x: 614.0
-        y: 58
-        z: -179.5
+        x: 611.37
+        y: 110.0
+        z: -180.42
+        yaw: 90.4
+        pitch: 90.0
       worlds:
       - template: mini_games
         rules:
@@ -64,20 +70,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 铁砧掘战
-          x1: 578.7
-          y1: 58
+          x1: 578.67
+          y1: 58.0
           z1: -214.7
-          x2: 648.7
-          y2: 104.6
+          x2: 648.67
+          y2: 110.0
           z2: -144.3
           game: anvilbattle
   firejumper:
     firejumper_mini_game:
       entry:
         template: mini_games
-        x: 633.0
-        y: 78
-        z: 582.5
+        x: 634.14
+        y: 78.0
+        z: 577.7
+        yaw: 3.75
+        pitch: -2.85
       worlds:
       - template: mini_games
         rules:
@@ -88,15 +96,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 跃火者
-          x1: 624
-          y1: 78
-          z1: 573
-          x2: 642
-          y2: 78
-          z2: 592
+          x1: 624.0
+          y1: 78.0
+          z1: 573.0
+          x2: 642.0
+          y2: 78.0
+          z2: 592.0
           game: firejumper
   tntbattle:
     双岛:
+      entry:
+        template: tntbt_twins
+        x: 261.48
+        y: 89.0
+        z: 30.28
+        yaw: -177.9
+        pitch: 84.0
       worlds:
       - template: tntbt_twins
         rules:
@@ -107,19 +122,21 @@ maps:
           fixed-time: 6000
         regions:
         - name: 双岛
-          x1: 191
-          y1: 57
-          z1: -32
-          x2: 334
-          y2: 57
-          z2: 101
+          x1: 191.0
+          y1: 29.0
+          z1: -32.0
+          x2: 334.0
+          y2: 89.0
+          z2: 101.0
           game: tntbattle
     废墟:
       entry:
         template: tntbt_ruins
-        x: 113.0
-        y: 174
-        z: 120.5
+        x: 116.67
+        y: 196.0
+        z: 123.48
+        yaw: -87.0
+        pitch: 90.0
       worlds:
       - template: tntbt_ruins
         rules:
@@ -130,20 +147,47 @@ maps:
           fixed-time: 6000
         regions:
         - name: 废墟
-          x1: 8
-          y1: 174
-          z1: 7
-          x2: 218
-          y2: 174
-          z2: 234
+          x1: 8.0
+          y1: 167.0
+          z1: 7.0
+          x2: 218.0
+          y2: 196.0
+          z2: 234.0
+          game: tntbattle
+    云间接舷战:
+      entry:
+        template: tntbt_ruins
+        x: 116.71
+        y: 44.0
+        z: 1874.91
+        yaw: 1.2
+        pitch: 0.75
+      worlds:
+      - template: tntbt_ruins
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 云间接舷战
+          x1: -15.0
+          y1: 38.0
+          z1: 1796.0
+          x2: 227.0
+          y2: 75.0
+          z2: 2130.0
           game: tntbattle
   murdermystery:
     圣诞工厂:
       entry:
         template: mm_xft
-        x: -2.5
-        y: 67
-        z: 0
+        x: 6.0928379615680655
+        y: 80.0625
+        z: -34.00025676214476
+        yaw: 0.47436523
+        pitch: 1.5493054
       worlds:
       - template: mm_xft
         rules:
@@ -154,42 +198,21 @@ maps:
           fixed-time: 6000
         regions:
         - name: 圣诞工厂
-          x1: -80.7
-          y1: 67.3
-          z1: -59.7
-          x2: 75.5
-          y2: 151
-          z2: 60.0
-          game: murdermystery
-    ship:
-      entry:
-        template: mm_ship
-        x: 146.5
-        y: 73
-        z: -158.5
-      worlds:
-      - template: mm_ship
-        rules:
-          pvp: false
-          difficulty: NORMAL
-          mob-spawning: false
-          keep-inventory: false
-          fixed-time: 6000
-        regions:
-        - name: ship
-          x1: 110.2
-          y1: 72.6
-          z1: -269.0
-          x2: 182.7
-          y2: 133.3
-          z2: -47.7
+          x1: -80.73333694958554
+          y1: 67.31532810995546
+          z1: -59.71663437262276
+          x2: 75.5141526847035
+          y2: 151.0
+          z2: 60.02162039808419
           game: murdermystery
     档案室顶层:
       entry:
         template: mm_arch
-        x: 490.0
-        y: 44
-        z: -182
+        x: 516.5517081175293
+        y: 61.02963328927165
+        z: -194.61134422016406
+        yaw: 93.449715
+        pitch: 2.5499861
       worlds:
       - template: mm_arch
         rules:
@@ -200,19 +223,21 @@ maps:
           fixed-time: 6000
         regions:
         - name: 档案室顶层
-          x1: 402.3
-          y1: 44.1
-          z1: -261.2
-          x2: 577.5
-          y2: 104.5
-          z2: -103.1
+          x1: 402.2516937583606
+          y1: 44.14673014067046
+          z1: -261.2131205108125
+          x2: 577.5144190305833
+          y2: 104.4776214555625
+          z2: -103.13860162580373
           game: murdermystery
     别墅:
       entry:
         template: mm_villa
-        x: -143.49
+        x: -143.48654748210012
         y: 136.0
-        z: 312.5
+        z: 312.4996786520379
+        yaw: -89.39943
+        pitch: 90.0
       worlds:
       - template: mm_villa
         rules:
@@ -223,20 +248,47 @@ maps:
           fixed-time: 6000
         regions:
         - name: 别墅
-          x1: -114.0
-          y1: 120.9
-          z1: 218.6
-          x2: 33.4
-          y2: 163.7
-          z2: 352.3
+          x1: -143.48654748210012
+          y1: 120.94124041565539
+          z1: 218.6339397766463
+          x2: 33.3937696987787
+          y2: 163.69191599886946
+          z2: 352.30349905712393
+          game: murdermystery
+    恐怖游轮:
+      entry:
+        template: mm_ship
+        x: 148.65799530790676
+        y: 110.0625
+        z: -126.50370733991855
+        yaw: 4.2005267
+        pitch: 52.049698
+      worlds:
+      - template: mm_ship
+        rules:
+          pvp: false
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 恐怖游轮
+          x1: 110.16584318068521
+          y1: 72.59810777110559
+          z1: -269.01496413523563
+          x2: 182.6900356147437
+          y2: 133.34244148081166
+          z2: -47.66768842702429
           game: murdermystery
   landclaim:
     landclaim_mini_game:
       entry:
         template: mini_games
-        x: 20.0
-        y: -14
-        z: -207
+        x: 20.43
+        y: -13.0
+        z: -206.45
+        yaw: -90.17
+        pitch: -5.25
       worlds:
       - template: mini_games
         rules:
@@ -247,22 +299,24 @@ maps:
           fixed-time: 6000
         regions:
         - name: 占地风云1
-          x1: 10
-          y1: -14
-          z1: -217
-          x2: 30
-          y2: 10
-          z2: -197
+          x1: 2.5
+          y1: -24.0
+          z1: -224.5
+          x2: 38.5
+          y2: -3.0
+          z2: -188.5
           game: landclaim
   hotpotato:
     群系:
       entry:
-        template: mini_games
-        x: 4011.66
+        template: hp
+        x: 11.664804884866
         y: 4.0
-        z: -80.48
+        z: -80.47624416786132
+        yaw: -58.88916
+        pitch: -0.99337065
       worlds:
-      - template: mini_games
+      - template: hp
         rules:
           pvp: false
           difficulty: NORMAL
@@ -271,20 +325,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 群系
-          x1: 3991.4
-          y1: 2.1
-          z1: -96.5
-          x2: 4030.8
-          y2: 29
-          z2: -56.5
+          x1: -8.55
+          y1: 2.1451278738363357
+          z1: -96.54161088242559
+          x2: 30.835196613287096
+          y2: 29.0
+          z2: -56.52
           game: hotpotato
   football:
     足球场:
       entry:
         template: fb
-        x: 202.0
-        y: -5
-        z: 57
+        x: 202.39112037959652
+        y: -4.0
+        z: 57.52770013697658
+        yaw: 0.021432221
+        pitch: -0.70464975
       worlds:
       - template: fb
         rules:
@@ -295,20 +351,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 足球场
-          x1: 164
-          y1: -5
-          z1: 4
-          x2: 240
-          y2: 13
-          z2: 110
+          x1: 164.0
+          y1: -5.0
+          z1: 2.0
+          x2: 240.0
+          y2: 13.0
+          z2: 112.0
           game: football
   jumpfill:
     jumpfill_mini_game:
       entry:
         template: mini_games
-        x: 22.0
-        y: 0
-        z: 22
+        x: 22.44
+        y: 43.0
+        z: 22.02
+        yaw: 0.75
+        pitch: -3.9
       worlds:
       - template: mini_games
         rules:
@@ -319,20 +377,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 花落水家
-          x1: 18
-          y1: 0
-          z1: 18
-          x2: 26
-          y2: 0
-          z2: 26
+          x1: 16.5
+          y1: 0.0
+          z1: 16.5
+          x2: 28.5
+          y2: 43.0
+          z2: 28.5
           game: jumpfill
   duel:
     重锤:
       entry:
         template: duel_mace
-        x: 17.5
-        y: -1
-        z: 17
+        x: 16.9149398006738
+        y: 1.0
+        z: 17.15286697574819
+        yaw: 85.91168
+        pitch: 11.083602
       worlds:
       - template: duel_mace
         rules:
@@ -343,19 +403,21 @@ maps:
           fixed-time: 6000
         regions:
         - name: 重锤
-          x1: 0.4
-          y1: -1
-          z1: 0.5
-          x2: 34.6
-          y2: 31
-          z2: 33.6
+          x1: 0.3935708285796528
+          y1: -1.0
+          z1: 0.4504337180279882
+          x2: 34.63064076892518
+          y2: 31.0
+          z2: 33.59564287538936
           game: duel
     相扑:
       entry:
         template: duel_sumo
-        x: 26.5
-        y: 57
-        z: -3
+        x: 27.69999998807907
+        y: 63.0
+        z: -3.5784659874791847
+        yaw: 89.71983
+        pitch: 12.117486
       worlds:
       - template: duel_sumo
         rules:
@@ -366,20 +428,72 @@ maps:
           fixed-time: 6000
         regions:
         - name: 相扑
-          x1: 20.2
-          y1: 57
-          z1: -9.6
-          x2: 33.5
-          y2: 63
-          z2: 3.8
+          x1: 20.203075167606467
+          y1: 57.0
+          z1: -9.614526754463132
+          x2: 33.52422797966079
+          y2: 63.0
+          z2: 3.8435799403463866
+          game: duel
+    PotPVP:
+      entry:
+        template: duel_sumo
+        x: -119.87903528909293
+        y: 57.0
+        z: -2.8618723676580147
+        yaw: 3.450409
+        pitch: 9.300023
+      worlds:
+      - template: duel_sumo
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: PotPVP
+          x1: -189.0
+          y1: 56.0
+          z1: -109.0
+          x2: -52.0
+          y2: 64.0
+          z2: 102.0
+          game: duel
+    梅花桩:
+      entry:
+        template: duel_mace
+        x: 303.18304975974445
+        y: -4.0
+        z: 57.44456037795146
+        yaw: -0.4781494
+        pitch: 7.596457
+      worlds:
+      - template: duel_mace
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 梅花桩
+          x1: 277.4659755625031
+          y1: -4.0
+          z1: 14.262632597982337
+          x2: 366.68267207961327
+          y2: 42.910354347000016
+          z2: 105.03832090368905
           game: duel
   grouprace:
     grouprace_mini_game:
       entry:
         template: mini_games
-        x: -265.0
-        y: 28
-        z: -97
+        x: -267.4779195738823
+        y: 16.0
+        z: 24.388315338167455
+        yaw: 179.0976
+        pitch: -2.3999698
       worlds:
       - template: mini_games
         rules:
@@ -390,20 +504,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 群友竞速
-          x1: -283.1
-          y1: 27.7
-          z1: -221.4
-          x2: -247.1
-          y2: 36.0
-          z2: 27.2
+          x1: -283.1351201585111
+          y1: 16.0
+          z1: -221.35938321412198
+          x2: -247.11642118324323
+          y2: 35.97317725016335
+          z2: 27.22338697393727
           game: grouprace
   buildrun:
     红地板:
       entry:
         template: bdr
-        x: -14.74
+        x: -14.738249689485768
         y: 128.0
-        z: -121.28
+        z: -121.27563774557983
+        yaw: 177.58142
+        pitch: 0.40500498
       worlds:
       - template: bdr
         rules:
@@ -414,20 +530,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 红地板
-          x1: -23
-          y1: 127
-          z1: -130
-          x2: -9
-          y2: 146
-          z2: -116
+          x1: -23.0
+          y1: 127.0
+          z1: -130.0
+          x2: -9.0
+          y2: 146.0
+          z2: -116.0
           game: buildrun
   hillking:
     hillking_mini_game:
       entry:
         template: mini_games
-        x: 627.0
-        y: 53
-        z: 307
+        x: 627.27
+        y: 53.0
+        z: 308.0
+        yaw: 0.1
+        pitch: 2.7
       worlds:
       - template: mini_games
         rules:
@@ -438,20 +556,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: 高台之王
-          x1: 620.5
-          y1: 53
-          z1: 300.5
-          x2: 634.5
-          y2: 77
-          z2: 314.5
+          x1: 616.88
+          y1: 46.0
+          z1: 295.74
+          x2: 637.84
+          y2: 60.0
+          z2: 318.99
           game: hillking
   luckypillar:
     虚空:
       entry:
         template: lp
-        x: 79.0
-        y: 102
-        z: 74
+        x: -52.14
+        y: 26.0
+        z: -6.78
+        yaw: 72.54
+        pitch: 14.88
       worlds:
       - template: lp
         rules:
@@ -462,22 +582,24 @@ maps:
           fixed-time: 6000
         regions:
         - name: 虚空
-          x1: 47
-          y1: 101.6
-          z1: 41.8
-          x2: 111
-          y2: 125.6
-          z2: 105.8
+          x1: -252.14
+          y1: -174.0
+          z1: -206.78
+          x2: 147.86
+          y2: 226.0
+          z2: 193.22
           game: luckypillar
   tntrun:
     TNTRUNround:
       entry:
-        template: mini_games
-        x: 8017.6
+        template: tr
+        x: 17.600970668482955
         y: 39.0
-        z: 16.04
+        z: 16.041122650260515
+        yaw: -127.28299
+        pitch: 14.762289
       worlds:
-      - template: mini_games
+      - template: tr
         rules:
           pvp: false
           difficulty: NORMAL
@@ -486,20 +608,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: TNTRUNround
-          x1: 8000.4
-          y1: -1.8
-          z1: 0.8
-          x2: 8034.4
-          y2: 47
-          z2: 34.5
+          x1: 0.4045439324064793
+          y1: -1.7999999523162842
+          z1: 0.768827233617509
+          x2: 34.44557133576979
+          y2: 47.0
+          z2: 34.53498643274898
           game: tntrun
   knockback:
     knockback_mini_game:
       entry:
         template: mini_games
-        x: 267.5
-        y: 30
-        z: -201
+        x: 269.39
+        y: 24.0
+        z: -200.36
+        yaw: -2.2
+        pitch: -7.2
       worlds:
       - template: mini_games
         rules:
@@ -510,22 +634,24 @@ maps:
           fixed-time: 6000
         regions:
         - name: 击退大战
-          x1: 232.7
-          y1: 30.5
-          z1: -238.1
-          x2: 302.1
-          y2: 30.5
+          x1: 232.71
+          y1: 24.0
+          z1: -238.11
+          x2: 302.08
+          y2: 30.52
           z2: -163.7
           game: knockback
   colorparty:
     玻璃:
       entry:
-        template: mini_games
-        x: 12078.0
-        y: 100
-        z: -83
+        template: colorparty
+        x: 79.71696139395146
+        y: 101.0
+        z: -84.4544662649618
+        yaw: -179.78998
+        pitch: -1.5035013
       worlds:
-      - template: mini_games
+      - template: colorparty
         rules:
           pvp: false
           difficulty: NORMAL
@@ -534,12 +660,12 @@ maps:
           fixed-time: 6000
         regions:
         - name: 玻璃
-          x1: 12060
-          y1: 100
-          z1: -101
-          x2: 12096
-          y2: 100
-          z2: -65
+          x1: 60.0
+          y1: 100.0
+          z1: -104.0
+          x2: 96.0
+          y2: 104.0
+          z2: -65.0
           game: colorparty
   oneshot:
     oneshot_mini_game:
@@ -548,6 +674,8 @@ maps:
         x: 260.49
         y: 74.5
         z: 648.93
+        yaw: 178.8
+        pitch: -2.7
       worlds:
       - template: mini_games
         rules:
@@ -558,22 +686,22 @@ maps:
           fixed-time: 6000
         regions:
         - name: OneShot
-          x1: 203
-          y1: 112
-          z1: 566
-          x2: 304
-          y2: 114
-          z2: 642
+          x1: 203.48
+          y1: 71.0
+          z1: 566.54
+          x2: 304.45
+          y2: 114.0
+          z2: 648.93
           game: oneshot
   gtb:
     糖果屋:
       entry:
         template: gtb
-        x: -13.32
-        y: 70.0
-        z: 17.58
-        yaw: 91.8
-        pitch: -3.2
+        x: -17
+        y: 70
+        z: 17
+        yaw: 0
+        pitch: 0
       worlds:
       - template: gtb
         rules:
@@ -588,18 +716,20 @@ maps:
           y1: 69
           z1: 4
           x2: -4
-          y2: 69
+          y2: 70
           z2: 30
           game: gtb
   arrowrain:
     万箭齐发:
       entry:
-        template: mini_games
-        x: 16042.5
+        template: arrowrain
+        x: 42.32
         y: 38.0
-        z: 16.5
+        z: 16.41
+        yaw: -92.25
+        pitch: -1.2
       worlds:
-      - template: mini_games
+      - template: arrowrain
         rules:
           pvp: false
           difficulty: NORMAL
@@ -608,22 +738,152 @@ maps:
           fixed-time: 6000
         regions:
         - name: 万箭齐发
-          x1: 16037
-          y1: 37
-          z1: 11
-          x2: 16057
-          y2: 47
-          z2: 31
+          x1: 37.0
+          y1: 38.0
+          z1: 11.0
+          x2: 57.0
+          y2: 38.0
+          z2: 31.0
           game: arrowrain
   arcadeparty:
     迷你小游戏派对:
       entry:
         template: mini_games
-        x: -262.5
+        x: -261.87
         y: 51.0
-        z: 594.68
+        z: 594.44
+        yaw: -89.2
+        pitch: -10.7
       worlds:
       - template: mini_games
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 铁砧掘战
+          x1: 578.67
+          y1: 58.0
+          z1: -214.7
+          x2: 648.67
+          y2: 110.0
+          z2: -144.3
+          game: anvilbattle
+        - name: 动物屠宰
+          x1: -22.5
+          y1: 30.0
+          z1: 269.5
+          x2: 45.5
+          y2: 70.0
+          z2: 337.5
+          game: animalslaughter
+        - name: 花落水家
+          x1: 16.5
+          y1: 0.0
+          z1: 16.5
+          x2: 28.5
+          y2: 43.0
+          z2: 28.5
+          game: jumpfill
+        - name: 占地风云1
+          x1: 2.5
+          y1: -24.0
+          z1: -224.5
+          x2: 38.5
+          y2: -3.0
+          z2: -188.5
+          game: landclaim
+        - name: 蛇行派对
+          x1: 156.5
+          y1: -30.0
+          z1: 194.5
+          x2: 360.5
+          y2: 98.0
+          z2: 398.5
+          game: snakeparty
+        - name: 高台之王
+          x1: 616.88
+          y1: 46.0
+          z1: 295.74
+          x2: 637.84
+          y2: 60.0
+          z2: 318.99
+          game: hillking
+        - name: 一号场
+          x1: 617.3870763628582
+          y1: 14.96387737922663
+          z1: -10.752421872669693
+          x2: 677.4940476598318
+          y2: 129.0
+          z2: 49.28226115888392
+          game: digtobottom
+        - name: 击退大战
+          x1: 232.71
+          y1: 24.0
+          z1: -238.11
+          x2: 302.08
+          y2: 30.52
+          z2: -163.7
+          game: knockback
+        - name: 群友竞速
+          x1: -283.1351201585111
+          y1: 16.0
+          z1: -221.35938321412198
+          x2: -247.11642118324323
+          y2: 35.97317725016335
+          z2: 27.22338697393727
+          game: grouprace
+        - name: OneShot
+          x1: 203.48
+          y1: 71.0
+          z1: 566.54
+          x2: 304.45
+          y2: 114.0
+          z2: 648.93
+          game: oneshot
+        - name: 跃火者
+          x1: 624.0
+          y1: 78.0
+          z1: 573.0
+          x2: 642.0
+          y2: 78.0
+          z2: 592.0
+          game: firejumper
+        - name: 主场地
+          x1: -263.87
+          y1: 49.0
+          z1: 587.41
+          x2: -247.46
+          y2: 59.0
+          z2: 601.54
+          game: arcadeparty
+        - name: 主场地
+          game: redlight
+          x1: 1.0
+          x2: 41.5
+          y1: 7.0
+          y2: 29.0
+          z1: -502.0
+          z2: -418.31
+        - name: 主场地
+          game: bombard
+          x1: 591.0
+          x2: 639.0
+          y1: 49.0
+          y2: 99.0
+          z1: -513.0
+          z2: -443.0
+        - name: 主场地
+          game: seatgrab
+          x1: 262.0
+          x2: 286.0
+          y1: 17.0
+          y2: 39.0
+          z1: -483.0
+          z2: -460.5
+      - template: hp
         rules:
           pvp: false
           difficulty: NORMAL
@@ -631,133 +891,87 @@ maps:
           keep-inventory: false
           fixed-time: 6000
         regions:
-        - name: 蛇行派对
-          x1: 198.5
-          y1: 34
-          z1: 236.5
-          x2: 318.5
-          y2: 58
-          z2: 356.5
-          game: snakeparty
-        - name: 动物屠宰
-          x1: -7.5
-          y1: 50
-          z1: 281.5
-          x2: 32.5
-          y2: 74
-          z2: 321.5
-          game: animalslaughter
-        - name: 铁砧掘战
-          x1: 578.7
-          y1: 58
-          z1: -214.7
-          x2: 648.7
-          y2: 104.6
-          z2: -144.3
-          game: anvilbattle
-        - name: 一号场
-          x1: 627.4
-          y1: 45.0
-          z1: -0.8
-          x2: 667.4
-          y2: 69.0
-          z2: 39.2
-          game: digtobottom
-        - name: 跃火者
-          x1: 624
-          y1: 78
-          z1: 573
-          x2: 642
-          y2: 78
-          z2: 592
-          game: firejumper
-        - name: 占地风云1
-          x1: 10
-          y1: -14
-          z1: -217
-          x2: 30
-          y2: 10
-          z2: -197
-          game: landclaim
         - name: 群系
-          x1: 3991.4
-          y1: 2.1
-          z1: -96.5
-          x2: 4030.8
-          y2: 29
-          z2: -56.5
+          x1: -8.55
+          y1: 2.1451278738363357
+          z1: -96.54161088242559
+          x2: 30.835196613287096
+          y2: 29.0
+          z2: -56.52
           game: hotpotato
-        - name: 花落水家
-          x1: 18
-          y1: 0
-          z1: 18
-          x2: 26
-          y2: 0
-          z2: 26
-          game: jumpfill
-        - name: 群友竞速
-          x1: -283.1
-          y1: 27.7
-          z1: -221.4
-          x2: -247.1
-          y2: 36.0
-          z2: 27.2
-          game: grouprace
-        - name: 高台之王
-          x1: 620.5
-          y1: 53
-          z1: 300.5
-          x2: 634.5
-          y2: 77
-          z2: 314.5
-          game: hillking
-        - name: TNTRUNround
-          x1: 8000.4
-          y1: -1.8
-          z1: 0.8
-          x2: 8034.4
-          y2: 47
-          z2: 34.5
-          game: tntrun
-        - name: 击退大战
-          x1: 232.7
-          y1: 30.5
-          z1: -238.1
-          x2: 302.1
-          y2: 30.5
-          z2: -163.7
-          game: knockback
-        - name: 玻璃
-          x1: 12060
-          y1: 100
-          z1: -101
-          x2: 12096
-          y2: 100
-          z2: -65
-          game: colorparty
-        - name: OneShot
-          x1: 203
-          y1: 112
-          z1: 566
-          x2: 304
-          y2: 114
-          z2: 642
-          game: oneshot
+      - template: arrowrain
+        rules:
+          pvp: false
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
         - name: 万箭齐发
-          x1: 16037
-          y1: 37
-          z1: 11
-          x2: 16057
-          y2: 47
-          z2: 31
+          x1: 37.0
+          y1: 38.0
+          z1: 11.0
+          x2: 57.0
+          y2: 38.0
+          z2: 31.0
           game: arrowrain
+      - template: colorparty
+        rules:
+          pvp: false
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 玻璃
+          x1: 60.0
+          y1: 100.0
+          z1: -104.0
+          x2: 96.0
+          y2: 104.0
+          z2: -65.0
+          game: colorparty
+      - template: tr
+        rules:
+          pvp: false
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: TNTRUNround
+          x1: 0.4045439324064793
+          y1: -1.7999999523162842
+          z1: 0.768827233617509
+          x2: 34.44557133576979
+          y2: 47.0
+          z2: 34.53498643274898
+          game: tntrun
+      - template: ds
+        rules:
+          pvp: true
+          difficulty: HARD
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 1000
+        regions:
+        - name: 死亡交换
+          x1: -512
+          y1: -64
+          z1: -512
+          x2: 512
+          y2: 320
+          z2: 512
+          game: deathswap
   digtobottom:
     一号场:
       entry:
         template: mini_games
-        x: 647.0
-        y: 45
-        z: 19
+        x: 647.4940476598318
+        y: 99.0
+        z: 19.28226115888392
+        yaw: 0.45214844
+        pitch: 7.3500605
       worlds:
       - template: mini_games
         rules:
@@ -768,12 +982,12 @@ maps:
           fixed-time: 6000
         regions:
         - name: 一号场
-          x1: 627.4
-          y1: 45.0
-          z1: -0.8
-          x2: 667.4
-          y2: 69.0
-          z2: 39.2
+          x1: 617.3870763628582
+          y1: 14.96387737922663
+          z1: -10.752421872669693
+          x2: 677.4940476598318
+          y2: 129.0
+          z2: 49.28226115888392
           game: digtobottom
   memoryflip:
     记忆翻牌:
@@ -782,6 +996,8 @@ maps:
         x: -261.1
         y: 70.0
         z: 283.05
+        yaw: 0
+        pitch: 0
       worlds:
       - template: mini_games
         rules:
@@ -792,13 +1008,13 @@ maps:
           fixed-time: 6000
         regions:
         - name: 记忆翻牌
-          x1: -278
-          y1: 67
-          z1: 261
-          x2: -250
-          y2: 78
-          z2: 296
-          game: memoryflip      # 之前漏了这行 → 派对按区域算子游戏时永远看不到 memoryflip
+          x1: -281.0
+          y1: 69.0
+          z1: 263.0
+          x2: -242.0
+          y2: 73.0
+          z2: 302.0
+          game: memoryflip
   holdthefort:
     世界树战场:
       entry:
@@ -824,37 +1040,264 @@ maps:
           z2: 53
   deathswap:
     单人:
-      entry: { template: ds, x: 0.5, y: 151, z: 0.5 }
+      entry:
+        template: ds
+        x: 0.5
+        y: 151
+        z: 0.5
+        yaw: 0
+        pitch: 0
       worlds:
-        - template: ds
-          rules: { pvp: true, difficulty: HARD, mob-spawning: false, keep-inventory: true, fixed-time: 1000 }
-          regions:
-            - { name: 死亡交换, game: deathswap, x1: -512, y1: -64, z1: -512, x2: 512, y2: 320, z2: 512 }
-
+      - template: ds
+        rules:
+          pvp: true
+          difficulty: HARD
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 1000
+        regions:
+        - name: 死亡交换
+          x1: -512
+          y1: -64
+          z1: -512
+          x2: 512
+          y2: 320
+          z2: 512
+          game: deathswap
     团队2队:
-      policy: { deathswap-teams: 2 }
-      entry: { template: ds, x: 0.5, y: 151, z: 0.5 }
+      entry:
+        template: ds
+        x: 0.5
+        y: 151
+        z: 0.5
+        yaw: 0
+        pitch: 0
       worlds:
-        - template: ds
-          rules: { pvp: true, difficulty: HARD, mob-spawning: false, keep-inventory: true, fixed-time: 1000 }
-          regions:
-            - { name: 死亡交换, game: deathswap, x1: -512, y1: -64, z1: -512, x2: 512, y2: 320, z2: 512 }
-
+      - template: ds
+        rules:
+          pvp: true
+          difficulty: HARD
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 1000
+        regions:
+        - name: 死亡交换
+          x1: -512
+          y1: -64
+          z1: -512
+          x2: 512
+          y2: 320
+          z2: 512
+          game: deathswap
+      policy:
+        deathswap-teams: '2'
     团队3队:
-      policy: { deathswap-teams: 3 }
-      entry: { template: ds, x: 0.5, y: 151, z: 0.5 }
+      entry:
+        template: ds
+        x: 0.5
+        y: 151
+        z: 0.5
+        yaw: 0
+        pitch: 0
       worlds:
-        - template: ds
-          rules: { pvp: true, difficulty: HARD, mob-spawning: false, keep-inventory: true, fixed-time: 1000 }
-          regions:
-            - { name: 死亡交换, game: deathswap, x1: -512, y1: -64, z1: -512, x2: 512, y2: 320, z2: 512 }
-
-
+      - template: ds
+        rules:
+          pvp: true
+          difficulty: HARD
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 1000
+        regions:
+        - name: 死亡交换
+          x1: -512
+          y1: -64
+          z1: -512
+          x2: 512
+          y2: 320
+          z2: 512
+          game: deathswap
+      policy:
+        deathswap-teams: '3'
     团队4队:
-      policy: { deathswap-teams: 4 }
-      entry: { template: ds, x: 0.5, y: 151, z: 0.5 }
+      entry:
+        template: ds
+        x: 0.5
+        y: 151
+        z: 0.5
+        yaw: 0
+        pitch: 0
       worlds:
-        - template: ds
-          rules: { pvp: true, difficulty: HARD, mob-spawning: false, keep-inventory: true, fixed-time: 1000 }
-          regions:
-            - { name: 死亡交换, game: deathswap, x1: -512, y1: -64, z1: -512, x2: 512, y2: 320, z2: 512 }
+      - template: ds
+        rules:
+          pvp: true
+          difficulty: HARD
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 1000
+        regions:
+        - name: 死亡交换
+          x1: -512
+          y1: -64
+          z1: -512
+          x2: 512
+          y2: 320
+          z2: 512
+          game: deathswap
+      policy:
+        deathswap-teams: '4'
+  redlight:
+    主场地:
+      entry:
+        template: mini_games
+        x: 21.99
+        y: 17.0
+        z: -419.31
+        yaw: -178.2
+        pitch: -1.05
+      worlds:
+      - template: mini_games
+        rules:
+          pvp: false
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 主场地
+          game: redlight
+          x1: 1.0
+          x2: 41.5
+          y1: 7.0
+          y2: 29.0
+          z1: -502.0
+          z2: -418.31
+  bombard:
+    主场地:
+      entry:
+        template: mini_games
+        x: 615.28
+        y: 60.0
+        z: -486.16
+        yaw: -90.0
+        pitch: -9.6
+      worlds:
+      - template: mini_games
+        rules:
+          pvp: false
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 主场地
+          game: bombard
+          x1: 591.0
+          x2: 639.0
+          y1: 49.0
+          y2: 99.0
+          z1: -513.0
+          z2: -443.0
+  seatgrab:
+    主场地:
+      entry:
+        template: mini_games
+        x: 273.86
+        y: 27.0
+        z: -464.7
+        yaw: -179.1
+        pitch: -1.2
+      worlds:
+      - template: mini_games
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 主场地
+          game: seatgrab
+          x1: 262.0
+          x2: 286.0
+          y1: 17.0
+          y2: 39.0
+          z1: -483.0
+          z2: -460.5
+  dontdoit:
+    森林:
+      entry:
+        x: 7.3
+        y: 30.0
+        z: -135.3
+        yaw: -127.8
+        pitch: 22.0
+        template: ddi
+      worlds:
+      - template: ddi
+        rules:
+          difficulty: NORMAL
+          pvp: false
+          mob-spawning: true
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 森林
+          game: dontdoit
+          x1: 2
+          x2: 43
+          z1: -154
+          z2: -113
+          y1: -64
+          y2: 320
+  superniuma:
+    神庙逃亡:
+      entry:
+        x: 24.77490598029641
+        y: 36.0
+        z: 7.62675398282031
+        pitch: -2.1000888
+        yaw: -89.85099
+        template: sn
+      worlds:
+      - template: sn
+        rules:
+          difficulty: NORMAL
+          pvp: false
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 神庙逃亡
+          game: superniuma
+          x1: -30000000
+          y1: -2048
+          z1: -30000000
+          x2: 30000000
+          y2: 2048
+          z2: 30000000
+  luckybedwars:
+    虚空:
+      entry:
+        x: -44.67255226414757
+        y: 26.0
+        z: -6.234671286924298
+        yaw: -127.47247314453125
+        pitch: 2.9964821338653564
+        template: lbw
+      worlds:
+      - template: lbw
+        rules:
+          difficulty: NORMAL
+          pvp: true
+          mob-spawning: false
+          keep-inventory: false
+          fixed-time: 6000
+        regions:
+        - name: 虚空
+          game: luckybedwars
+          x1: -30000000
+          y1: -2048
+          z1: -30000000
+          x2: 30000000
+          y2: 2048
+          z2: 30000000

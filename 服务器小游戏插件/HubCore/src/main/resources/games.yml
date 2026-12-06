@@ -54,4 +54,6 @@ games:
   superniuma:    { menu-command: "sn menu", join-command: "sn join {room}", start-command: "sn start", stop-command: "sn stop" }
   luckybedwars:  { join-command: "lbw join {arena}", start-command: "lbw start {room}", stop-command: "lbw stop {room}" }
   liarbar:       { menu-command: "liarbar join" }
-  blockedcombat: { join-command: "bc join {arena}", start-command: "bc start {room}", stop-command: "bc stop {room}" }
+  archery:       { requires-plugin: ArcheryMaster, menu-command: "archery" }
+  cloudwalk:     { requires-plugin: CloudWalk, menu-command: "cloudwalk" }
+  blockedcombat: { requires-plugin: BlockedCombat, join-command: "bc join {arena}", start-command: "bc start {room}", stop-command: "bc stop {room}" }

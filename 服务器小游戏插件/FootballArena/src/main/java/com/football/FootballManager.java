@@ -231,10 +231,9 @@ public class FootballManager {
     }
 
     public void saveAll() {
-                    // **未就绪的场地跳过回写**：世界缺失/没加载成功时，内存里的坐标是空的，
-            // 写回去等于把磁盘上的场地坐标抹掉（真实事故：删了 world_tr 后 TntRun 的场地被清空）。
-            // 房间只替换"世界"，坐标仍以这里为准，所以绝不能丢。
-publishRegions();   // 场地可能刚被改过，重新声明（I2）
+        plugin.reloadConfig();
+        publishRegions();
+        // 不回写未就绪的场地，避免世界尚未加载时丢失磁盘上的坐标。
         ConfigurationSection sec = com.hub.world.Worlds.getOrCreate(plugin.getConfig(), "arenas");
         for (Map.Entry<String, FootballArena> e : arenas.entrySet()) {
             if (!e.getValue().isReady()) {
@@ -306,6 +305,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (ball != null) {
             ball.remove();
         }
+        plugin.reloadConfig();
         plugin.getConfig().set("arenas." + name, null);
         joinSigns.remove(name);
         plugin.getConfig().set("join-signs." + name, null);

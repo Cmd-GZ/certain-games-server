@@ -6,6 +6,15 @@ description: 箭术大师：主城随时可玩的限时射箭小游戏
 depend: [MiniGameLib]
 # PlayerTitles：启用时建好称号定义、达标时发称号；放在 softdepend 保证它先启用
 softdepend: [HubCore, PlayerTitles]
+
+minigame-game: true
+minigame:
+  key: archery
+  contract: 1
+  name: 箭术大师
+  icon: BOW
+  color: '6'
+
 commands:
   archery:
     description: 箭术大师射箭小游戏

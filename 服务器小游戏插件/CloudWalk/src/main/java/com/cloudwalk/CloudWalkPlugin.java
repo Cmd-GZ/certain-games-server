@@ -21,7 +21,6 @@ public class CloudWalkPlugin extends JavaPlugin {
             pluginCommand.setExecutor(command);
             pluginCommand.setTabCompleter(command);
         }
-        getServer().getPluginManager().registerEvents(new CloudWalkListener(this), this);
         HubAPI.registerLobbyHandler(manager::exitForLobby);
 
         getLogger().info("CloudWalk 云中漫步已启用，/cloudwalk help 查看帮助。");

@@ -168,13 +168,12 @@ public final class SelfCheck {
         ok("room_pd2 读到自己的世界", GameDelegation.worldFor("game_x") == worldB);
         RoomContext.popRoom();
 
-        // 没上下文的旧路径：退回"最后一次委派"
-        ok("无上下文时退回最后一次委派", GameDelegation.worldFor("game_x") == worldB);
+        ok("无上下文不能读取房间委派", GameDelegation.worldFor("game_x") == null);
 
         // 撤销只影响本房间
         GameDelegation.end("game_x", "room_pd1");
         RoomContext.pushRoom("room_pd1");
-        ok("撤销 room_pd1 后该房间不再有委派（退回兜底）", GameDelegation.worldFor("game_x") == worldB);
+        ok("撤销 room_pd1 后不借用其他房间的委派", GameDelegation.worldFor("game_x") == null);
         RoomContext.popRoom();
 
         RoomContext.pushRoom("room_pd2");
