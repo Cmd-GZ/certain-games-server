@@ -1,49 +1,31 @@
-# MemoryFlip（记忆翻牌）—— 速查卡
+# MemoryFlip（记忆翻牌）
 
-> AI 先读这一段，别先读源码
+> 房间化派对子游戏（`v1.16.0`，key `memoryflip`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
 
-- **一句话职责**：每位玩家一面**竖直翻牌墙**（默认 4×4 = 16 格，必须是偶数），墙上全是物品展示框；开始时全部显示问号地图画，玩家翻两张相同的物品即得 1 分，先翻完全部对子的人获胜；到时间没翻完按已配对数量排名，记录前三名。命令 `/memory`（别名 `/mem`、`/memoryflip`、`/flip`），显示名 `记忆翻牌`。
-- **规则**：
-  - 每个玩家独立一面墙，`rows × cols` 必须是偶数；物品池里的物品**成对**发到墙里，所以每种物品数量必然是偶数。**每局都会重新播种随机，物品组合和牌面位置每局都不一样；物品池种类要大于对数，组合才会明显变化。**
-  - 开局所有展示框显示问号地图画；**左键或右键**点一张框 → 显示该格的物品；再点另一张不同的框 → 延迟 `review-delay-ticks`（默认 20 tick）后校对：
-    - 两个物品相同 → 两个框变成 ✓ 地图画、该玩家 +1 分；
-    - 不同 → 两个框变回问号。
-  - **同一面框在一轮内点第二次不算**（不会触发校对）；已配对（✓）的框不能再点。
-  - 先配完 `totalPairs` 对的人完成；全部玩家都完成或时间到即结算。
-  - **排名**：已完成的按完成用时从短到长排在前；未完成的按已配对数从多到少，再按名字。前三名 +3/+2/+1 积分并记 `firsts/seconds/thirds`（`games.memoryflip`）。
-  - 场内玩家无伤、不能破坏/放置方块、不能丢东西；展示框玩家无法拿走物品；**局内隐藏头顶名字**（防止挡住牌面）。
-  - **局内放宽点展示框的距离**（1.1.6）：开局把玩家的 `minecraft:entity_interaction_range` 设成 `board.touch-distance`（默认 8 格；原版只有 3 格，4×4 墙的上下左右边角经常点不到），离开 / 结算 / 退服 / 关服时还原默认值。
-  - **场地保护不分是否在局内**（1.1.5）：墙、地台、展示框所在格被**任何人**拆/放都会取消；展示框本身挂 `HangingBreakEvent` 拦下（拆支撑方块、爆炸、`/kill` 等都不会让它掉成掉落物）。以前只拦"参赛玩家"的破坏，别人（或边缘玩家）拆掉墙方块，展示框就会整块掉出来。
-- **命令**：`/memory`（别名 `/mem`、`/memoryflip`、`/flip`）
-  - 玩家：`join`、`leave`、`list`、`stats [玩家]`、`help`
-  - OP：**`build [人数]`**（站在场地中心，生成四排相对的翻牌墙 + 地台 + 展示框，人数必须是偶数，会先清掉旧场地）、`setlobby`、`save`、`start`、`stop`、`reload`、`stats reset`
-- **配置**：`server/plugins/MemoryFlip/config.yml`
-  - `min-players` / `max-players` / `game-seconds`（默认 300）/ `countdown-seconds` / `review-delay-ticks`
-  - `board.rows` / `board.cols`（乘积必须偶数）/ `board.spacing`（相邻墙面间距，默认 6）/ `board.touch-distance`（对局中能点多远的展示框，默认 8.0，原版 3.0）/ `board.wall-material` / `board.floor-material`
-  - `board.items`：牌面物品池（会自动成对）
-  - `lobby`（`/memory setlobby` 写）
-- **建场步骤（OP）**：
-  1. 找一块空地的中心站好（朝向随意），执行 `/memory build 16`（不写人数 = `max-players`）。会以你为中心生成**四排相对的翻牌墙**（北/东/南/西各一排，围成一圈，玩家站在圈内朝自己的墙），前面铺地台、站位自动算好。
-  2. 站到场外执行 `/memory setlobby`。
-  3. `/memory list` 应显示「已配置」和翻牌墙数量；`/memory start` 测试。
-  - **人数只能是偶数**（4~32）：奇数会自动减 1 再生成；16 人时四排各 4 面。
-  - **严格对称**：建场以玩家最近的**方块角**为对称中心（偶数宽的墙心都落在方块角上），墙、展示框、地台、站位在**左右镜像、前后镜像、180° 旋转**下完全一致；南/西两排此前相对站位偏 1 格的问题已修。
-  - 间距若填奇数会向上取偶数；多出的两面同时加在相对的两侧（北/南）。
-  - 注意：四排围成一圈，需要足够空旷的场地（默认 16 人、间距 6 时约 40×40 格）。**旧版本建的场地要重新执行 `/memory build`**（`clear` 只清它自己记录过的方块）。
-- **街机派对**：已接入本局池（key `memoryflip`，命令 `memory join` / `memory start`，`max-players: 16`，非多场地）。派对会直接把人拉进来再开局。
-  - **结算不自己回城**（1.1.6）：`join` 时若 `HubAPI.gameOf(id)` 还是「街机派对」就记进 `arcadePartyPlayers`；`endGame` 对这些人只做恢复（名字/模式/血量/触及距离），跳过 `teleportToLobby` 和 `HubAPI.clearGame`，回城与清背包交给派对。以前结算直接 `teleportToLobby`，会向所有插件广播「回大厅」，把刚排进下一局的人踢出派对。日志里出现 `[记忆翻牌] 结算：N 名玩家仍由街机派对接管` 即为生效。
-- **常见坑**：
-  - **`build` 清场**：会删掉上一次 `build` 记录的墙和展示框（只清它记录过的方块），然后重新生成；不要在已建好的建筑里执行。
-  - **展示框被玩家动过**：插件会取消玩家对展示框的点击/破坏；场地方块（墙/地台/框位）现在对**所有人**受保护，拆不掉也放不进（先 `/memory build` 或重启删场）。
-  - **物品池不够**：需要至少 `totalPairs` 种物品，不够时会循环取用（会出现多于两件同物品，仍然能配对）。
-  - **同一格出现两个展示框（1.1.7）**：牌位所在区块没加载时 `framesAt` 找不到框，会被当成"缺框"再补一个，
-    同一格于是有原始空框 + 补出来的框，玩家点到那个空框就是「地图消失、点了没反应」，人数越多越容易遇到。
-    现在 `prepareBoard` 先 `getChunkAt` 强制载入整面墙的牌位，并把同一格多余的框清掉；日志出现
-    「翻牌墙 N 清理了 M 个重复展示框」即命中过这个问题。
-- **验证**：
-  - 在**别的游戏**的等待室右键退出床/开始纸：本插件不应有任何反应、不刷「你不在等待队列或对局中」/「只有管理员可以开始游戏」（右键处理先查 `isInGame`）。
-  1. `/memory list` → 已配置、墙数量正确；`/hub games` 有 **记忆翻牌**。
-  2. `/memory join` 两三个人 → 开始：每人被传到自己的墙前，所有框显示问号。
-  3. 左键/右键点两张不同框：相同 → 变 ✓ 并 +1；不同 → 变回问号；同一张点两次不触发。
-  4. 翻完所有对子 → 播报完成用时；全部完成或时间到 → 前三名带 ★ 播报，`/memory stats` 能查到。
-  5. 派对里抽到记忆翻牌 → 能正常加入、开局、回报名次。
+## 玩法规则
+
+- 每名玩家分到一面竖直翻牌墙（默认 `4×4 = 16` 格，乘积须为偶数），墙上挂满问号地图画的物品展示框；物品池按对随机分配，每局重新播种。
+- 左键或右键点击两张不同的展示框翻牌，延迟 `review-delay-ticks`（默认 20 tick）核对：相同则变为 ✓ 并 `+1` 分，不同则翻回问号。
+- 局内将玩家的 `entity_interaction_range` 放宽至 `board.touch-distance`（默认 8 格）并隐藏头顶名字防遮挡；全员完成或超时按用时 / 配对数排前三，记入 `players.yml`（`games.memoryflip`）并上报 `ArcadeBridge`。
+
+## 命令（`/memory`，别名 `/mem`、`/memoryflip`、`/flip`）
+
+- 玩家：`join`、`leave`、`list`、`stats [玩家]`、`help`
+- 管理员（`memory.admin` / OP）：`build [人数]`（偶数 4–32，生成四排严格对称翻牌墙、地台与展示框）、`setlobby`、`save`、`start`、`stop`、`reload`、`stats reset`
+
+## 架构与关键文件
+
+- 运行模式：经 `MemoryFlipSession` 按房间隔离（D22），0 `@EventHandler`；墙面、地台与展示框均受区域保护，开局先强制加载区块并去重重复展示框。
+
+| 职责 | 文件 |
+| --- | --- |
+| 框架会话与展示框交互/保护事件 | `MemoryFlipSession.java` |
+| 对局流程、配对核对、排名与结算 | `MemoryFlipManager.java`、`MemoryGame.java` |
+| 四排对称建场、展示框与地图画渲染 | `MemoryFlipArena.java`、`MapArt.java`、`PlayState.java` |
+| 命令与配置 | `MemoryFlipCommand.java`、`src/main/resources/config.yml` |
+
+## 配置要点（`plugins/MemoryFlip/config.yml`）
+
+- `min-players`、`max-players`、`game-seconds`（300）、`countdown-seconds`、`review-delay-ticks`
+- `board.{rows,cols,spacing,touch-distance,wall-material,floor-material,items}`、`lobby`（`tpl:mini_games`）
+- 注：当前默认在交付服派对池中为 `enabled: false`（全新模板房要求提前 `/memory build` 建板）。

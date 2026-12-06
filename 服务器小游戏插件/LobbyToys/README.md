@@ -217,7 +217,4 @@
     - GUI 的 54 格布局、点击切换、菜单物品防丢未实机验证；`PianoMenu` 的 `Holder` 和点击 slot 要按实际 54 格核对。
     - 八度 3/5 可能超出音符盒 0.5-2.0 音域（仍能播放，只是偏高/偏低）；嫌尖就调小
       `piano.max-octave`。右键点不到脚下方块时，可把 `chairs.seat-height` 调低（0.4）。
-    - 「哈基米」需要 `LobbyToys/resourcepack/LobbyToys-Hachimi.zip`（15 个音节 OGG）；
-      `pack_format` 按 26.2 写成 88，未实机验证客户端是否直接接受。若提示版本不兼容，按客户端资源包格式号改。
-      采样来自 `assets/samples/`，已截到 0.5 秒内，觉得某个音节不合适可以替换
-      `sounds/hachimi/<pinyin>.ogg`；马尔科夫链只负责选音节，不改变音高。
+    - 「哈基米」音色需要服务端启用 `LobbyToys/resourcepack/` 构建出的哈基米资源包（15 音节 × 50 半音 = 750 个 0.30s 预渲染 OGG，`pack.mcmeta` 使用 `min_format: 88` / `max_format: 88`），详见 [resourcepack/README.md](resourcepack/README.md)。

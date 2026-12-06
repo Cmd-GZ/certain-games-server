@@ -36,8 +36,8 @@ Velocity 代理端插件：让每个玩家在自己子服的 TAB 列表里**额�
 后端消费方是 `HubCore` 1.3.7 起的 `HubManager#acceptNetworkOnline`（把 tab 里的"本服在线/上限"
 换成全网数字，`tab.network-timeout-ms` 内没收到新包就回退本服数字）。
 
-> 注意：本仓库里的 `服务器小游戏插件/HubCore` 目前还是 **1.3.6**，没有这段消费逻辑。
-> 要用这个功能，得把 HubCore 一起更新到 1.3.7。
+> 注意：本仓库里的 `服务器小游戏插件/HubCore`（当前 `1.35.1`）尚未包含这段 `gtmctab:online` 消费逻辑，
+> 仅跨服 TAB 名单同步可直接在 Velocity 侧独立生效；若需后端显示全网在线人数，需在 `HubCore` 补齐该通道监听。
 
 ## 构建
 

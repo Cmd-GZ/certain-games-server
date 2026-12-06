@@ -1,120 +1,108 @@
 # games-server-plugins
 
-Paper 26.2 / Java 25 服务器插件合集：一套自研的主城 + 多小游戏服务端工程，外加两个独立插件。
+Paper 26.2（Java 25）小游戏服务器插件 monorepo：一套基于多世界房间与统一会话框架的主城 + 多小游戏工程，外加独立的 1.8.8 PvP 插件、Velocity 代理插件与战线模式子模块。
+
+---
 
 ## 仓库结构
 
 | 路径 | 说明 |
 | --- | --- |
-| `服务器小游戏插件/` | **BuildBattle 主工程**：`MiniGameLib` 公共库、`HubCore` 主城、`GameWorlds` 多世界及 Paper 游戏与工具模块 |
-| `服务器小游戏插件/LuckyBedWars/` | 幸运起床战争（Paper 26.2，红蓝两队抢床 + 每 2 秒随机掉落），依赖 `MiniGameLib` / `HubCore` / `GameWorlds`；纯源码，不进 Maven 反应堆 |
-| `服务器小游戏插件/JoinQuitDisplay-26.2/` | Paper 26.2 版进服/退服播报，反射对接 `PlayerTitles` |
-| `服务器小游戏插件/1.8pvp服插件/` | **1.8.8 服务端**插件：`Bridge`（战桥）、`NpcMenu`（纯发包 NPC 菜单）、`JoinQuitDisplay`（1.8.8 版进服播报），纯 javac 编译 |
-| `velocity代理插件/` | Velocity 代理端：`gtmctab`（跨服 TAB + 全网在线人数广播）、`velocity-fallback`（直连/内网穿透故障切换）、`JoinQuitBroadcast-Velocity`（Velocity 版进服播报） |
-| `PlayerTitles/` | 头衔插件，通过 Bukkit Services 暴露 `TitleProvider` |
-| `JoinQuitBroadcast/` | 进服/退服播报（Paper 26.2 版），编译期依赖 `PlayerTitles` |
-| `paper-hold-the-fort/` | Hold the Fort 战线模式（Gradle / Kotlin DSL）。**独立仓库，以 git submodule 引入** |
-| `新服务器小游戏插件/` | 发布说明（`安装说明.md`）；同目录的 jar 是构建产物，不入库 |
+| [`服务器小游戏插件/`](服务器小游戏插件/README.md) | **Paper 26.2 主工程（46 个 Maven 模块）**：`MiniGameLib` 框架库、`HubCore` 主城中枢、`GameWorlds` 多世界托管、38 款小游戏与常驻设施、主城工具插件（`LobbyToys`、`HubNPC`、`JoinQuitDisplay-26.2`、`DreamCore`、`DevTools`） |
+| [`paper-hold-the-fort/`](paper-hold-the-fort/README.md) | **Hold the Fort（战线模式，v0.3.1）**：Gradle / Kotlin DSL 独立仓库，以 **git submodule** 引入，已接入 `MiniGameLib` 房间与会话框架 |
+| [`PlayerTitles/`](PlayerTitles/README.md) | **头衔插件（v1.5.1）**：通过 Bukkit Services 暴露 `TitleProvider` |
+| [`JoinQuitBroadcast/`](JoinQuitBroadcast/README.md) | 旧版 Paper 26.2 单端进退服播报（`v1.2.0`，交付服已改用 `JoinQuitDisplay-26.2`） |
+| [`服务器小游戏插件/1.8pvp服插件/`](服务器小游戏插件/1.8pvp服插件/README.md) | **PaperSpigot 1.8.8 插件**：`Bridge`（战桥）、`NpcMenu`、`JoinQuitDisplay`（1.8.8 版） |
+| [`velocity代理插件/`](velocity代理插件/README.md) | **Velocity 代理端插件**：`gtmctab`、`velocity-fallback`、`JoinQuitBroadcast-Velocity` |
+| [`tools/`](tools/README.md) | **Linux 构建 / 自检 / 冒烟 / 交付打包工具链** |
 
-各子工程的细节以各自 `README.md` 为准；BuildBattle 的 AI 协作入口是
-[服务器小游戏插件/AGENTS.md](服务器小游戏插件/AGENTS.md)。
+---
 
 ## 环境要求
 
-- **JDK 25**（Paper 26.2 的最低要求）
-- **Maven 3.9+**（BuildBattle 也可以只用自带的 `build.ps1`）
-- 首次构建需要联网，从 `https://repo.papermc.io` 下载 Paper API
+- **JDK 25**（Paper 26.2 最低要求）
+- **Maven 3.9+**（Linux 可运行 `tools/fetch-maven.sh` 自动安装到 `.server/tools/`）
+- **Python 3**（版本一致检查、事件桥接体检、假玩家冒烟等）
 
-## 构建
+---
 
-### Maven（CI 使用的方式）
+## 构建与验证
+
+### Linux 主工作流（推荐，`tools/`）
+
+```bash
+# 首次拉取本地 Maven
+tools/fetch-maven.sh
+
+# 校验 48 个 Maven 模块的 pom.xml 与 plugin.yml 版本一致（R4）
+tools/version-check.py
+
+# 全量 clean 构建（47 个 Maven jar，跳过带 .build-skip 的 DevTools）→ .server/deploy/plugins/
+tools/build.sh --deploy
+
+# 构建守城子模块（Gradle 离线）→ .server/deploy/plugins/HoldTheFort.jar
+tools/build-htf-gradle.sh
+
+# 离线框架逻辑自检（43 项状态机/上下文/委派/契约断言）+ 事件桥接静态检查
+tools/selfcheck.sh
+
+# 无头冒烟测试 / 前台起服 / 交付打包
+tools/smoke.sh --deploy --commands <命令文件>
+tools/serve.sh --deploy
+tools/pack-server.sh --server <已关服的服务端目录> <输出.tar.gz>
+```
+
+### 纯 Maven 构建（CI 使用）
 
 ```bash
 cd 服务器小游戏插件
-
-# MiniGameLib 是其他所有模块的编译依赖，必须先 install
-mvn -B -f MiniGameLib/pom.xml install -DskipTests
-
-# 其余模块（含 GameWorlds）逐个打包
+mvn -B -f MiniGameLib/pom.xml clean install -DskipTests
 for pom in */pom.xml; do
-  case "$pom" in MiniGameLib/pom.xml) continue ;; esac
-  mvn -B -q -f "$pom" package -DskipTests
+  [ "$pom" = "MiniGameLib/pom.xml" ] && continue
+  [ -f "$(dirname "$pom")/.build-skip" ] && continue
+  mvn -B -q -f "$pom" clean package -DskipTests
 done
 
-# 独立插件：PlayerTitles 先 install，JoinQuitBroadcast 再打包
-cd ../PlayerTitles && mvn -B -q install -DskipTests
-cd ../JoinQuitBroadcast && mvn -B -q package -DskipTests
+mvn -B -q -f ../PlayerTitles/pom.xml clean install -DskipTests
+mvn -B -q -f ../JoinQuitBroadcast/pom.xml clean package -DskipTests
 ```
 
-### PowerShell（BuildBattle 原有方式）
-
-```powershell
-cd 服务器小游戏插件
-.\build.bat              # 全部插件 -> .build\out\
-.\build.bat -Deploy      # 同时复制到 server\plugins\
-.\build.bat -Only SkyPit  # 只编一个（自动带上 MiniGameLib / HubCore）
-```
-
-`build.ps1` 优先使用 `server\jdk` 里的 JDK；新克隆没有 `server\` 时回退到 `JAVA_HOME`
-或 PATH 上的 `javac`。编译依赖来自 `%USERPROFILE%\.m2`（跑一次 Maven 构建即可填好）
-或 `toolchain\.m2`。
-
-### Hold the Fort
+### 1.8.8 与 Velocity 插件（不进主反应堆）
 
 ```bash
-cd paper-hold-the-fort
-./gradlew build
-```
+# 1.8.8 纯 javac（需指定 SPIGOT_JAR 指向 1.8.8 服务端 jar）
+cd 服务器小游戏插件/1.8pvp服插件/Bridge  && python3 build.py
+cd 服务器小游戏插件/1.8pvp服插件/NpcMenu && python3 build.py
 
-### 其他插件（不进 Maven 反应堆）
-
-```powershell
-# 1.8.8：纯 javac，需要 SPIGOT_JAR 指向 1.8.8 服务端 jar
-cd 服务器小游戏插件/1.8pvp服插件/Bridge    ; python build.py
-cd 服务器小游戏插件/1.8pvp服插件/NpcMenu   ; python build.py
-
-# 26.2 进服播报 / 两个 Velocity 插件：普通 Maven 工程
-mvn -B -f 服务器小游戏插件/JoinQuitDisplay-26.2/pom.xml package -DskipTests
+# Maven 模块
+mvn -B -f 服务器小游戏插件/1.8pvp服插件/JoinQuitDisplay/pom.xml package -DskipTests
 mvn -B -f velocity代理插件/velocity-fallback/pom.xml package -DskipTests
 mvn -B -f velocity代理插件/JoinQuitBroadcast-Velocity/pom.xml package -DskipTests
 ```
 
-`LuckyBedWars` 没有 pom，本地用它的 `.build/rebuild.ps1` 编译（脚本依赖本机路径，未入库）；
-`gtmctab` 只有源码，编译方式见 `velocity代理插件/gtmctab/README.md`。
+`gtmctab` 为纯源码编译，见 [velocity代理插件/gtmctab/README.md](velocity代理插件/gtmctab/README.md)；上游保留的 Windows `build.ps1` / `build.bat` 仍位于 `服务器小游戏插件/`。
 
-## 不入库的内容
+---
 
-- `服务器小游戏插件/server/`：Paper 服务端本体、世界存档、插件运行数据（约 650 MB）
-- `服务器小游戏插件/toolchain/`、`.build/`、各模块 `target/`
-- `服务器小游戏插件/backups/`：玩家记录快照（含玩家数据）
-- 所有 `*.jar` 与 `.claude/`
+## 文档导航
 
-因此克隆后需要自备 Paper 服务端；源码里的 `src/main/resources/*.yml` 只是模板，
-线上生效的配置在 `server/plugins/<插件名>/` 下，不在版本控制内。
+| 主题 | 文档 |
+| --- | --- |
+| 仓库级 AI / 开发协作总纲 | [AGENTS.md](AGENTS.md) |
+| 框架核心不变量与当前验收进度（I1–I5 / R1–R4） | [服务器小游戏插件/docs/框架不变量.md](服务器小游戏插件/docs/框架不变量.md) |
+| 当前交付服务端、回归证据与交接说明 | [服务器小游戏插件/docs/交接.md](服务器小游戏插件/docs/交接.md) |
+| 会话模型与派对编排（I1 / I4 / I5 / D17） | [服务器小游戏插件/docs/会话模型.md](服务器小游戏插件/docs/会话模型.md) |
+| 模板、地图与多世界房间架构（D19 / D24 / D25） | [服务器小游戏插件/docs/房间与世界架构.md](服务器小游戏插件/docs/房间与世界架构.md) |
+| 事件裁决与桥接设计（I3） | [服务器小游戏插件/docs/区域裁决设计.md](服务器小游戏插件/docs/区域裁决设计.md) |
+| 房间等待与主持人流程（D20 / D21） | [服务器小游戏插件/docs/房间流程.md](服务器小游戏插件/docs/房间流程.md) |
+| 玩家可见流程（指南针 → 选房 → 对局 → 观战 → 回城） | [服务器小游戏插件/docs/玩家可见流程.md](服务器小游戏插件/docs/玩家可见流程.md) |
+| 接入新小游戏插件指南 | [服务器小游戏插件/docs/游戏插件接入指南.md](服务器小游戏插件/docs/游戏插件接入指南.md) |
+| 全服唯一玩家战绩文件（`players.yml`） | [服务器小游戏插件/docs/玩家记录.md](服务器小游戏插件/docs/玩家记录.md) |
+| Paper 26.2 与框架已知坑排查 | [服务器小游戏插件/docs/已知坑.md](服务器小游戏插件/docs/已知坑.md) |
 
-## 文档入口
+---
 
-- 仓库级约定（含子仓库分支流程）：[AGENTS.md](AGENTS.md)
-- 构建 / 部署 / 已知坑：`服务器小游戏插件/docs/`
-- 玩家记录与备份：`服务器小游戏插件/docs/玩家记录.md`
-- 接入新小游戏：`服务器小游戏插件/HubCore/docs/游戏插件接入指南.md`
+## 不入库内容与子模块
 
-## CI
-
-[.github/workflows/build.yml](.github/workflows/build.yml) 在 push / PR 时用 JDK 25
-按依赖顺序编译全部模块。子模块不参与构建，CI 不拉取。
-
-CI 用 `for pom in */pom.xml` 逐个构建 `服务器小游戏插件/` 下的一级目录，所以
-`JoinQuitDisplay-26.2/` 也在 CI 里（它依赖 Paper API 26.2，能过）；
-`1.8pvp服插件/`（三层深）和 `LuckyBedWars/`（没有 pom）不在 CI 范围内。
-
-## 子模块
-
-```bash
-git clone --recurse-submodules git@github.com:Breeze-dust/games-server-plugins.git
-# 已有克隆：
-git submodule update --init
-```
-
-修改子仓库前先拉上游、再自建分支，不要在 `master` / `main` 上直接改；
-完整流程见 [AGENTS.md](AGENTS.md)。
+- `.server/`（本地 Paper 服务端、交付压缩包、世界存档、Maven 缓存与冒烟日志）、各模块 `target/`、`*.jar` 均已 `.gitignore`。
+- 子模块 `paper-hold-the-fort` 初始化命令：`git submodule update --init`。修改子模块须在其自身分支提交推送后再更新主仓库指针，详见 [AGENTS.md](AGENTS.md)。

@@ -3,11 +3,11 @@
 参照 `LuckyPillar` 的架构写的独立起床战争小游戏插件：**红蓝两队、每队一张床、床在则死亡 5 秒后队伍出生点重生、床毁则死亡即淘汰**。只保留 LuckyPillar 的“每 2 秒随机掉一件物品”，没有商店、资源点、缩圈、箭雨/苦力怕雨、终局凋零和时间轴。
 
 - 服务端：Paper 26.2（API `26.2.build.126-stable`），Java 25
-- 依赖插件：`MiniGameLib`、`HubCore`；`GameWorlds` 可用于加载待编辑的模板和测试世界
-- 插件名/命令：`LuckyBedWars` / `/luckybedwars`（别名 `/lbw`）
+- 依赖插件：`MiniGameLib`、`HubCore`；`GameWorlds` 用于加载待编辑模板（`tmpl_lbw`）
+- 插件名/命令：`LuckyBedWars`（`v1.1.0`，`key: luckybedwars`，`contract: 1`，接入 `LuckyBedWarsSession`，0 `@EventHandler`） / `/luckybedwars`（别名 `/lbw`）
 - 玩家数据命名空间：`luckybedwars`（写在 `plugins/MiniGameLib/players.yml`）
 
-> 本插件**不会自己创建世界**。测试图世界 `world_lbw` 必须先由 `GameWorlds` 创建/加载，否则 `/lbw testmap` 会提示世界未加载。
+> 线上正式玩法从独立模板 `tmpl_lbw`（地图「虚空」）实例化房间，收场自动销毁副本。仅当需要本地生成临时测试图 `/lbw testmap` 时，才需先由 `GameWorlds` 加载 `testmap.world`。
 
 ---
 
@@ -177,32 +177,15 @@ arenas: {}
 
 ## 6. 从源码构建
 
-源码目录：`src/main/java/com/luckybedwars/`，资源：`src/main/resources/{plugin.yml,config.yml}`。
+本模块已接入主工程 Maven 构建（`pom.xml`），直接运行仓库根目录脚本即可构建并部署：
 
-依赖 classpath 需要：
-
-- Paper 26.2 API（`io.papermc.paper:paper-api:26.2.build.126-stable` 及其依赖）
-- `MiniGameLib`、`HubCore` 的已编译 classes 或 jar
-- JDK 21+（`--release 21`）
-
-示例（Windows PowerShell，按自己的路径调整）：
-
-```powershell
-Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
-. 'D:\BuildBattle\paper-classpath.ps1'   # 或手动拼 paper-api + adventure + guava 等 jar
-$cp = (($paperCp + @(
-  'D:\BuildBattle\.build\out\MiniGameLib.classes',
-  'D:\BuildBattle\.build\out\HubCore.classes'
-)) -join ';')
-
-& javac --release 21 -encoding UTF-8 -d build\classes -cp $cp `
-  (Get-ChildItem src\main\java -Recurse -Filter *.java | % FullName)
-
-& jar --create --file build\LuckyBedWars.jar `
-  -C build\classes . -C src\main\resources .
+```bash
+tools/build.sh --deploy
+# 或单独构建（需已 install MiniGameLib）
+mvn -B -f 服务器小游戏插件/LuckyBedWars/pom.xml clean package -DskipTests
 ```
 
-构建产物为 `build/LuckyBedWars.jar`。
+源码位于 `src/main/java/com/luckybedwars/`（含框架会话 `LuckyBedWarsSession.java`），资源位于 `src/main/resources/{plugin.yml,config.yml}`。
 
 ---
 

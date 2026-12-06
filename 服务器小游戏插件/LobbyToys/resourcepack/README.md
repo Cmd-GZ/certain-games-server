@@ -20,20 +20,21 @@ lobbytoys:hachimi_lu_47 ... lobbytoys:hachimi_lu_96
 转移概率表来自 hachimi-automaton 的 `models/character_markov/哈基米.json`，
 已内嵌在插件 jar 的 `hachimi-markov.json` 里；资源包只负责音频。
 
-## 内容
+## 内容（`pack/` 目录）
 
 ```text
-pack.mcmeta
-assets/lobbytoys/sounds.json
-assets/lobbytoys/sounds/hachimi/
-  ha.ogg  ji.ogg  mi.ogg  mo.ogg  nan.ogg
-  bei.ogg lv.ogg  dou.ogg a.ogg   xi.ogg
-  ga.ogg  ya.ogg  ku.ogg  na.ogg  lu.ogg
+pack/
+  pack.mcmeta                         # min_format: 88, max_format: 88
+  assets/lobbytoys/sounds.json
+  assets/lobbytoys/sounds/hachimi/    # 15 个音节 × 50 个半音（MIDI 47..96）= 750 个 OGG
+    ha_47.ogg ... ha_96.ogg
+    ...
+    lu_47.ogg ... lu_96.ogg
 ```
 
 ## 直接使用
 
-1. 把 `LobbyToys-Hachimi.zip` 上传到玩家能访问的 HTTP(S) 地址；
+1. 将 `pack/` 目录打包为 ZIP（注意 ZIP 内路径必须是正斜杠 `assets/lobbytoys/...`，归档产物不入库）并上传到玩家可访问的 HTTP(S) 地址；
 2. 在服务端 `server.properties` 配置：
 
 ```properties

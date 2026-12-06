@@ -144,21 +144,8 @@
 
 ## 接入 HubCore
 
-`plugin.yml` 已带 `minigame-game: true`，HubCore 会自动登记「超级牛马」。
-本机已在 `server/plugins/HubCore/config.yml` 的 `menu.items` 30 号槽位加入入口：
-
-```yaml
-    '30':
-      material: LEATHER_HORSE_ARMOR
-      name: '&e&l超级牛马'
-      lore:
-      - '&7选机关、摆机关、跑酷、记分'
-      - '&7点击创建 / 加入房间'
-      action: cmd:sn menu
-```
-
-`cmd:` 后面的命令会以玩家身份执行，点击后打开房间菜单。改完 `/hub reload` 或重启。
-游戏内的场地状态会通过 `HubAPI.setArena` 上报（等待中/对战中）。
+`plugin.yml` 已声明 `minigame-game: true`、`key: superniuma`、`contract: 1`，HubCore 自动登记「超级牛马」；`HubCore/games.yml` 通过 `menu-command: sn menu` 让主城指南针菜单点击「超级牛马」时直接打开原有的团队与回合设置菜单，控制台仍支持 `/hub create|start|stop`。
+游戏内的场地状态通过 `HubAPI.setArena` 上报（等待中/对战中）。
 
 ## 倒计时
 

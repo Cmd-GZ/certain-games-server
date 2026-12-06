@@ -2,7 +2,7 @@
 
 Paper / Spigot **1.8.8** 的加入、退出提示插件。支持两种消息来源：
 
-- **Velocity 代理事件**：配合 [JoinQuitBroadcast](../JoinQuitBroadcast/README.md)，全服统一显示；
+- **Velocity 代理事件**：配合 [JoinQuitBroadcast (Velocity)](../../../velocity代理插件/JoinQuitBroadcast-Velocity/README.md)，全服统一显示；
 - **本服事件**：不装代理插件也能用 `PlayerJoinEvent` / `PlayerQuitEvent` 显示。
 
 消息文案、称号、音效都在本插件配置，改完 `/jqdisplay reload` 即可，不需要重启代理。
@@ -26,7 +26,7 @@ Paper / Spigot **1.8.8** 的加入、退出提示插件。支持两种消息来�
 >
 > 3.0.0 使用 `jqdisplay:event`（15 字符）。1.8.8 的自定义 payload 通道名最多 20 字符，
 > 旧的 `joinquitbroadcast:event`（23 字符）在 1.8.8 上会被客户端/服务端拒绝。
-> 因此 Velocity 端必须同时升级到 **JoinQuitBroadcast 3.0.0**，它会把通道改成同一个名字。
+> 因此 Velocity 端必须同时升级到 **JoinQuitBroadcast 3.0.0+**（当前为 `3.1.0`），它会把通道改成同一个名字。
 > 两个 jar 的版本要配套使用。
 
 ## 功能
@@ -52,7 +52,7 @@ Paper / Spigot **1.8.8** 的加入、退出提示插件。支持两种消息来�
 
 ### Paper + Velocity（推荐）
 
-1. 把 `JoinQuitBroadcast-3.0.0.jar` 放进 Velocity 的 `plugins/`，重启代理。
+1. 把 `JoinQuitBroadcast-3.1.0.jar`（3.0.0+）放进 Velocity 的 `plugins/`，重启代理。
 2. 把 `JoinQuitDisplay-3.0.0.jar` 放进**每一个** Paper 后端，重启后端。
 3. 保持 `mode: auto`（或改成 `proxy`）。
 4. 在任意后端执行 `/jqdisplay status`，确认：
@@ -206,9 +206,9 @@ sounds:
 
 有 Maven 时：
 
-```powershell
-cd JoinQuitDisplay
-mvn -s ..\.mvn-settings.xml clean package
+```bash
+cd 服务器小游戏插件/1.8pvp服插件/JoinQuitDisplay
+mvn clean package
 ```
 
 产物：`target/JoinQuitDisplay-3.0.0.jar`。

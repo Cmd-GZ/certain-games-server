@@ -112,7 +112,7 @@
   | 手牌 / 出牌道具 / 质疑道具 / 菜单 / 酒与空瓶物品 | `LiarBar/src/main/java/com/liarbar/LiarBarItems.java` |
   | 酒名/反胃时长/投掷参数 | `LiarBar/src/main/java/com/liarbar/LiarBarLiquor.java` + `liquor.yml` |
   | 区域自动进入、进出房间、建场 | `LiarBar/src/main/java/com/liarbar/LiarBarManager.java` |
-  | 事件（移动/右键/下坐骑/保护） | `LiarBar/src/main/java/com/liarbar/LiarBarEvents.java` |
+  | 框架会话与事件路由（0 `@EventHandler`） | `LiarBar/src/main/java/com/liarbar/LiarBarSession.java`、`LiarBarEvents.java` |
   | 房间、椅子登记、配置读写 | `LiarBar/src/main/java/com/liarbar/LiarBarRoom.java` |
   | 命令与 tab 补全 | `LiarBar/src/main/java/com/liarbar/LiarBarCommand.java` |
 - **建场步骤**：

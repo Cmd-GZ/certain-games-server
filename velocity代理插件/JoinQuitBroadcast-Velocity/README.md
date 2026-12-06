@@ -3,7 +3,8 @@
 从 **3.0.0** 开始，这个插件只做一件事：检测玩家在全网范围内的加入/退出，并把
 “谁加入 / 谁退出”以插件消息发给所有后端。消息长什么样、要不要显示称号、是否屏蔽
 Paper 原生的加入/退出提示，全部由 Paper 端插件
-[JoinQuitDisplay](../JoinQuitDisplay/README.md) 决定。
+[JoinQuitDisplay（26.2）](../../服务器小游戏插件/JoinQuitDisplay-26.2/README.md) /
+[JoinQuitDisplay（1.8.8）](../../服务器小游戏插件/1.8pvp服插件/JoinQuitDisplay/README.md) 决定。
 
 Velocity 端不再需要 `config.yml`，也不再缓存称号或等待后端回包；改文案只需要改
 Paper 配置并 `/jqdisplay reload`，不用重启代理。
@@ -20,7 +21,7 @@ play 阶段）发送，1.8.8（没有 configuration 阶段）上的行为不变�
 | --- | --- |
 | Velocity | 3.5+ / 4.x |
 | Java | 17+ |
-| Paper 后端 | 1.8.8 + JoinQuitDisplay 3.0.0 |
+| Paper 后端 | 26.2 + JoinQuitDisplay 3.1.0 / 1.8.8 + JoinQuitDisplay 3.0.0 |
 | 插件版本 | 3.1.0 |
 
 > **重要：通道变更**
@@ -80,7 +81,7 @@ Velocity: JoinQuitBroadcast 3.1.0
 
 称号由 Paper 端解析，代理端不需要任何称号配置：1.8.8 端按 `titles.entries` 权限规则；
 26.2 端装了 PlayerTitles 时优先使用玩家装备的称号，否则同样回退到权限规则。详见
-[26.2 README](../JoinQuitDisplay-26.2/README.md) 和 [1.8.8 README](../JoinQuitDisplay/README.md)。
+[26.2 README](../../服务器小游戏插件/JoinQuitDisplay-26.2/README.md) 和 [1.8.8 README](../../服务器小游戏插件/1.8pvp服插件/JoinQuitDisplay/README.md)。
 
 ## 消息协议
 
@@ -103,9 +104,9 @@ Paper 端解码失败（版本不符、类型未知、数据截断、名字为�
 
 有 Maven 时：
 
-```powershell
-cd JoinQuitBroadcast
-mvn -s ..\.mvn-settings.xml clean package
+```bash
+cd velocity代理插件/JoinQuitBroadcast-Velocity
+mvn clean package
 ```
 
 产物：`target/JoinQuitBroadcast-<version>.jar`（当前为 `JoinQuitBroadcast-3.1.0.jar`）。

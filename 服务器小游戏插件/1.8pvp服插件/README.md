@@ -1,11 +1,11 @@
 # 1.8pvp服插件
 
 跑在 **PaperSpigot 1.8.8** 服务端上的插件。和 `服务器小游戏插件/` 里那套 Paper 26.2 的 Maven 模块
-不是同一套东西：这里的项目都是**纯 javac 编译**，不入 Maven 反应堆，CI 也不会构建它们。
+不是同一套东西：不入主构建反应堆，CI 也不会构建它们（其中 `Bridge` / `NpcMenu` 为纯 javac 脚本构建，`JoinQuitDisplay` 为 Maven 构建）。
 
 | 目录 | 插件 | 产物 |
 | --- | --- | --- |
-| `Bridge/` | 战桥 The Bridge（`/bridge`，练习房间 + 计时） | `Bridge-1.0.0.jar` |
+| `Bridge/` | 战桥 The Bridge（`/bridge`，1v1/2v2/4v4 进球对战小游戏） | `Bridge-1.0.0.jar` |
 | `NpcMenu/` | NPC 菜单（纯发包 NPC，右键执行指令） | `NpcMenu-1.0.0.jar` |
 | `JoinQuitDisplay/` | 进服/退服播报（1.8.8 版） | `JoinQuitDisplay-1.8.8-3.0.0.jar` |
 

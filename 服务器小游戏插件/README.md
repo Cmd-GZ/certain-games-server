@@ -1,188 +1,90 @@
-# BuildBattle —— Minecraft 小游戏服务器
+# 服务器小游戏插件（Paper 26.2 主工程）
 
-Paper 26.2（Java 25）单服多小游戏：一个公共库 + 一个主城插件 + 一个世界管理插件 + 一个主城小玩具插件 + 9 个小游戏插件，全部自研。
+Paper 26.2（Java 25）单服多小游戏与主城插件主工程：3 个核心框架模块 + 38 个小游戏/常驻设施模块 + 5 个主城/工具模块（共 **46 个 Maven 模块**），外加同目录下不进主反应堆的 `1.8pvp服插件/`，以及根目录下以 git submodule 引入的战线模式 `paper-hold-the-fort/`。
 
-## 文档地图（先看这张表，别通读）
+---
 
-| 想干什么 | 看这里 |
+## 核心架构
+
+```text
+         ┌─────────────────────────────────────────────────┐
+         │  MiniGameLib (v1.46.0)                          │
+         │  GameSession · PlayerSessions · RegionEvents ·  │
+         │  RoomManager · Worlds(tpl:) · PlayerStats       │
+         └──────────▲──────────────────────────▲───────────┘
+                    │ provided                 │ provided
+         ┌──────────┴──────────┐               │
+         │  HubCore (v1.35.1)  │               │   GameWorlds (v1.3.0)
+         │  大厅·菜单·选房GUI  │               │   /gw 底层世界托管
+         │  /hub·Tab·观战·体检 │               │   tmpl_ / room_ / 持久
+         └──────────▲──────────┘               │
+                    │ depend: [MiniGameLib, HubCore]
+         ┌──────────┴──────────────────────────┴───────────┐
+         │  32 个多世界房间小游戏 + 5 个 D26 主城常驻设施   │
+         │  （全部接入 GameSession，0 @EventHandler）       │
+         └─────────────────────────────────────────────────┘
+```
+
+- **依赖方向**：所有游戏与 `HubCore` 编译期 `provided` 依赖 `MiniGameLib`；运行时游戏声明 `depend: [MiniGameLib, HubCore]`、`softdepend: [GameWorlds]`。改动 `MiniGameLib` 公共签名后必须全量构建部署。
+- **全服玩家战绩**：唯一文件 `plugins/MiniGameLib/players.yml`（[docs/玩家记录.md](docs/玩家记录.md)）。
+- **模板与地图表**：`plugins/MiniGameLib/{templates.yml,maps.yml}`（22 模板 / 43 地图，已同步在 `MiniGameLib/src/main/resources/`）。
+
+---
+
+## 模块清单
+
+### 核心框架（3 个）
+
+| 模块 | 说明 |
 | --- | --- |
-| 让 AI 帮你改东西（**从这里开始**） | [AGENTS.md](AGENTS.md) —— 六条铁律 + 命令 + 路由表（约 1k token） |
-| 全局规约 / 会话纪律 / 新会话开场话术 | [docs/开发须知.md](docs/开发须知.md) |
-| 出了怪现象（"本地行、上传就坏"…） | [docs/已知坑.md](docs/已知坑.md) —— 症状→根因→怎么确认 |
-| 玩家战绩 / 备份上传玩家数据 | [docs/玩家记录.md](docs/玩家记录.md) |
-| 改某个插件前先摸清它 | 各插件目录下的 `README.md` 顶部「速查卡」（一段话 + 关键文件索引） |
-| 接入一个新小游戏 | [HubCore/docs/游戏插件接入指南.md](HubCore/docs/游戏插件接入指南.md) |
-| 当前交付、运行验证 | [docs/交接.md](docs/交接.md) |
+| [`MiniGameLib/`](MiniGameLib/README.md) | 公共框架库：会话状态机、归属链、区域裁决、多世界房间引擎、`Worlds` 令牌、战绩与诊断 |
+| [`HubCore/`](HubCore/README.md) | 主城中枢：大厅、指南针菜单派生、选房 GUI、`/hub` 高层控制面、`/hub doctor`、Tab 与观战 |
+| [`GameWorlds/`](GameWorlds/README.md) | 底层多世界托管（`/gw`）：持久世界加载、模板编辑（`load`/`tp`/`close`）与 gamerule 管理 |
 
-```
-        ┌───────────────────────────────────────────────┐
-        │  MiniGameLib（公共库，谁都能依赖它）              │
-        │  HubAPI/HubService · Chat · SetupMode ·        │
-        │  WaitCountdown                                │
-        └───────▲───────────────────────▲───────────────┘
-                │ depend                │ depend
-        ┌───────┴──────────────┐        │
-        │  HubCore（主城/中枢）  │        │  实现 HubService → HubAPI.register()
-        │  大厅·中央菜单·统一 tab│        │
-        │  /hub                 │        │
-        └───────▲───────┬───────┘        │
-   HubAPI.setGame/      │ Bukkit.dispatchCommand ("<game> join <arena>")
-   setPlaying/setArena  │                │
-   clearGame/...        ▼                ▼
-   ┌──────────┬──────────────┬───────────┬────────────┬──────────┬────────┐
-   │ 建筑猜猜乐 │   单挑 PvP    │  烫手山芋  │ 雪塔大作战  │  密室杀手  │  天坑
-   │   GTB     │  DuelArena   │ HotPotato │  TntRun    │    MM      │ SkyPit
-   └──────────┴──────────────┴───────────┴────────────┴──────────┴────────┘
-        ▲ 全部 depend: [MiniGameLib, HubCore]；softdepend: [GameWorlds]
-        │
- ┌──────┴───────────┐
- │   GameWorlds     │  启动时创建/加载各游戏世界并按配置套用规则
- │  /gw 多世界托管   │  world_gtb / world_duel / world_hp / world_tr / world_mm
- └──────────────────┘
-```
+### 独立 / 多图房间小游戏（12 个 + 子模块 `HoldTheFort`）
 
-## 目录结构
+| 模块 | 游戏名 | 模块 | 游戏名 |
+| --- | --- | --- | --- |
+| [`ArcadeParty/`](ArcadeParty/README.md) | 街机派对（编排器） | [`BlockedCombat/`](BlockedCombat/README.md) | 惊天矿工团（可选部署） |
+| [`BuildRun/`](BuildRun/README.md) | 你建我跑 | [`DontDoIt/`](DontDoIt/README.md) | 不要做挑战 |
+| [`DuelArena/`](DuelArena/README.md) | 单挑 PvP（4 图） | [`FootballArena/`](FootballArena/README.md) | 绿茵足球 |
+| [`GuessTheBuild/`](GuessTheBuild/README.md) | 建筑猜猜乐 | [`LuckyBedWars/`](LuckyBedWars/README.md) | 幸运起床战争 |
+| [`LuckyPillar/`](LuckyPillar/README.md) | 幸运之柱 | [`MurderMystery/`](MurderMystery/README.md) | 密室杀手（4 图） |
+| [`SuperNiuma/`](SuperNiuma/README.md) | 超级牛马 | [`TNTBattle/`](TNTBattle/README.md) | TNT 对战（3 图） |
 
-| 目录 | 内容 |
-| --- | --- |
-| `MiniGameLib/` | **公共库**：`com.hub.api.HubAPI`（主城对接契约）、`Chat`（消息）、`SetupMode`（OP 建场模式）、`WaitCountdown`（等待室自动开局倒计时）。不注册命令。迁移说明见 [MIGRATION.md](MiniGameLib/MIGRATION.md) |
-| `HubCore/` | **主城插件**：大厅、中央菜单（OP 可在游戏内用 `/hub menu edit` 摆位置/改物品/改悬停提示）、统一 tab、小游戏插件发现（`/hub`）。实现 HubAPI 需要的 `HubService`，详见 [README.md](HubCore/README.md) |
-| `GameWorlds/` | 多世界托管（`/gw`）：创建/删除世界，按配置套用 PvP/难度/时间/刷怪等规则 |
-| `GuessTheBuild/` | 建筑猜猜乐（建造+猜词+评分），唯一带完整 README 的插件 |
-| `DuelArena/` | 单挑 PvP（排队配对、Kit 配置 GUI、战绩告示牌） |
-| `HotPotato/` | 烫手山芋（空手互打传 TNT，回合结束爆炸淘汰） |
-| `TntRun/` | 雪塔大作战（原 TNT Run：踩雪层层塌、挖雪得雪球砸雪块，命令 `/tr`） |
-| `MurderMystery/` | 密室杀手（杀手铁剑 vs 无辜者攒金锭买武器） |
-| `SkyPit/` | 天坑（主城内一块区域，走进去自动发装备并开 PvP，击杀排行） |
-| `server/` | 服务端本体（Paper 26.2 + 自带 JDK 25 + 世界 + 插件数据）。**玩家记录只有一个文件**：`server/plugins/MiniGameLib/players.yml` |
-| `.build/` | 构建输出 `out/`、历史备份 `backup/`、自检临时文件（整个目录可以删，会自动重建） |
-| `docs/` | `开发须知.md`（规约+地图）、`已知坑.md`（症状→根因）、`玩家记录.md`、`交接.md` |
-| `backups/` | 玩家记录快照 `players-<时间>.yml`（`pack-upload.ps1` / `players-backup.ps1` 自动生成） |
-| `build.ps1` / `build.bat` | 一键编译全部插件（见下） |
-| `paper-classpath.ps1` | 编译依赖清单（`build.ps1` 与 `check-stats.ps1` 共用，加依赖改这里） |
-| `verify.ps1` | 上传前预检：YAML 语法 / 关键配置 / jar 指纹 / 嵌套目录 |
-| `check-stats.ps1` | 玩家记录自检：老 `data.yml` → `players.yml` 迁移 + 合并写盘 |
-| `pack-upload.ps1` | 打包上传（根=服务端根；自动快照并排除玩家记录） |
-| `players-backup.ps1` | 玩家记录单独存档 / 恢复 |
+*(另：[`paper-hold-the-fort/`](../paper-hold-the-fort/README.md) 战线模式 `v0.3.1` 作为子模块独立构建，同样接入本框架。)*
 
-> **为什么主城插件叫 HubCore 而不是 GameHub**：Bukkit 会给每个插件命令注册一个
-> `插件名:命令名` 的命名空间命令（原来的 `gamehub:hub`），它在 tab 补全列表里紧挨着
-> `gamemode`，用 `/gamemode` 补全时容易误选。改成不以 `game` 开头的名字就避开了。
-> 插件间的接入标记也随之换成中性的 `minigame-game` / `minigame:`。
+### 派对子游戏（20 个，单开自动套壳 `flow: single`）
 
-## 编译与部署
+| 模块 | 游戏名 | 模块 | 游戏名 |
+| --- | --- | --- | --- |
+| [`AnimalSlaughter/`](AnimalSlaughter/README.md) | 动物屠宰 | [`AnvilBattle/`](AnvilBattle/README.md) | 铁砧掘战 |
+| [`ArrowRain/`](ArrowRain/README.md) | 万箭齐发 | [`BombardmentZone/`](BombardmentZone/README.md) | 轰炸区 |
+| [`ColorParty/`](ColorParty/README.md) | 色盲派对 | [`DeathSwap/`](DeathSwap/README.md) | 死亡交换（4 模式） |
+| [`DigToBottom/`](DigToBottom/README.md) | 一掘到底 | [`FireJumper/`](FireJumper/README.md) | 跃火者 |
+| [`GroupRace/`](GroupRace/README.md) | 群友竞速赛 | [`HillKing/`](HillKing/README.md) | 高台之王 |
+| [`HotPotato/`](HotPotato/README.md) | 烫手山芋 | [`JumpFill/`](JumpFill/README.md) | 跳水填格 |
+| [`KnockbackBattle/`](KnockbackBattle/README.md) | 击退大战 | [`LandClaim/`](LandClaim/README.md) | battlefield 1 (占地1) |
+| [`MemoryFlip/`](MemoryFlip/README.md) | 记忆翻牌 | [`OneShot/`](OneShot/README.md) | One Shot |
+| [`RedLight/`](RedLight/README.md) | 一二三木头人 | [`SeatGrab/`](SeatGrab/README.md) | 抢位占座 |
+| [`SnakeParty/`](SnakeParty/README.md) | 蛇行派对 | [`TntRun/`](TntRun/README.md) | 雪塔大作战 |
 
-```powershell
-# 只编译，产物在 .build\out\
-.\build.ps1
-# 编译并复制到 server\plugins\
-.\build.ps1 -Deploy
-# 只编一个插件（自动带上它依赖的 MiniGameLib / HubCore）
-.\build.ps1 -Only TntRun
-# 输出到别的目录（多个窗口同时排查时不打架）
-.\build.ps1 -Only TntRun -OutDir .build\check-tntrun
-```
+### D26 主城常驻设施（5 个，不模板化、已接 `GameSession` + `RegionRegistry`）
 
-也可以双击 `build.bat`。
+- [`SkyPit/`](SkyPit/README.md)（天坑）· [`BridgePractice/`](BridgePractice/README.md)（搭路练习）· [`LiarBar/`](LiarBar/README.md)（骗子酒馆）· [`ArcheryMaster/`](ArcheryMaster/README.md)（箭术大师）· [`CloudWalk/`](CloudWalk/README.md)（云中漫步）
 
-- 用仓库自带 `server\jdk`（Java 25）编译，目标字节码 Java 21，编码固定 UTF-8。
-- 依赖从本机 `%USERPROFILE%\.m2` 读取 Paper 26.2 API；**要加/改编译依赖只改 `paper-classpath.ps1`**
-  （`build.ps1` 与自检脚本共用这一份清单）。
-- 编译顺序即依赖顺序：`MiniGameLib` → `HubCore` → 各游戏插件，后面的插件直接引用前面的 class 输出。
-- 各插件也保留了 Maven 工程（`mvn -DskipTests package`），但 Maven 构建需要先把 `MiniGameLib` 装进本地仓库。
+### 待建图 / 主城工具 / 独立模块（6 个）
 
-> Windows PowerShell 5.1 只有在 `.ps1` **带 UTF-8 BOM** 时才按 UTF-8 读取，所以 `build.ps1`
-> 刻意只用 ASCII 文本，中文说明放在本文件里。
+- [`Quark/`](Quark/README.md)（粒子枪战，尚缺正式地图，已登记为 I3 待迁例外）
+- [`LobbyToys/`](LobbyToys/README.md)（大厅玩具、座椅与哈基米钢琴，资源包见 [`LobbyToys/resourcepack/README.md`](LobbyToys/resourcepack/README.md)）
+- [`HubNPC/`](HubNPC/README.md)（主城交互 NPC）· [`JoinQuitDisplay-26.2/`](JoinQuitDisplay-26.2/README.md)（Velocity 感知进退服播报）
+- [`DreamCore/`](DreamCore/README.md)（独立梦核世界生成器，不随小游戏服部署）· `DevTools/`（开发一次性工具，含 `.build-skip` 永不发布）
 
-## 启动服务端
+---
 
-```bat
-server\start.bat
-```
+## 文档与命令速查
 
-服务端配置要点（`server/server.properties`）：端口 `25560`、`online-mode=false`、`max-players=20`、
-全局 `pvp=false`（各小游戏自己临时开启）、难度 `peaceful`。
-
-Paper 26.2 把额外世界存成主世界的维度：`server/world/dimensions/minecraft/<世界名>`。
-
-## 小游戏插件怎么接入
-
-完整说明见 [HubCore/docs/游戏插件接入指南.md](HubCore/docs/游戏插件接入指南.md)，三步：
-
-1. `plugin.yml` 写 `depend: [MiniGameLib, HubCore]`，并加 `minigame-game: true` + `minigame: {name, icon, color}` 让主城自动登记；
-2. 编译期依赖 `MiniGameLib.jar`（provided，不打包进去）；`HubAPI` 包名仍是 `com.hub.api`；
-3. 在三个时机调 API：进等待室 `HubAPI.setGame(...)`、正式开局 `HubAPI.setPlaying(...)`、
-   结束/退出 `HubAPI.clearGame(...)`；场地状态变化再调 `HubAPI.setArena(...)`；
-   另外用 `HubAPI.registerLobbyHandler(...)` 接住玩家右键「回主城」道具的情况。
-
-## 玩家记录（只有一个文件）
-
-6 个小游戏（GTB / 单挑 / 烫手山芋 / TntRun / 密室杀手 / 天坑）的胜场、击杀、第一名次数、玩家名，
-全部写在 **`server/plugins/MiniGameLib/players.yml`** 一个文件里（读写入口 `com.hub.data.PlayerStats`）：
-
-```yaml
-games:
-  duel:   { wins: { per-arena: {...}, total: {...} } }
-  gtb:    { firsts: {...} }
-  ...
-```
-
-- 老版本散在各插件 `plugins/<插件>/data.yml` 的记录，**首次启动自动迁移**进这个文件（旧文件保留不删、之后不再读取）；
-- `pack-upload.ps1` 打包时会自动把 `players.yml` 快照到 `backups\`，并**把它排除在压缩包之外**，
-  所以上传服务端不会覆盖面板上的玩家记录（真要覆盖加 `-WithPlayers`）；
-- 单独存档 / 恢复：`players-backup.ps1 -Action Save | List | Restore`；
-- 改了玩家记录相关代码后跑 `check-stats.ps1` 自检。
-
-详见 [docs/玩家记录.md](docs/玩家记录.md)。
-
-## 开发注意（多游戏共用一个服务端时的两个坑）
-
-> 完整版（症状 → 根因 → 怎么确认，共 13 条）见 [docs/已知坑.md](docs/已知坑.md)。下面是两条最容易踩的。
-
-**1. 事件监听必须限定自己的世界 / 场地，尤其是同优先级（HIGHEST）的拦截。**
-Bukkit 在**同一优先级**下按"插件注册顺序"调用监听器，而注册顺序取决于插件 jar 的读取顺序 ——
-**Windows 本地和 Linux 面板不一样**，于是会出现"本地好好的、传上去就坏"的诡异现象。
-
-真实案例：建筑猜猜乐的爆炸保护原本无条件取消**所有世界**的 `EntityExplodeEvent`，
-而单挑（Duel）也在 HIGHEST 上放行风弹爆炸 → 谁后注册谁赢 → 本地能击飞、面板不能。
-**写法要求**：动手前先判断"这个爆炸/破坏/伤害是不是发生在我自己的世界里"，
-不是就直接 `return`，别去碰别人的事件：
-
-```java
-@EventHandler(priority = EventPriority.HIGHEST)
-public void onExplode(EntityExplodeEvent event) {
-    if (!inArenaWorld(event.getLocation())) return;   // 不是我的世界 → 不插手
-    ...
-}
-```
-
-**2. 换服 / 上传服务端：先停服，再覆盖，且不能只传 `plugins/*.jar`。**
-`MurderMystery / SkyPit / TntRun / DuelArena / HotPotato` 都会在 `onDisable` 里
-`saveAll()` 把自己的内存状态写回配置文件，运行中上传会被旧实例在关服时覆盖掉。
-
-需要一起传的内容（`pack-upload.ps1` 就是按这个清单打包的）：
-
-```
-plugins/                 jar + 各插件数据（config.yml / data.yml / words.yml / arena-*.snap）
-                         + plugins/MiniGameLib/players.yml（唯一玩家记录；默认排除出压缩包，见上）
-config/                  paper-global.yml + paper-world-defaults.yml ★容易漏
-server.jar  server.properties  bukkit.yml  spigot.yml  eula.txt
-world/                   只在你改过地图/存档时才传
-```
-
-另外还有几处"状态不在 plugins 里"的地方，排查"本地行、面板不行"时要想到：
-世界存档里的 gamerule（`pvp` / `mob-griefing`）、各世界的 `paper-world.yml`、
-以及计分板队伍（`allowFriendlyFire=false` 的队伍会让爆炸不推人）。
-
-## 权限
-
-每个插件都声明了 `<插件>.use` 与 `<插件>.admin`，代码里的判断是
-**OP 或持有对应 `.admin` 权限节点**，因此可以直接用 LuckPerms 之类授权：
-
-| 权限节点 | 作用 |
-| --- | --- |
-| `gtb.admin` / `duel.admin` / `hp.admin` / `tr.admin` / `mm.admin` / `skypit.admin` | 对应插件的管理命令（建场、开始、改名、重载、清战绩等） |
-| `gameworlds.admin` | `/gw` 多世界管理 |
-| `hub.admin` | `/hub` 管理子命令 |
-
-除 OP 外，`hp.admin` 这类节点还额外允许「开始游戏」。
+- **AI 协作入口**：[AGENTS.md](AGENTS.md)
+- **框架设计文档**：[`docs/`](docs/框架不变量.md)（`框架不变量` / `交接` / `会话模型` / `房间与世界架构` / `区域裁决设计` / `房间流程` / `玩家可见流程` / `游戏插件接入指南` / `玩家记录` / `已知坑`）
+- **Linux 构建与验证**：在仓库根目录运行 `tools/build.sh --deploy`、`tools/version-check.py`、`tools/selfcheck.sh`、`tools/smoke.sh`，详见 [tools/README.md](../tools/README.md)。
+- **Windows 上游脚本**：保留 `build.ps1` / `build.bat` / `verify.ps1` / `pack-upload.ps1` 等供上游 Windows 环境参考。

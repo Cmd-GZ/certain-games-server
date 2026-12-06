@@ -3,7 +3,7 @@
 Velocity 感知的加入/退出播报插件，带 **PlayerTitles 装备称号**（未装时回退到权限称号）、RGB 颜色、音效和 `/jqdisplay` 管理命令。
 
 > 这是 **Paper 26.2** 专用构建，需要 **Java 25**。
-> 1.8.8 服务器请使用同目录的 `JoinQuitDisplay-1.8.8-3.0.0.jar`，两个构建不能混用。
+> 1.8.8 服务器请使用 [`1.8pvp服插件/JoinQuitDisplay`](../1.8pvp服插件/JoinQuitDisplay/README.md) 构建的 `JoinQuitDisplay-1.8.8-3.0.0.jar`，两个构建不能混用。
 
 ## 为什么有两个 jar
 
@@ -23,7 +23,7 @@ Paper 1.8.8 和 Paper 26.2 的 Bukkit/Adventure API 差异很大：
 
 1. 安装 **Java 25**（Paper 26.2 要求）。
 2. 把 `JoinQuitDisplay-26.2-3.1.0.jar` 放进 Paper 26.2 的 `plugins/`。
-3. 把 `JoinQuitBroadcast-3.0.0.jar` 放进 Velocity 的 `plugins/`。
+3. 把 `JoinQuitBroadcast-3.1.0.jar`（来自 [`velocity代理插件/JoinQuitBroadcast-Velocity`](../../velocity代理插件/JoinQuitBroadcast-Velocity/README.md)）放进 Velocity 的 `plugins/`。
 4. 启动一次，生成 `plugins/JoinQuitDisplay/config.yml`，按需修改。
 5. `/jqdisplay reload` 或重启生效。
 
@@ -39,7 +39,7 @@ Paper 1.8.8 和 Paper 26.2 的 Bukkit/Adventure API 差异很大：
 - PlayerTitles 1.4.x / 1.5.x 都提供 `com.example.playertitles.api.TitleProvider`，
   本插件通过 ServicesManager 反射获取，不硬依赖、不会因版本差异崩溃。
 
-Velocity 端必须使用 3.0.0；它发送的通道是 `jqdisplay:event`（15 字符，兼容 1.8.8 的 20 字符上限）。
+Velocity 端建议使用 3.1.0（修复了 26.2 configuration 阶段丢包问题；通道为 `jqdisplay:event`，15 字符，兼容 1.8.8 的 20 字符上限）。
 
 ## 工作模式
 
@@ -189,7 +189,7 @@ java -cp "target/classes;target/test-classes;paper-libs/*;<guava.jar>" dev.lead.
 - **插件显示红色 / 无法加载**：确认服务端是 Paper 26.2，Java 是 25，使用的是 `JoinQuitDisplay-26.2-3.1.0.jar`。
 - **没有消息**：先看 `/jqdisplay status` 的 `mode` 和 `通道注册`；`proxy` 模式必须有 Velocity 事件。
 - **重复消息**：保持 `suppress-native-messages: true`；`auto` 模式检查 `local-delay-ticks` 是否太小。
-- **转服误报加入**：确认 Velocity 端是 3.0.0（会发送 `SWITCH`），且目标服没有把 `mode` 设为 `local`。
+- **转服误报加入**：确认 Velocity 端是 3.0.0+（推荐 3.1.0，会发送 `SWITCH`），且目标服没有把 `mode` 设为 `local`。
 - **装了 PlayerTitles 却显示权限称号**：`/jqdisplay status` 的 `称号来源` 应为 `PlayerTitles`；
   否则看启动日志里是 `PlayerTitles detected`、`exposes no TitleProvider` 还是 `not installed`。
   也检查 `plugins/PlayerTitles/titles.yml` 的 `players:` 是否给该 UUID 分配了称号。
