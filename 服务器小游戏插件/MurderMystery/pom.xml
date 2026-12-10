@@ -44,7 +44,7 @@
         <dependency>
             <groupId>com.hub</groupId>
             <artifactId>minigame-lib</artifactId>
-            <version>1.46.0</version>
+            <version>1.47.0</version>
             <scope>provided</scope>
         </dependency>
         <!-- Simple Voice Chat 的官方 API（可选集成，provided：打包时不带，运行时由 voicechat 插件提供） -->
