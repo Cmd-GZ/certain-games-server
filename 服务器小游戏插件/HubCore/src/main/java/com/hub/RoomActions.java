@@ -1,13 +1,18 @@
 package com.hub;
 
+import com.hub.room.RoomCreateMetrics;
 import com.hub.room.RoomManager;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
+import org.bukkit.Bukkit;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 import java.io.File;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 房间的两个"高层动作"：**加入** 与 **创建**。
@@ -22,11 +27,19 @@ public final class RoomActions {
     private static Plugin plugin;
 
     /** 已经因"进房"而重载过配置的房间（每个房间只重载一次，避免把已在队列里的玩家清掉）。 */
-    private static final java.util.Set<String> RELOADED_ROOMS =
-            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final Set<String> RELOADED_ROOMS = ConcurrentHashMap.newKeySet();
+    /** 正在异步传送进房中的玩家集合（防并发异步进房同时冲入两个房间，守 I1）。 */
+    private static final Set<UUID> JOINING_PLAYERS = ConcurrentHashMap.newKeySet();
 
     public static void init(Plugin pl) {
         plugin = pl;
+        JOINING_PLAYERS.clear();
+        RELOADED_ROOMS.clear();
+    }
+
+    /** 玩家是否正处于异步进房传送流程中。 */
+    public static boolean isJoining(UUID playerId) {
+        return playerId != null && JOINING_PLAYERS.contains(playerId);
     }
 
     private RoomActions() {
@@ -92,48 +105,168 @@ public final class RoomActions {
     }
 
     /**
-     * 加入房间：传送到房间世界 + 让游戏把人收进队列。
+     * 加入房间：异步加载入口区块并传送到房间世界 + 让游戏把人收进队列，同时登记首次进房全链路指标。
      *
-     * @return true = 已加入；false = 房间不存在 / 未加载（调用方负责提示）
+     * @return true = 已接受进房（异步传送已发起或玩家已在目标房）；false = 房间不存在 / 未加载 / 归属冲突 / 正在进房
      */
     public static boolean join(Player p, String roomId) {
+        if (p == null || !p.isOnline()) {
+            return false;
+        }
         RoomManager.Room room = RoomManager.room(roomId);
         if (room == null || room.world == null || !room.acceptingPlayers()) {
             // R3：失败要可见 —— 以前这里静默 return false，只有发起的玩家看到提示，
             // 控制台完全没线索（排查"为什么某人没进房间"时抓瞎）。
             if (plugin != null) {
                 plugin.getLogger().warning("[/hub join] 失败：" + p.getName() + " -> " + roomId
-                        + "（房间" + (room == null ? "不存在" : "存在但世界未加载") + "）");
+                        + "（房间" + (room == null ? "不存在"
+                        : room.world == null ? "存在但世界未加载" : "正在关闭或删除") + "）");
             }
             return false;
         }
-        var currentSession = com.hub.session.PlayerSessions.sessionOf(p.getUniqueId());
+        final String canonicalRoomId = room.roomId;
+        final UUID playerId = p.getUniqueId();
+        var currentSession = com.hub.session.PlayerSessions.sessionOf(playerId);
         if (currentSession != null) {
-            if (room.roomId.equals(currentSession.roomId())) {
+            if (canonicalRoomId.equals(currentSession.roomId())) {
                 return true;
             }
             p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，请先退出。"));
+            return false;
+        }
+        if (!JOINING_PLAYERS.add(playerId)) {
+            p.sendMessage(LEGACY.deserialize("&e正在进入房间，请稍候…"));
             return false;
         }
         p.closeInventory();
         // 传送到**房间的入口点**（不是世界默认出生点）：多世界房间只有一个入口，
         // 由地图数据决定；游戏侧 init 还可以再按玩家调整具体出生点。
         org.bukkit.Location entry = room.entry() != null ? room.entry() : room.world.getSpawnLocation();
-        if (entry != null && !p.teleport(entry)) {
+        final long tpStartNanos = System.nanoTime();
+        if (entry == null) {
+            try {
+                finishJoinOnMainThread(p, room, 0L, false);
+            } finally {
+                JOINING_PLAYERS.remove(playerId);
+            }
+            return true;
+        }
+        try {
+            p.teleportAsync(entry).whenComplete((ok, ex) -> {
+                Runnable finish = () -> {
+                    try {
+                        if (ex != null) {
+                            com.hub.diagnostics.Failures.recordAndWarn(
+                                    "RoomActions.teleportAsync/" + canonicalRoomId, ex);
+                            if (p.isOnline() && Bukkit.getPlayer(playerId) == p) {
+                                p.sendMessage(LEGACY.deserialize(
+                                        "&c传送进入房间 &f" + canonicalRoomId + " &c失败，请稍后重试。"));
+                            }
+                            return;
+                        }
+                        if (!Boolean.TRUE.equals(ok)) {
+                            if (plugin != null) {
+                                plugin.getLogger().warning("[/hub join] 异步传送失败或被取消："
+                                        + p.getName() + " -> " + canonicalRoomId);
+                            }
+                            if (p.isOnline() && Bukkit.getPlayer(playerId) == p) {
+                                p.sendMessage(LEGACY.deserialize(
+                                        "&c无法传送进入房间 &f" + canonicalRoomId + " &c，请重试。"));
+                            }
+                            return;
+                        }
+                        if (!p.isOnline() || Bukkit.getPlayer(playerId) != p) {
+                            if (plugin != null) {
+                                plugin.getLogger().info("[/hub join] 玩家 " + p.getName()
+                                        + " 在异步传送完成前断线，已中止进入房间 " + canonicalRoomId);
+                            }
+                            return;
+                        }
+                        var latestSession = com.hub.session.PlayerSessions.sessionOf(playerId);
+                        if (RoomManager.room(canonicalRoomId) != room
+                                || room.world == null || !room.acceptingPlayers()) {
+                            if (plugin != null) {
+                                plugin.getLogger().warning("[/hub join] 异步传送完成时房间已关闭或失效："
+                                        + p.getName() + " -> " + canonicalRoomId);
+                            }
+                            p.sendMessage(LEGACY.deserialize("&c房间 &f" + canonicalRoomId + " &c已关闭或不可加入。"));
+                            if (latestSession == null && room.world != null && room.world.equals(p.getWorld())) {
+                                com.hub.HubManager mgr = manager();
+                                if (mgr != null) {
+                                    mgr.teleportToLobby(p);
+                                }
+                            }
+                            return;
+                        }
+                        if (latestSession != null && !canonicalRoomId.equals(latestSession.roomId())) {
+                            if (plugin != null) {
+                                plugin.getLogger().info("[/hub join] 玩家 " + p.getName()
+                                        + " 在异步传送期间已加入其它对局 " + latestSession.gameKey()
+                                        + "，已中止进入房间 " + canonicalRoomId);
+                            }
+                            p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，请先退出。"));
+                            return;
+                        }
+                        long teleportNanos = Math.max(0L, System.nanoTime() - tpStartNanos);
+                        if (latestSession != null && canonicalRoomId.equals(latestSession.roomId())) {
+                            RoomCreateMetrics.recordFirstJoin(canonicalRoomId, teleportNanos, 0L, true);
+                            return;
+                        }
+                        finishJoinOnMainThread(p, room, teleportNanos, true);
+                    } catch (Throwable t) {
+                        com.hub.diagnostics.Failures.recordAndWarn(
+                                "RoomActions.completeJoin/" + canonicalRoomId, t);
+                    } finally {
+                        JOINING_PLAYERS.remove(playerId);
+                    }
+                };
+                if (Bukkit.isPrimaryThread()) {
+                    finish.run();
+                } else {
+                    Plugin hub = plugin != null ? plugin : Bukkit.getPluginManager().getPlugin("HubCore");
+                    if (hub != null && hub.isEnabled()) {
+                        try {
+                            Bukkit.getScheduler().runTask(hub, finish);
+                        } catch (RuntimeException schedEx) {
+                            JOINING_PLAYERS.remove(playerId);
+                            com.hub.diagnostics.Failures.recordAndWarn(
+                                    "RoomActions.scheduleComplete/" + canonicalRoomId, schedEx);
+                        }
+                    } else {
+                        JOINING_PLAYERS.remove(playerId);
+                    }
+                }
+            });
+        } catch (RuntimeException ex) {
+            JOINING_PLAYERS.remove(playerId);
+            com.hub.diagnostics.Failures.recordAndWarn("RoomActions.teleportAsync/" + canonicalRoomId, ex);
             return false;
         }
+        return true;
+    }
+
+    /** 传送完成后在主线程执行：观战判定 / 首次场地懒加载 / 派发 join 命令 / 盖章 / 登记首次进房全链路指标。 */
+    private static void finishJoinOnMainThread(Player p, RoomManager.Room room,
+                                               long teleportNanos, boolean asyncTeleport) {
+        final String roomId = room.roomId;
+        String tplKey = room.template == null ? "-" : room.template.key();
         String gameKey = room.game() != null && !room.game().isBlank()
-                ? room.game() : room.template.key();
+                ? room.game() : tplKey;
         if (plugin != null) {
             plugin.getLogger().info("[/hub join] " + p.getName() + " -> " + roomId + "（" + gameKey + "）");
         }
+        long initStartNanos = System.nanoTime();
         // **对局中进房 = 观战**（框架统一规则，取代"各游戏自己判断"）
         com.hub.HubManager manager = manager();
         if (manager != null && roomRunning(gameKey, room)) {
-            if (manager.spectateRoom(p, room.roomId)) {
-                plugin.getLogger().info("[/hub join] " + p.getName() + " -> " + roomId
-                        + "（对局进行中，改为观战）");
-                return true;
+            if (manager.spectateRoom(p, roomId)) {
+                if (plugin != null) {
+                    plugin.getLogger().info("[/hub join] " + p.getName() + " -> " + roomId
+                            + "（对局进行中，改为观战）");
+                }
+                long gameInitNanos = Math.max(0L, System.nanoTime() - initStartNanos);
+                RoomCreateMetrics.recordFirstJoin(roomId, teleportNanos, gameInitNanos, asyncTeleport);
+                return;
             }
         }
         String join = games().getString("games." + gameKey + ".join-command");
@@ -143,7 +276,7 @@ public final class RoomActions {
                     // **房间 id 也要能传进游戏**（D22）：地图名不唯一，房间 id 才唯一。
                     // 游戏的 join 命令可以多接一个参数；不想改命令的，用
                     // `RoomContext.roomKeyFor(player, arenaName)` 从上下文里取即可。
-                    .replace("{room}", room.roomId)
+                    .replace("{room}", roomId)
                     .trim();
             // **告诉游戏它在哪个房间**：派对/子游戏据此取场地与委派，不用自己去搜
             //（activeFor 在多房间时返回 null，靠搜是搜不到的）。
@@ -163,9 +296,9 @@ public final class RoomActions {
             // （真实事故：第二个玩家进房时又重载了一次，把第一个玩家从派对队列里挤掉，
             //   于是 waiting 永远是 1，30 秒倒计时永远不满足 min-players）。
             // **压入"当前房间"**：让 `tpl:<模板>` 解析到**这个房间**的世界（多房间时不能靠"该游戏唯一房间"去猜）
-            com.hub.room.RoomContext.pushRoom(room.roomId);
+            com.hub.room.RoomContext.pushRoom(roomId);
             try {
-                if (RELOADED_ROOMS.add(room.roomId)) {
+                if (RELOADED_ROOMS.add(roomId)) {
                     reloadIfIdle(gameKey);
                     for (String sub : room.subGames()) {
                         if (!sub.equalsIgnoreCase(gameKey)) {
@@ -178,9 +311,9 @@ public final class RoomActions {
             }
             if (plugin != null) {
                 plugin.getLogger().info("[/hub join] " + p.getName() + " 执行 " + join
-                        + "（房间上下文已绑定 " + gameKey + " -> " + room.roomId + "）");
+                        + "（房间上下文已绑定 " + gameKey + " -> " + roomId + "）");
             }
-            com.hub.room.RoomContext.pushRoom(room.roomId);
+            com.hub.room.RoomContext.pushRoom(roomId);
             try {
                 com.hub.room.RoomContext.dispatch(p, join);
             } finally {
@@ -190,34 +323,41 @@ public final class RoomActions {
             // **精确盖章**：房间上下文是"按游戏"存的一个槽，同一游戏开两个房间时会互相覆盖。
             // 所以这里以"玩家实际进的那个房间"为准，把房间 id 记到他的会话上——
             // 对局结束时框架靠它决定销毁哪个房间（同游戏多房间时不会删错）。
-            stampRoomLater(p, room.roomId, 0);
+            stampRoomLater(p, roomId, 0);
+
+            long gameInitNanos = Math.max(0L, System.nanoTime() - initStartNanos);
+            RoomCreateMetrics.recordFirstJoin(roomId, teleportNanos, gameInitNanos, asyncTeleport);
 
             // **入房后自检**（R3 失败可见）：2 秒后若这个玩家还没挂上任何会话，
             // 说明游戏侧的 join 被静默拒绝了 —— 这是最难查的一类问题
             //（真实事故：`liveArena(keyOf(player))` 被误改到 join 第一行 → 永远"场不存在"，
             //  控制台一行日志都没有）。这里统一留一条可查的警告。
             final String joinCmd = join;
-            org.bukkit.Bukkit.getScheduler().runTaskLater(
-                    org.bukkit.Bukkit.getPluginManager().getPlugin("HubCore"),
-                    () -> {
-                        Player online = org.bukkit.Bukkit.getPlayer(p.getUniqueId());
-                        if (online == null || !online.isOnline()
-                                || !roomId.equals(com.hub.room.RoomContext.roomIdOfPlayer(online.getUniqueId()))) {
-                            return;
-                        }
-                        if (com.hub.session.PlayerSessions.sessionOf(online.getUniqueId()) == null) {
-                            log(plugin, "[/hub join] ⚠ " + online.getName() + " 进房后**没有会话**："
-                                    + "房间 " + roomId + "，执行的命令 /" + joinCmd
-                                    + " —— 游戏侧的 join 很可能被静默拒绝了（查该游戏的控制台输出）");
-                        }
-                    }, 40L);
+            Plugin hub = plugin != null ? plugin : Bukkit.getPluginManager().getPlugin("HubCore");
+            if (hub != null && hub.isEnabled()) {
+                Bukkit.getScheduler().runTaskLater(
+                        hub,
+                        () -> {
+                            Player online = Bukkit.getPlayer(p.getUniqueId());
+                            if (online == null || !online.isOnline()
+                                    || !roomId.equals(com.hub.room.RoomContext.roomIdOfPlayer(online.getUniqueId()))) {
+                                return;
+                            }
+                            if (com.hub.session.PlayerSessions.sessionOf(online.getUniqueId()) == null) {
+                                log(plugin, "[/hub join] ⚠ " + online.getName() + " 进房后**没有会话**："
+                                        + "房间 " + roomId + "，执行的命令 /" + joinCmd
+                                        + " —— 游戏侧的 join 很可能被静默拒绝了（查该游戏的控制台输出）");
+                            }
+                        }, 40L);
+            }
             p.sendMessage(LEGACY.deserialize("&a已进入房间 &f" + roomId
-                    + " &7并加入 &f/" + join + "&7（模板 &f" + room.template.key() + "&7）"));
+                    + " &7并加入 &f/" + join + "&7（模板 &f" + tplKey + "&7）"));
         } else {
+            long gameInitNanos = Math.max(0L, System.nanoTime() - initStartNanos);
+            RoomCreateMetrics.recordFirstJoin(roomId, teleportNanos, gameInitNanos, asyncTeleport);
             p.sendMessage(LEGACY.deserialize("&a已进入房间 &f" + roomId
                     + "&7（游戏 &f" + gameKey + "&7 没配 join-command）"));
         }
-        return true;
     }
 
     /**
@@ -286,7 +426,9 @@ public final class RoomActions {
             return;   // 这个游戏可能压根没有会话（例如公共设施型），放弃
         }
         long[] delays = {1L, 5L, 20L};
-        org.bukkit.Bukkit.getScheduler().runTaskLater(plugin,
-                () -> stampRoomLater(p, roomId, attempt + 1), delays[Math.min(attempt, 2)]);
+        if (plugin != null && plugin.isEnabled()) {
+            Bukkit.getScheduler().runTaskLater(plugin,
+                    () -> stampRoomLater(p, roomId, attempt + 1), delays[Math.min(attempt, 2)]);
+        }
     }
 }

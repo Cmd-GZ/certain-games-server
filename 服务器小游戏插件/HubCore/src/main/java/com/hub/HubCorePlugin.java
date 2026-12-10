@@ -60,6 +60,8 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
         saveDefaultConfig();
         ensureTabDefaults();
         manager = new HubManager(this);
+        com.hub.gui.RoomGui.init(this);
+        com.hub.RoomActions.init(this);
         registry = new GameRegistry(this);
         registry.rescan();
         // 菜单审计必须**在注册表就绪之后**：它要用 registry 把显示名解析成 gameKey。
@@ -155,8 +157,6 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
         // 每秒刷新观战提示；被观战的对局一结束就把观众送回大厅
         getServer().getScheduler().runTaskTimer(this, manager::tickSpectate, 20L, 20L);
 
-        com.hub.gui.RoomGui.init(this);
-        com.hub.RoomActions.init(this);
         getLogger().info("HubCore 已启用。大厅：" + manager.getLobby());
     }
 
@@ -704,7 +704,50 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
-            return startsWith(Arrays.asList("menu", "set", "reload", "lock", "item", "games", "arena", "doctor", "room", "start", "stop"), args[0]);
+            return startsWith(Arrays.asList("menu", "set", "reload", "lock", "item", "games", "arena", "doctor", "room", "join", "create", "start", "stop"), args[0]);
+        }
+        if (args[0].equalsIgnoreCase("room")) {
+            if (args.length == 2) {
+                return startsWith(Arrays.asList(
+                        "list", "gui", "maps", "templates", "create", "delete", "info", "actions", "metrics", "copy"),
+                        args[1]);
+            }
+            String sub = args[1].toLowerCase();
+            if (args.length == 3) {
+                if (sub.equals("metrics") || sub.equals("perf")) {
+                    return startsWith(Arrays.asList("reset"), args[2]);
+                }
+                if (sub.equals("copy")) {
+                    return startsWith(Arrays.asList("mode", "reflink", "reload"), args[2]);
+                }
+                if (sub.equals("delete") || sub.equals("del") || sub.equals("info")
+                        || sub.equals("actions") || sub.equals("act")) {
+                    List<String> ids = new ArrayList<>();
+                    for (var r : com.hub.room.RoomManager.rooms()) {
+                        ids.add(r.roomId);
+                    }
+                    return startsWith(ids, args[2]);
+                }
+                if (sub.equals("create")) {
+                    List<String> tpls = new ArrayList<>();
+                    for (var t : com.hub.room.RoomManager.templates()) {
+                        tpls.add(t.key());
+                    }
+                    return startsWith(tpls, args[2]);
+                }
+                if (sub.equals("maps") || sub.equals("map") || sub.equals("gui") || sub.equals("ui")) {
+                    return startsWith(new ArrayList<>(com.hub.room.GameMaps.games()), args[2]);
+                }
+            }
+            if (args.length == 4 && sub.equals("copy")) {
+                if (args[2].equalsIgnoreCase("mode")) {
+                    return startsWith(Arrays.asList("full", "mca"), args[3]);
+                }
+                if (args[2].equalsIgnoreCase("reflink")) {
+                    return startsWith(Arrays.asList("auto", "never"), args[3]);
+                }
+            }
+            return List.of();
         }
         if (args[0].equalsIgnoreCase("arena")) {
             if (args.length == 2) {
@@ -794,7 +837,10 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
             return;
         }
         if (!com.hub.RoomActions.join(p, args[1])) {
-            sender.sendMessage(LEGACY.deserialize("&c没有这个房间，或房间世界还没加载好：&f" + args[1]));
+            var room = com.hub.room.RoomManager.room(args[1]);
+            if (room == null || room.world == null || !room.acceptingPlayers()) {
+                sender.sendMessage(LEGACY.deserialize("&c没有这个房间，或房间世界还没加载好：&f" + args[1]));
+            }
         }
     }
 
@@ -854,18 +900,33 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
             }
             final boolean wrappedFinal = wrapped;
             final String desiredId = args.length >= 4 ? args[3] : null;
-            sender.sendMessage(LEGACY.deserialize("&7正在按地图 &f" + map + " &7创建房间（"
+            final String mapFinal = map;
+            final String gameFinal = gameMap.game();
+            final String senderName = sender.getName();
+            sender.sendMessage(LEGACY.deserialize("&7正在按地图 &f" + mapFinal + " &7创建房间（"
                     + gameMap.worlds().size() + " 个世界）"
                     + (wrappedFinal ? "&7【子小游戏 → 套壳成单人派对】" : "") + "…"));
-            com.hub.room.RoomManager.Room room =
-                    com.hub.room.RoomManager.createForMap(gameMap, desiredId);
-            if (room == null) {
-                sender.sendMessage(LEGACY.deserialize("&c创建失败（详情见控制台）：&f" + map));
-                return;
-            }
-            sender.sendMessage(LEGACY.deserialize("&a已创建房间 &f" + room.roomId
-                    + "&a（地图 &f" + map + "&a，&f" + room.instances().size()
-                    + "&a 个世界）。加入：&f/hub join " + room.roomId));
+            com.hub.room.RoomManager.createForMapAsync(gameMap, desiredId, "cmd", (room, err) -> {
+                boolean canReply = !(sender instanceof Player p) || p.isOnline();
+                if (room == null) {
+                    String detail = (err == null || err.isBlank()) ? "详情见控制台与 /hub doctor" : err;
+                    getLogger().warning("[/hub create] " + senderName + " 按地图建房失败"
+                            + "（游戏 " + gameFinal + "，地图 " + mapFinal + "）：" + detail);
+                    if (canReply) {
+                        sender.sendMessage(LEGACY.deserialize("&c创建失败（&f" + mapFinal + "&c）：&7" + detail));
+                    }
+                    return;
+                }
+                getLogger().info("[/hub create] " + senderName + " 建房间 " + room.roomId
+                        + "（游戏 " + gameFinal + "，地图 " + mapFinal + "，"
+                        + room.instances().size() + " 个世界"
+                        + (wrappedFinal ? "，单人派对套壳" : "") + "）");
+                if (canReply) {
+                    sender.sendMessage(LEGACY.deserialize("&a已创建房间 &f" + room.roomId
+                            + "&a（地图 &f" + mapFinal + "&a，&f" + room.instances().size()
+                            + "&a 个世界）。加入：&f/hub join " + room.roomId));
+                }
+            });
             return;
         }
 
@@ -897,15 +958,21 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
         sender.sendMessage(LEGACY.deserialize("&7正在从模板 &f" + tpl + " &7创建房间…"));
         String desired = args.length >= 4 ? args[3] : null;   // 可选：指定房间名
         com.hub.room.RoomManager.createAsync(tpl, desired, arenaForRoom, room -> {
+            boolean canReply = !(sender instanceof Player p) || p.isOnline();
             if (room == null) {
-                sender.sendMessage(LEGACY.deserialize("&c创建失败（模板目录缺失 / 达到上限），详情见控制台与 /hub doctor。"));
+                getLogger().warning("[/hub create] " + sender.getName() + " 按模板建房失败（模板 " + tpl + "）");
+                if (canReply) {
+                    sender.sendMessage(LEGACY.deserialize("&c创建失败（模板目录缺失 / 达到上限），详情见控制台与 /hub doctor。"));
+                }
                 return;
             }
             getLogger().info("[/hub create] " + sender.getName() + " 建房间 " + room.roomId
                     + "（游戏 " + gameFinal + "，地图 " + mapFinal + "，模板 " + tpl
                     + (arenaForRoom.isBlank() ? "" : "，场地名 " + arenaForRoom) + "）");
-            sender.sendMessage(LEGACY.deserialize("&a已创建房间 &f" + room.roomId
-                    + "&7（模板 &f" + tpl + "&7）。加入：&f/hub join " + room.roomId));
+            if (canReply) {
+                sender.sendMessage(LEGACY.deserialize("&a已创建房间 &f" + room.roomId
+                        + "&7（模板 &f" + tpl + "&7）。加入：&f/hub join " + room.roomId));
+            }
         });
     }
 
@@ -1117,12 +1184,21 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                 sender.sendMessage(LEGACY.deserialize("&7正在从模板 &f" + tpl + " &7创建房间…"));
                 // 异步创建：复制在异步线程，createWorld 回主线程（避免卡主线程 → 全服卡顿）
                 com.hub.room.RoomManager.createAsync(tpl, name, room -> {
+                    boolean canReply = !(replyTo instanceof Player p) || p.isOnline();
                     if (room == null) {
-                        replyTo.sendMessage(LEGACY.deserialize("&c创建失败，原因见控制台与 /hub doctor。"));
+                        getLogger().warning("[/hub room create] " + replyTo.getName()
+                                + " 按模板建房失败（模板 " + tpl + "）");
+                        if (canReply) {
+                            replyTo.sendMessage(LEGACY.deserialize("&c创建失败，原因见控制台与 /hub doctor。"));
+                        }
                     } else {
-                        replyTo.sendMessage(LEGACY.deserialize("&a已创建房间 &f" + room.roomId
-                                + " &7（世界 &f" + room.world.getName() + "&7）。"
-                                + "用 &f/gw tp " + room.roomId + " &7进去看。"));
+                        getLogger().info("[/hub room create] " + replyTo.getName()
+                                + " 已创建房间 " + room.roomId + "（模板 " + tpl + "）");
+                        if (canReply) {
+                            replyTo.sendMessage(LEGACY.deserialize("&a已创建房间 &f" + room.roomId
+                                    + " &7（世界 &f" + room.world.getName() + "&7）。"
+                                    + "用 &f/gw tp " + room.roomId + " &7进去看。"));
+                        }
                     }
                 });
             }
@@ -1136,6 +1212,97 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                         ? "&a已删除房间 &f" + args[2]
                         : "&c没有这个房间：&f" + args[2]));
             }
+            case "metrics", "perf" -> {
+                if (args.length >= 3 && "reset".equalsIgnoreCase(args[2])) {
+                    com.hub.room.RoomCreateMetrics.reset();
+                    sender.sendMessage(LEGACY.deserialize("&a已重置房间创建与首次进房耗时指标。"));
+                    getLogger().info("[/hub room metrics] " + sender.getName() + " 重置了建房指标");
+                    return;
+                }
+                var summary = com.hub.room.RoomCreateMetrics.summarize();
+                sender.sendMessage(LEGACY.deserialize("&6===== 房间创建耗时指标 &7(/hub room metrics) &6====="));
+                sender.sendMessage(LEGACY.deserialize("&7当前配置：&fmode=" + com.hub.room.RoomManager.copyMode()
+                        + " &7reflink=&f" + com.hub.room.RoomManager.reflinkMode()
+                        + " &7并发=&f" + com.hub.room.RoomManager.copyConcurrency()
+                        + " &7FS=&f" + com.hub.room.RoomManager.fileStoreType()
+                        + " &7待建=&f" + com.hub.room.RoomManager.pendingCount()
+                        + " &7删目录中=&f" + com.hub.room.RoomManager.deletingWorldCount()));
+                for (String line : summary.formatLines()) {
+                    sender.sendMessage(LEGACY.deserialize("&7" + line));
+                }
+                var recent = com.hub.room.RoomCreateMetrics.recent(5);
+                if (recent.isEmpty()) {
+                    sender.sendMessage(LEGACY.deserialize("&7（暂无建房追踪记录；用 /hub create 或菜单建房后产生）"));
+                } else {
+                    sender.sendMessage(LEGACY.deserialize("&b最近 " + recent.size() + " 条追踪："));
+                    for (var trace : recent) {
+                        String logLine = trace.hasFirstJoin()
+                                ? trace.formatFullChainLog()
+                                : trace.formatCreateLog();
+                        sender.sendMessage(LEGACY.deserialize(" &7- &f" + logLine));
+                    }
+                }
+            }
+            case "copy" -> {
+                if (args.length < 3) {
+                    sender.sendMessage(LEGACY.deserialize("&6===== 房间复制配置 &7(/hub room copy) &6====="));
+                    sender.sendMessage(LEGACY.deserialize("&7mode=&f" + com.hub.room.RoomManager.copyMode()
+                            + " &7reflink=&f" + com.hub.room.RoomManager.reflinkMode()
+                            + " &7并发=&f" + com.hub.room.RoomManager.copyConcurrency()
+                            + " &7默认缓冲=&f" + com.hub.room.RoomManager.defaultBufferBlocks()
+                            + " &7FS=&f" + com.hub.room.RoomManager.fileStoreType()
+                            + " &7待建=&f" + com.hub.room.RoomManager.pendingCount()
+                            + " &7删目录中=&f" + com.hub.room.RoomManager.deletingWorldCount()));
+                    sender.sendMessage(LEGACY.deserialize(
+                            "&7用法：&f/hub room copy mode <full|mca> &7| &freflink <auto|never> &7| &freload"));
+                    sender.sendMessage(LEGACY.deserialize("&8（运行期内存切换，不回写磁盘 templates.yml）"));
+                    return;
+                }
+                String action = args[2].toLowerCase();
+                switch (action) {
+                    case "mode" -> {
+                        if (args.length < 4) {
+                            sender.sendMessage(LEGACY.deserialize("&c用法：/hub room copy mode <full|mca>"));
+                            return;
+                        }
+                        if (com.hub.room.RoomManager.setCopyMode(args[3])) {
+                            sender.sendMessage(LEGACY.deserialize("&a已切换运行期复制模式为 &f"
+                                    + com.hub.room.RoomManager.copyMode() + " &7（不写盘 templates.yml）"));
+                            getLogger().info("[/hub room copy] " + sender.getName()
+                                    + " 切换 copyMode=" + com.hub.room.RoomManager.copyMode());
+                        } else {
+                            sender.sendMessage(LEGACY.deserialize("&c无效复制模式：&f" + args[3]
+                                    + " &7（仅支持 full 或 mca）"));
+                        }
+                    }
+                    case "reflink" -> {
+                        if (args.length < 4) {
+                            sender.sendMessage(LEGACY.deserialize("&c用法：/hub room copy reflink <auto|never>"));
+                            return;
+                        }
+                        if (com.hub.room.RoomManager.setReflinkMode(args[3])) {
+                            sender.sendMessage(LEGACY.deserialize("&a已切换运行期 reflink 模式为 &f"
+                                    + com.hub.room.RoomManager.reflinkMode() + " &7（不写盘 templates.yml）"));
+                            getLogger().info("[/hub room copy] " + sender.getName()
+                                    + " 切换 reflinkMode=" + com.hub.room.RoomManager.reflinkMode());
+                        } else {
+                            sender.sendMessage(LEGACY.deserialize("&c拒绝非法 reflink 模式：&f" + args[3]
+                                    + " &7（仅允许 auto 或 never，严禁 always）"));
+                        }
+                    }
+                    case "reload" -> {
+                        com.hub.room.RoomManager.reloadCopyConfig();
+                        sender.sendMessage(LEGACY.deserialize("&a已从 templates.yml 重载复制配置：&fmode="
+                                + com.hub.room.RoomManager.copyMode()
+                                + " reflink=" + com.hub.room.RoomManager.reflinkMode()
+                                + " 并发=" + com.hub.room.RoomManager.copyConcurrency()
+                                + " 缓冲=" + com.hub.room.RoomManager.defaultBufferBlocks()));
+                        getLogger().info("[/hub room copy] " + sender.getName() + " 重载了复制配置");
+                    }
+                    default -> sender.sendMessage(LEGACY.deserialize(
+                            "&c用法：/hub room copy [mode <full|mca> | reflink <auto|never> | reload]"));
+                }
+            }
             case "info" -> {
                 if (args.length < 3) {
                     sender.sendMessage(LEGACY.deserialize("&c用法：/hub room info <房间名>"));
@@ -1148,20 +1315,27 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                 }
                 sender.sendMessage(LEGACY.deserialize("&7房间 &f" + room.roomId));
                 sender.sendMessage(LEGACY.deserialize(" &7模板 &f" + room.template.key()
-                        + " &7游戏 &f" + (room.game().isEmpty() ? "-" : room.game()) + "&7地图 &f" + room.map()));
+                        + " &7游戏 &f" + (room.game().isEmpty() ? "-" : room.game()) + " &7地图 &f" + room.map()));
                 sender.sendMessage(LEGACY.deserialize(" &7世界 &f"
                         + (room.world == null ? "未加载" : room.world.getName())
                         + " &7人数 &f" + room.playerCount()
                         + " &7年龄 &f" + room.ageSeconds() + "s"
                         + " &7空置 &f" + room.idleSeconds() + "s"));
+                var trace = room.createTrace();
+                if (trace != null) {
+                    sender.sendMessage(LEGACY.deserialize(" &7耗时 &f"
+                            + (trace.hasFirstJoin() ? trace.formatFullChainLog() : trace.formatCreateLog())));
+                }
             }
             default -> {
                 var rooms = com.hub.room.RoomManager.rooms();
-                sender.sendMessage(LEGACY.deserialize("&7房间 " + rooms.size() + " 个："));
+                int pending = com.hub.room.RoomManager.pendingCount();
+                sender.sendMessage(LEGACY.deserialize("&7房间 " + rooms.size() + " 个"
+                        + (pending > 0 ? "（待建 " + pending + " 个）" : "") + "："));
                 for (var r : rooms) {
                     sender.sendMessage(LEGACY.deserialize(" &7- &f" + r.describe()));
                 }
-                if (rooms.isEmpty()) {
+                if (rooms.isEmpty() && pending == 0) {
                     sender.sendMessage(LEGACY.deserialize(" &7（空）用 &f/hub room templates &7看可用模板"));
                 }
             }
@@ -1336,7 +1510,26 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
         if (!com.hub.room.RoomManager.isReady()) {
             out.add("&b[房间] &70 个房间 &7（引擎未就绪，见 MiniGameLib/templates.yml）");
         } else {
-            out.add("&b[房间] &f" + rooms.size() + " 个在用，模板 &f" + tpls.size() + " 个");
+            int pendingCount = com.hub.room.RoomManager.pendingCount();
+            int deletingWorlds = com.hub.room.RoomManager.deletingWorldCount();
+            out.add("&b[房间] &f" + rooms.size() + " 个在用，&7待建 &f" + pendingCount
+                    + "&7，模板 &f" + tpls.size() + " 个"
+                    + (deletingWorlds > 0 ? "&7，删目录中 &f" + deletingWorlds : "")
+                    + " &7| 复制=&f" + com.hub.room.RoomManager.copyMode()
+                    + "/" + com.hub.room.RoomManager.reflinkMode()
+                    + " &7并发=&f" + com.hub.room.RoomManager.copyConcurrency()
+                    + " &7FS=&f" + com.hub.room.RoomManager.fileStoreType());
+            if (pendingCount > 0) {
+                int pShown = 0;
+                for (var pr : com.hub.room.RoomManager.pendingRooms()) {
+                    if (pShown++ >= 4) {
+                        out.add("  &7… 还有 " + (pendingCount - 4) + " 个待建房间");
+                        break;
+                    }
+                    out.add("  &7[待建] &f" + pr.roomId() + " &7(" + pr.gameKey() + "/" + pr.mapName()
+                            + ", " + pr.worldNames().size() + " 世界)");
+                }
+            }
             for (var t : tpls) {
                 out.add("  &7模板 &f" + t.describe()
                         + (t.dir().isDirectory() ? "" : " &c(目录缺失)"));
@@ -1348,6 +1541,22 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                     break;
                 }
                 out.add("  &7- &f" + r.describe());
+            }
+            var createSummary = com.hub.room.RoomCreateMetrics.summarize();
+            if (createSummary.count() > 0) {
+                out.add("&b[建房耗时] &f" + createSummary.count() + " 次 &7（成功 &f"
+                        + createSummary.successCount() + " &7/ 失败 &f" + createSummary.failureCount()
+                        + " &7/ 含首进 &f" + createSummary.firstJoinCount() + "&7）");
+                if (createSummary.successCount() > 0) {
+                    out.add("  &7复制：&f" + createSummary.copy().format()
+                            + " &7| 加载：&f" + createSummary.load().format());
+                    out.add("  &7总耗时：&f" + createSummary.total().format()
+                            + " &7| 峰值tick：&f" + createSummary.peakTickMs().format());
+                    if (createSummary.firstJoinCount() > 0) {
+                        out.add("  &7首进传送：&f" + createSummary.teleport().format()
+                                + " &7| 游戏初始化：&f" + createSummary.gameInit().format());
+                    }
+                }
             }
             // ---- 7b. 多房间（D22 后半）：同一游戏是否同时开了多个房间 --
             java.util.Map<String, Integer> perGame = new java.util.LinkedHashMap<>();

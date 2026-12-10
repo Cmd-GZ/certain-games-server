@@ -992,7 +992,6 @@ public class HubManager implements HubService {
      * 所以先让注册表把显示名解析成 id，再按 id 匹配。
      */
     private String matchRoomGame(String game) {
-        com.hub.gui.RoomGui.init(plugin);
         String key = layout().resolveGameKey(game);
         if (key != null) {
             return com.hub.gui.RoomGui.matchTemplateGame(key);
@@ -1132,7 +1131,6 @@ public class HubManager implements HubService {
      * 游戏槽位的 action 应该是 `game:<显示名>`，由框架派生房间流程（R1 单一事实源）。
      */
     public void auditMenuActions() {
-        com.hub.gui.RoomGui.init(plugin);
         var items = plugin.getConfig().getConfigurationSection("menu.items");
         if (items == null) {
             return;
