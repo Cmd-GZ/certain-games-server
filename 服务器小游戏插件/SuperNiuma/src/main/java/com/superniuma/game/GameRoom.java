@@ -113,6 +113,7 @@ public final class GameRoom {
     private RoundData roundData = new RoundData();
     private double lastClearRate = 1.0;
     private UUID host;
+    private long lastTeleportNanos;
 
     GameRoom(SuperNiumaPlugin plugin, String id, Room instance, Arena arena, GameMode mode,
              int teamCount, int winScore, int maxRounds, int maxPlayers, Player host) {
@@ -136,6 +137,10 @@ public final class GameRoom {
 
     SuperNiumaSession gameSession() {
         return gameSession;
+    }
+
+    long lastTeleportNanos() {
+        return lastTeleportNanos;
     }
 
     void beginTicking() {
@@ -341,8 +346,11 @@ public final class GameRoom {
         }
         switch (phase) {
             case WAITING -> {
+                lastTeleportNanos = 0L;
                 if (arena.getSpawn() != null) {
+                    long tp0 = System.nanoTime();
                     player.teleport(arena.getSpawn());
+                    lastTeleportNanos = Math.max(0L, System.nanoTime() - tp0);
                 }
                 player.setGameMode(org.bukkit.GameMode.ADVENTURE);
                 giveWaitItems(player);

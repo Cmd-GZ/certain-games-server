@@ -1,11 +1,15 @@
 package com.deathswap.game;
 
 import com.deathswap.DeathSwapPlugin;
+import com.deathswap.Msg;
 import com.hub.api.HubAPI;
+import com.hub.diagnostics.Failures;
 import org.bukkit.Bukkit;
 import com.hub.room.GameDelegation;
 import com.hub.room.GameMaps;
 import com.hub.room.RoomContext;
+import com.hub.room.RoomCreateMetrics;
+import com.hub.session.GameSession;
 import com.hub.session.PlayerSessions;
 import org.bukkit.entity.Player;
 
@@ -15,7 +19,10 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /** 所有房间的登记表。 */
 public final class RoomManager {
@@ -25,24 +32,110 @@ public final class RoomManager {
     private final Map<UUID, Room> byPlayer = new HashMap<>();
     /** 登录后还留着对局席位、等待自动送回房间的玩家。 */
     private final java.util.Set<UUID> rejoiningSoon = new java.util.HashSet<>();
+    /** 正在异步建房中的玩家，防连点并发开多间房。 */
+    private final Set<UUID> creatingPlayers = ConcurrentHashMap.newKeySet();
+
     public RoomManager(DeathSwapPlugin plugin) {
         this.plugin = plugin;
     }
 
-    public Room create(RoomMode mode, int teamCount, Player host) {
-        if (!PlayerSessions.isInLobby(host.getUniqueId()) || byPlayer.containsKey(host.getUniqueId())) {
-            throw new IllegalStateException("请先退出当前对局。");
+    public void createAsync(RoomMode mode, int teamCount, Player host,
+                            Consumer<Room> onSuccess, Consumer<String> onError) {
+        UUID hostId = host.getUniqueId();
+        if (!creatingPlayers.add(hostId)) {
+            if (onError != null) {
+                onError.accept("正在为你创建房间，请稍候…");
+            }
+            return;
+        }
+        if (!PlayerSessions.isInLobby(hostId) || byPlayer.containsKey(hostId)) {
+            creatingPlayers.remove(hostId);
+            if (onError != null) {
+                onError.accept("请先退出当前对局。");
+            }
+            return;
         }
         String name = mode == RoomMode.SOLO ? "单人" : "团队" + teamCount + "队";
         var map = GameMaps.get("deathswap", name);
         if (map == null) {
-            throw new IllegalStateException("未配置死亡交换地图 " + name + "。");
+            creatingPlayers.remove(hostId);
+            if (onError != null) {
+                onError.accept("未配置死亡交换地图 " + name + "。");
+            }
+            return;
         }
-        var instance = com.hub.room.RoomManager.createForMap(map, null);
-        if (instance == null) {
-            throw new IllegalStateException("创建死亡交换房间失败，请查看 /hub doctor。");
+        Msg.send(host, "&7正在创建死亡交换房间…");
+        com.hub.room.RoomManager.createForMapAsync(map, null, "game:deathswap", (instance, err) -> {
+            creatingPlayers.remove(hostId);
+            if (instance == null) {
+                if (onError != null) {
+                    onError.accept(err == null || err.isBlank()
+                            ? "创建死亡交换房间失败，请查看 /hub doctor。"
+                            : "创建死亡交换房间失败：" + err);
+                }
+                return;
+            }
+            if (!host.isOnline()
+                    || !PlayerSessions.isInLobby(hostId)
+                    || byPlayer.containsKey(hostId)
+                    || !instance.acceptingPlayers()
+                    || com.hub.room.RoomManager.room(instance.roomId) != instance) {
+                rollbackUnusedRoom(instance);
+                if (host.isOnline() && onError != null) {
+                    onError.accept("你当前状态已变更，无法加入新房间。");
+                }
+                return;
+            }
+            Room room = null;
+            try {
+                long initStart = System.nanoTime();
+                room = register(instance, mode, teamCount, host, null);
+                boolean joined = join(room.id(), host);
+                long joinTotal = Math.max(0L, System.nanoTime() - initStart);
+                if (!joined) {
+                    room.abortSetup();
+                    rooms.remove(room.id(), room);
+                    rollbackUnusedRoom(instance);
+                    if (onError != null) {
+                        onError.accept("无法加入刚创建的房间，请稍后重试。");
+                    }
+                    return;
+                }
+                long tpNanos = Math.min(room.lastTeleportNanos(), joinTotal);
+                long initNanos = Math.max(0L, joinTotal - tpNanos);
+                RoomCreateMetrics.recordFirstJoin(instance.roomId, tpNanos, initNanos, false);
+                if (onSuccess != null) {
+                    onSuccess.accept(room);
+                }
+            } catch (RuntimeException ex) {
+                Failures.recordAndWarn("DeathSwap.createAsync/" + instance.roomId, ex);
+                if (room != null) {
+                    room.abortSetup();
+                    rooms.remove(room.id(), room);
+                }
+                rollbackUnusedRoom(instance);
+                if (onError != null) {
+                    onError.accept("初始化死亡交换房间失败，请查看 /hub doctor。");
+                }
+            }
+        });
+    }
+
+    private void rollbackUnusedRoom(com.hub.room.RoomManager.Room instance) {
+        if (instance == null || !instance.acceptingPlayers()
+                || com.hub.room.RoomManager.room(instance.roomId) != instance) {
+            return;
         }
-        return register(instance, mode, teamCount, host, null);
+        if (instance.playerCount() > 0 || rooms.containsKey(instance.roomId)) {
+            return;
+        }
+        boolean hasActiveSession = GameSession.activeSessions().stream()
+                .anyMatch(s -> instance.roomId.equals(s.roomId()));
+        if (hasActiveSession) {
+            return;
+        }
+        plugin.getLogger().info("[DeathSwap] 玩家离线、状态变更或进房失败，回滚空房 " + instance.roomId);
+        com.hub.room.RoomManager.deleteOwnedBy(instance.roomId, "deathswap");
     }
 
     public boolean joinCurrent(Player player, boolean party) {
@@ -96,6 +189,9 @@ public final class RoomManager {
     }
 
     public boolean join(String roomId, Player player) {
+        if (creatingPlayers.contains(player.getUniqueId())) {
+            return false;
+        }
         Room room = byId(roomId);
         if (room == null) {
             return false;
@@ -200,6 +296,7 @@ public final class RoomManager {
         rooms.clear();
         byPlayer.clear();
         rejoiningSoon.clear();
+        creatingPlayers.clear();
     }
 
 }

@@ -50,8 +50,8 @@ public final class MenuListener {
             RoomMode mode = parts[1].equalsIgnoreCase("solo") ? RoomMode.SOLO : RoomMode.TEAM;
             int teams = mode == RoomMode.TEAM && parts.length > 2
                     ? Integer.parseInt(parts[2]) : 0;
-            create(player, mode, teams);
             player.closeInventory();
+            create(player, mode, teams);
             return;
         }
         if (action.startsWith("team:")) {
@@ -74,15 +74,18 @@ public final class MenuListener {
             Msg.send(player, "&c你没有权限使用死亡交换。");
             return;
         }
-        try {
-            Room room = plugin.rooms().create(mode, teams, player);
-            if (plugin.rooms().join(room.id(), player)) {
-                Msg.send(player, "&a已创建房间 &e" + room.id()
-                        + (mode == RoomMode.SOLO ? "&a（单人模式）" : "&a（团队模式，" + room.teamCount() + " 队）"));
-            }
-        } catch (IllegalStateException ex) {
-            Msg.send(player, "&c" + ex.getMessage());
-        }
+        plugin.rooms().createAsync(mode, teams, player,
+                room -> {
+                    if (player.isOnline()) {
+                        Msg.send(player, "&a已创建房间 &e" + room.id()
+                                + (mode == RoomMode.SOLO ? "&a（单人模式）" : "&a（团队模式，" + room.teamCount() + " 队）"));
+                    }
+                },
+                err -> {
+                    if (player.isOnline()) {
+                        Msg.send(player, "&c" + err);
+                    }
+                });
     }
 
     public void onInteract(PlayerInteractEvent event) {

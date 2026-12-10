@@ -3,9 +3,7 @@ package com.superniuma.menu;
 import com.superniuma.Msg;
 import com.superniuma.SuperNiumaPlugin;
 import com.superniuma.arena.Arena;
-import com.superniuma.game.RoomManager.CreateException;
 import com.superniuma.game.GameMode;
-import com.superniuma.game.GameRoom;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -127,7 +125,8 @@ public final class CreateRoomMenu {
     }
 
     public static void create(SuperNiumaPlugin plugin, Player player) {
-        Draft draft = DRAFTS.get(player.getUniqueId());
+        UUID id = player.getUniqueId();
+        Draft draft = DRAFTS.get(id);
         if (draft == null) {
             return;
         }
@@ -139,19 +138,22 @@ public final class CreateRoomMenu {
             Msg.send(player, "&c这张地图还没有配置完整。");
             return;
         }
-        GameRoom room;
-        try {
-            room = plugin.rooms().create(draft.arena, draft.mode, draft.teamCount,
-                    draft.winScore, draft.maxRounds, player);
-        } catch (CreateException ex) {
-            Msg.send(player, "&c无法创建房间副本：" + ex.getMessage());
-            return;
-        }
-        DRAFTS.remove(player.getUniqueId());
+        DRAFTS.remove(id);
         player.closeInventory();
-        Msg.send(player, "&a房间已创建：&e" + room.id() + " &7（" + room.modeText()
-                + "，目标 " + room.winScore() + " 分，最高 " + room.maxRounds() + " 回合）");
-        Msg.send(player, "&7其他玩家可用 &f/sn join " + room.id() + " &7或打开菜单加入。");
+        plugin.rooms().createAsync(draft.arena, draft.mode, draft.teamCount,
+                draft.winScore, draft.maxRounds, player,
+                room -> {
+                    if (player.isOnline()) {
+                        Msg.send(player, "&a房间已创建：&e" + room.id() + " &7（" + room.modeText()
+                                + "，目标 " + room.winScore() + " 分，最高 " + room.maxRounds() + " 回合）");
+                        Msg.send(player, "&7其他玩家可用 &f/sn join " + room.id() + " &7或打开菜单加入。");
+                    }
+                },
+                err -> {
+                    if (player.isOnline()) {
+                        Msg.send(player, "&c无法创建房间副本：" + err);
+                    }
+                });
     }
 
     private static String modeText(Draft draft) {

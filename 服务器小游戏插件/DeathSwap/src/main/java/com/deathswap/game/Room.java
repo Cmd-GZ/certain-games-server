@@ -114,6 +114,7 @@ public final class Room implements WaitCountdown.Host {
     private long startMillis;
     private Location waitingSpawn;
     private boolean waitingBuilt;
+    private long lastTeleportNanos;
 
     public Room(DeathSwapPlugin plugin, String id, RoomMode mode, int teamCount,
                 UUID host, int maxPlayers, World world, boolean party) {
@@ -264,9 +265,12 @@ public final class Room implements WaitCountdown.Host {
         participants.put(participant.uuid(), participant);
         saveState(player);
         prepareWaitingPlayer(player);
+        lastTeleportNanos = 0L;
         Location wait = waitingSpawn();
         if (wait != null) {
+            long tp0 = System.nanoTime();
             player.teleport(wait);
+            lastTeleportNanos = Math.max(0L, System.nanoTime() - tp0);
         }
         HubAPI.setGame(player.getUniqueId(), GAME_NAME);
         if (!party) {
@@ -1578,6 +1582,14 @@ public final class Room implements WaitCountdown.Host {
                 }
             }
         }
+    }
+
+    long lastTeleportNanos() {
+        return lastTeleportNanos;
+    }
+
+    void abortSetup() {
+        session.end(EndReason.ABORT);
     }
 
     public void shutdown() {

@@ -10,9 +10,11 @@ import com.hub.room.GameDelegation;
 import com.hub.room.GameMap;
 import com.hub.room.GameMaps;
 import com.hub.room.RoomContext;
+import com.hub.room.RoomCreateMetrics;
 import com.hub.room.RoomManager;
 import com.hub.room.RoomManager.Room;
 import com.hub.session.EndReason;
+import com.hub.session.GameSession;
 import com.hub.session.PlayerSessions;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
@@ -59,6 +61,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 惊天矿工团核心：
@@ -96,6 +99,8 @@ public class BlockedCombatManager {
     private final Map<String, WaitCountdown> waits = new LinkedHashMap<>();
     private final Map<BlockedCombatArena, FillJob> fills = new LinkedHashMap<>();
     private final Map<World, WorldRuleBackup> worldBackups = new LinkedHashMap<>();
+    private final Set<UUID> creatingPlayers = ConcurrentHashMap.newKeySet();
+    private long lastJoinTeleportNanos;
 
     private StartCountdown startCountdown;
     private YamlConfiguration data;
@@ -176,6 +181,7 @@ public class BlockedCombatManager {
             job.cancel();
         }
         fills.clear();
+        creatingPlayers.clear();
         startCountdown.cancelAll();
         liveSidebar.hideAll();
     }
@@ -346,6 +352,10 @@ public class BlockedCombatManager {
 
     public boolean join(Player p, String requested) {
         UUID id = p.getUniqueId();
+        if (creatingPlayers.contains(id)) {
+            msg(p, "&e正在为你创建房间，请稍候…");
+            return false;
+        }
         var delegation = GameDelegation.forPlayer(id);
         boolean delegated = delegation != null && NAMESPACE.equals(delegation.game()) && arenaOf(id) == null;
         if (PlayerSessions.sessionOf(id) != null && !delegated) {
@@ -374,16 +384,61 @@ public class BlockedCombatManager {
                 return joinRoom(p, room, null);
             }
         }
-        Room room = RoomManager.createForMap(map, null);
-        if (room == null) {
-            msg(p, "&c创建房间失败，请查看 /hub doctor。");
+        if (!creatingPlayers.add(id)) {
+            msg(p, "&e正在为你创建房间，请稍候…");
             return false;
         }
-        boolean joined = joinRoom(p, room, null);
-        if (!joined && room.acceptingPlayers()) {
-            RoomManager.deleteOwnedBy(room.roomId, NAMESPACE);
+        msg(p, "&7正在创建房间…");
+        RoomManager.createForMapAsync(map, null, "game:blockedcombat", (room, err) -> {
+            creatingPlayers.remove(id);
+            if (room == null) {
+                if (p.isOnline()) {
+                    msg(p, err == null || err.isBlank()
+                            ? "&c创建房间失败，请查看 /hub doctor。"
+                            : "&c创建房间失败：" + err);
+                }
+                return;
+            }
+            if (!p.isOnline() || !room.acceptingPlayers() || RoomManager.room(room.roomId) != room) {
+                rollbackUnusedRoom(room);
+                return;
+            }
+            var cbDelegation = GameDelegation.forPlayer(id);
+            boolean cbDelegated = cbDelegation != null
+                    && NAMESPACE.equals(cbDelegation.game()) && arenaOf(id) == null;
+            if ((PlayerSessions.sessionOf(id) != null && !cbDelegated) || arenaOf(id) != null) {
+                rollbackUnusedRoom(room);
+                return;
+            }
+            long joinStart = System.nanoTime();
+            lastJoinTeleportNanos = 0L;
+            boolean joined = joinRoom(p, room, null);
+            long joinTotal = Math.max(0L, System.nanoTime() - joinStart);
+            if (joined) {
+                long tpNanos = Math.min(lastJoinTeleportNanos, joinTotal);
+                long initNanos = Math.max(0L, joinTotal - tpNanos);
+                RoomCreateMetrics.recordFirstJoin(room.roomId, tpNanos, initNanos, false);
+            } else {
+                rollbackUnusedRoom(room);
+            }
+        });
+        return true;
+    }
+
+    private void rollbackUnusedRoom(Room room) {
+        if (room == null || !room.acceptingPlayers() || RoomManager.room(room.roomId) != room) {
+            return;
         }
-        return joined;
+        if (room.playerCount() > 0 || sessions.containsKey(room.roomId)) {
+            return;
+        }
+        boolean hasActiveSession = GameSession.activeSessions().stream()
+                .anyMatch(s -> room.roomId.equals(s.roomId()));
+        if (hasActiveSession) {
+            return;
+        }
+        plugin.getLogger().info("[BlockedCombat] 玩家状态变更或进房失败，回滚空房 " + room.roomId);
+        RoomManager.deleteOwnedBy(room.roomId, NAMESPACE);
     }
 
     private boolean joinRoom(Player player, Room room, String requested) {
@@ -440,7 +495,10 @@ public class BlockedCombatManager {
             endIfEmpty(arena);
             return false;
         }
-        if (!p.teleport(arena.getLobby())) {
+        long tp0 = System.nanoTime();
+        boolean teleported = p.teleport(arena.getLobby());
+        lastJoinTeleportNanos = Math.max(0L, System.nanoTime() - tp0);
+        if (!teleported) {
             session.leave(p);
             endIfEmpty(arena);
             return false;

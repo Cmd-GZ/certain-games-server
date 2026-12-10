@@ -6,9 +6,11 @@ import com.hub.diagnostics.Failures;
 import com.hub.region.Regions;
 import com.hub.room.GameMaps;
 import com.hub.room.RoomContext;
+import com.hub.room.RoomCreateMetrics;
 import com.hub.room.RoomManager;
 import com.hub.room.RoomManager.Room;
 import com.hub.session.EndReason;
+import com.hub.session.GameSession;
 import com.hub.session.PlayerSessions;
 import com.hub.data.PlayerStats;
 import com.hub.util.Chat;
@@ -63,6 +65,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 起床战争主流程：等待室 → 开局 → 随机掉落 → 拆床/重生/淘汰 → 结算 → 回主城。
@@ -82,6 +85,9 @@ public final class LuckyBedWarsManager {
     private final Map<String, BossBar> bossBars = new HashMap<>();
     /** 正在被送回大厅的玩家：防止 HubAPI.teleportToLobby 回调本插件的 lobby handler 后重复传送。 */
     private final Set<UUID> returningHome = new HashSet<>();
+    /** 正在异步建房中的玩家：防连点并发创建多个房间。 */
+    private final Set<UUID> creatingPlayers = ConcurrentHashMap.newKeySet();
+    private long lastJoinTeleportNanos;
 
     /** 每局开始前的末影箱内容；开局备份并清空，局末/离场时还原。 */
     private final Map<UUID, Map<Integer, ItemStack>> enderChestBackups = new HashMap<>();
@@ -128,6 +134,7 @@ public final class LuckyBedWarsManager {
 
     public void shutdown() {
         closeSessions();
+        creatingPlayers.clear();
         startCountdown.cancelAll();
         setup.exitAll();
         Regions.end(STATS);
@@ -341,7 +348,12 @@ public final class LuckyBedWarsManager {
     // ---------------------------------------------------------------- 玩家归属
 
     public void join(Player player, String requested) {
-        if (PlayerSessions.sessionOf(player.getUniqueId()) != null || setup.isEditing(player)) {
+        UUID id = player.getUniqueId();
+        if (creatingPlayers.contains(id)) {
+            Chat.send(player, "&e正在为你创建房间，请稍候…");
+            return;
+        }
+        if (PlayerSessions.sessionOf(id) != null || setup.isEditing(player)) {
             Chat.send(player, "&c请先退出当前对局或建场模式。");
             return;
         }
@@ -380,12 +392,59 @@ public final class LuckyBedWarsManager {
                 return;
             }
         }
-        Room room = RoomManager.createForMap(map, null);
-        if (room != null) {
-            joinRoom(player, room, definition.getName());
-        } else {
-            Chat.send(player, "&c无法创建房间，请查看 /hub doctor。");
+        if (!creatingPlayers.add(id)) {
+            Chat.send(player, "&e正在为你创建房间，请稍候…");
+            return;
         }
+        String arenaName = definition.getName();
+        Chat.send(player, "&7正在创建房间…");
+        RoomManager.createForMapAsync(map, null, "game:luckybedwars", (room, err) -> {
+            creatingPlayers.remove(id);
+            if (room == null) {
+                if (player.isOnline()) {
+                    Chat.send(player, err == null || err.isBlank()
+                            ? "&c无法创建房间，请查看 /hub doctor。"
+                            : "&c无法创建房间：" + err);
+                }
+                return;
+            }
+            if (!player.isOnline()
+                    || PlayerSessions.sessionOf(id) != null
+                    || setup.isEditing(player)
+                    || !room.acceptingPlayers()
+                    || RoomManager.room(room.roomId) != room) {
+                rollbackUnusedRoom(room);
+                return;
+            }
+            long joinStart = System.nanoTime();
+            lastJoinTeleportNanos = 0L;
+            joinRoom(player, room, arenaName);
+            long joinTotal = Math.max(0L, System.nanoTime() - joinStart);
+            if (PlayerSessions.sessionOf(id) instanceof LuckyBedWarsSession joined
+                    && room.roomId.equals(joined.roomId())) {
+                long tpNanos = Math.min(lastJoinTeleportNanos, joinTotal);
+                long initNanos = Math.max(0L, joinTotal - tpNanos);
+                RoomCreateMetrics.recordFirstJoin(room.roomId, tpNanos, initNanos, false);
+            } else {
+                rollbackUnusedRoom(room);
+            }
+        });
+    }
+
+    private void rollbackUnusedRoom(Room room) {
+        if (room == null || !room.acceptingPlayers() || RoomManager.room(room.roomId) != room) {
+            return;
+        }
+        if (room.playerCount() > 0 || sessions.containsKey(room.roomId)) {
+            return;
+        }
+        boolean hasActiveSession = GameSession.activeSessions().stream()
+                .anyMatch(s -> room.roomId.equals(s.roomId()));
+        if (hasActiveSession) {
+            return;
+        }
+        plugin.getLogger().info("[LuckyBedWars] 玩家离线、状态变更或进房失败，回滚空房 " + room.roomId);
+        RoomManager.deleteOwnedBy(room.roomId, STATS);
     }
 
     private boolean hasWaitingSlot(LuckyBedWarsArena arena) {
@@ -451,7 +510,10 @@ public final class LuckyBedWarsManager {
             }
             return;
         }
-        if (!player.teleport(arena.getLobby())) {
+        long tp0 = System.nanoTime();
+        boolean teleported = player.teleport(arena.getLobby());
+        lastJoinTeleportNanos = Math.max(0L, System.nanoTime() - tp0);
+        if (!teleported) {
             session.leave(player);
             if (session.players().isEmpty()) {
                 session.end(EndReason.ABORT);

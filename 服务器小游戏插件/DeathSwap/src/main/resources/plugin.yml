@@ -1,5 +1,5 @@
 name: DeathSwap
-version: '0.2.0'
+version: '0.3.0'
 main: com.deathswap.DeathSwapPlugin
 api-version: '1.21'
 description: 死亡交换：生存模式定时随机交换位置的小游戏

@@ -1,5 +1,5 @@
 name: SuperNiuma
-version: '0.2.0'
+version: '0.3.0'
 main: com.superniuma.SuperNiumaPlugin
 api-version: '1.21'
 description: 超级牛马：选机关、摆机关、跑酷、记分的多回合小游戏

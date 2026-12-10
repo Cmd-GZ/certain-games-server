@@ -4,7 +4,6 @@ import com.hub.room.RoomContext;
 import com.superniuma.Msg;
 import com.superniuma.SuperNiumaPlugin;
 import com.superniuma.arena.Arena;
-import com.superniuma.game.RoomManager.CreateException;
 import com.superniuma.game.GameMode;
 import com.superniuma.game.GameRoom;
 import com.superniuma.menu.RoomMenu;
@@ -119,15 +118,18 @@ public final class SnCommand implements CommandExecutor, TabCompleter {
                 : plugin.getConfig().getInt("room.default-win-score", 10);
         int rounds = args.length > 5 ? parseInt(args[5], plugin.getConfig().getInt("room.default-max-rounds", 8))
                 : plugin.getConfig().getInt("room.default-max-rounds", 8);
-        GameRoom room;
-        try {
-            room = plugin.rooms().create(arena, mode, teams, win, rounds, player);
-        } catch (CreateException ex) {
-            Msg.send(player, "&c无法创建房间副本：" + ex.getMessage());
-            return;
-        }
-        Msg.send(player, "&a房间已创建：&e" + room.id() + " &7（" + room.modeText()
-                + "，目标 " + room.winScore() + " 分，最高 " + room.maxRounds() + " 回合）");
+        plugin.rooms().createAsync(arena, mode, teams, win, rounds, player,
+                room -> {
+                    if (player.isOnline()) {
+                        Msg.send(player, "&a房间已创建：&e" + room.id() + " &7（" + room.modeText()
+                                + "，目标 " + room.winScore() + " 分，最高 " + room.maxRounds() + " 回合）");
+                    }
+                },
+                err -> {
+                    if (player.isOnline()) {
+                        Msg.send(player, "&c无法创建房间副本：" + err);
+                    }
+                });
     }
 
     private void join(CommandSender sender, String[] args) {
