@@ -139,6 +139,9 @@ maps:
         pitch: 90.0
       worlds:
       - template: tntbt_ruins
+        crop:
+          enabled: true
+          buffer-blocks: 128
         rules:
           pvp: true
           difficulty: NORMAL
@@ -164,6 +167,9 @@ maps:
         pitch: 0.75
       worlds:
       - template: tntbt_ruins
+        crop:
+          enabled: true
+          buffer-blocks: 128
         rules:
           pvp: true
           difficulty: NORMAL

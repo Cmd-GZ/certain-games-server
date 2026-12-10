@@ -44,13 +44,64 @@ public record GameMap(String game, String name, List<WorldPlan> worlds, Entry en
 
 
     /**
-     * 一个世界实例的计划：从哪个模板来、里面有哪些区域、默认规则是什么。
+     * 模板裁切的额外水平包围盒（仅按 X/Z 确定保留的 MCA 区域，纵向保留完整区块）。
+     */
+    public record CropBox(double x1, double z1, double x2, double z2) {
+        public CropBox {
+            double minX = Math.min(x1, x2);
+            double maxX = Math.max(x1, x2);
+            double minZ = Math.min(z1, z2);
+            double maxZ = Math.max(z1, z2);
+            x1 = minX;
+            x2 = maxX;
+            z1 = minZ;
+            z2 = maxZ;
+        }
+    }
+
+    /** 模板裁切的额外坐标点（等待点、出生点、观战点、传送目标等）。 */
+    public record CropPoint(double x, double z) {
+    }
+
+    /**
+     * 世界实例的 MCA 裁切声明（来自 {@code maps.yml} 中每个世界条目的可选 {@code crop:} 段）。
+     *
+     * @param enabled      是否已人工核对完坐标依赖并允许按 MCA 裁切复制；未启用时自动回退完整复制
+     * @param bufferBlocks 边缘缓冲格数（{@code <= 0} 时使用 {@code templates.yml} 的 {@code copy.default-buffer-blocks}）
+     * @param extraBoxes   除 {@code regions} 之外需要保留的额外水平框
+     * @param extraPoints  除 {@code regions} / {@code entry} 之外需要保留的额外坐标点
+     */
+    public record CropSpec(boolean enabled, int bufferBlocks,
+                           List<CropBox> extraBoxes, List<CropPoint> extraPoints) {
+        public CropSpec {
+            extraBoxes = extraBoxes == null ? List.of() : List.copyOf(extraBoxes);
+            extraPoints = extraPoints == null ? List.of() : List.copyOf(extraPoints);
+        }
+
+        /** 实际生效的缓冲格数：{@code bufferBlocks > 0} 时用声明值，否则回落默认值。 */
+        public int effectiveBufferBlocks(int defaultBufferBlocks) {
+            return bufferBlocks > 0 ? bufferBlocks : Math.max(0, defaultBufferBlocks);
+        }
+    }
+
+    /**
+     * 一个世界实例的计划：从哪个模板来、里面有哪些区域、默认规则是什么、是否允许按 MCA 裁切。
      *
      * @param templateKey 模板键（{@link WorldTemplate#key()}）
      * @param rules       世界级规则（区域级没写时用它）
      * @param regions     该世界里属于这张地图的区域
+     * @param crop        可选的 MCA 裁切声明；为 null 或 {@code !enabled} 时走完整模板复制
      */
-    public record WorldPlan(String templateKey, WorldTemplate.Rules rules, List<RegionPlan> regions) {
+    public record WorldPlan(String templateKey, WorldTemplate.Rules rules,
+                            List<RegionPlan> regions, CropSpec crop) {
+        public WorldPlan {
+            regions = regions == null ? List.of() : List.copyOf(regions);
+        }
+
+        /** 兼容旧三参构造（无裁切声明，回退完整模板复制）。 */
+        public WorldPlan(String templateKey, WorldTemplate.Rules rules, List<RegionPlan> regions) {
+            this(templateKey, rules, regions, null);
+        }
     }
 
     /**

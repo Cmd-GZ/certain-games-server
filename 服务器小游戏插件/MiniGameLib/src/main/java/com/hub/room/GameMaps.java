@@ -72,7 +72,8 @@ public final class GameMaps {
                                     str(r.get("game"))));
                         }
                     }
-                    plans.add(new GameMap.WorldPlan(tpl, rules, regions));
+                    GameMap.CropSpec crop = parseCrop(raw.get("crop"));
+                    plans.add(new GameMap.WorldPlan(tpl, rules, regions, crop));
                 }
                 GameMap.Entry entry = null;
                 ConfigurationSection es = m.getConfigurationSection("entry");
@@ -122,7 +123,8 @@ public final class GameMaps {
                 tagged.add(new GameMap.RegionPlan(rp.name(), rp.x1(), rp.y1(), rp.z1(),
                         rp.x2(), rp.y2(), rp.z2(), rp.rules(), src.game()));
             }
-            worlds.add(new GameMap.WorldPlan(wp.templateKey(), wp.rules(), tagged));
+            GameMap.CropSpec crop = preserveEntryInCrop(wp.crop(), wp.templateKey(), src.entry());
+            worlds.add(new GameMap.WorldPlan(wp.templateKey(), wp.rules(), tagged, crop));
         }
         GameMap.Entry entry = src.entry();
         GameMap partyMap = BY_GAME.getOrDefault("arcadeparty", Map.of()).values().stream().findFirst().orElse(null);
@@ -144,9 +146,10 @@ public final class GameMaps {
                     var plan = worlds.get(index);
                     var regions = new ArrayList<>(plan.regions());
                     regions.addAll(lobbyRegions);
-                    worlds.set(index, new GameMap.WorldPlan(plan.templateKey(), plan.rules(), regions));
+                    GameMap.CropSpec mergedCrop = mergeCropSpecs(plan.crop(), lobbyPlan.crop());
+                    worlds.set(index, new GameMap.WorldPlan(plan.templateKey(), plan.rules(), regions, mergedCrop));
                 } else {
-                    worlds.add(new GameMap.WorldPlan(lobbyTemplate, lobbyPlan.rules(), lobbyRegions));
+                    worlds.add(new GameMap.WorldPlan(lobbyTemplate, lobbyPlan.rules(), lobbyRegions, lobbyPlan.crop()));
                 }
                 entry = partyMap.entry();
             }
@@ -200,5 +203,88 @@ public final class GameMaps {
                 m.get("mob-spawning") instanceof Boolean mb ? mb : def.mobSpawning(),
                 m.get("keep-inventory") instanceof Boolean kb ? kb : def.keepInventory(),
                 m.get("fixed-time") instanceof Number n ? n.longValue() : def.fixedTime());
+    }
+
+    /**
+     * 解析 {@code maps.yml} 世界条目下的可选 {@code crop:} 段。
+     * 缺省或格式不是映射时返回 {@code null}（回退完整模板复制）。
+     */
+    public static GameMap.CropSpec parseCrop(Object raw) {
+        Map<?, ?> m;
+        if (raw instanceof Map<?, ?> map) {
+            m = map;
+        } else if (raw instanceof ConfigurationSection sec) {
+            m = sec.getValues(false);
+        } else {
+            return null;
+        }
+        boolean enabled = m.get("enabled") instanceof Boolean b && b;
+        int bufferBlocks = m.get("buffer-blocks") instanceof Number n ? n.intValue() : 0;
+
+        List<GameMap.CropBox> extraBoxes = new ArrayList<>();
+        Object rawBoxes = m.get("extra-boxes");
+        if (rawBoxes instanceof List<?> list) {
+            for (Object one : list) {
+                if (one instanceof Map<?, ?> bm
+                        && bm.get("x1") instanceof Number
+                        && bm.get("z1") instanceof Number
+                        && bm.get("x2") instanceof Number
+                        && bm.get("z2") instanceof Number) {
+                    extraBoxes.add(new GameMap.CropBox(
+                            dbl(bm.get("x1")), dbl(bm.get("z1")),
+                            dbl(bm.get("x2")), dbl(bm.get("z2"))));
+                }
+            }
+        }
+
+        List<GameMap.CropPoint> extraPoints = new ArrayList<>();
+        Object rawPoints = m.get("extra-points");
+        if (rawPoints instanceof List<?> list) {
+            for (Object one : list) {
+                if (one instanceof Map<?, ?> pm
+                        && pm.get("x") instanceof Number
+                        && pm.get("z") instanceof Number) {
+                    extraPoints.add(new GameMap.CropPoint(dbl(pm.get("x")), dbl(pm.get("z"))));
+                }
+            }
+        }
+        return new GameMap.CropSpec(enabled, bufferBlocks, extraBoxes, extraPoints);
+    }
+
+    /**
+     * 合并同一模板上的两份 {@link GameMap.CropSpec}（用于 {@link #wrapAsParty}）。
+     * 只有两份均非空且 {@code enabled == true} 才合并，否则返回 {@code null} 安全回退完整复制。
+     */
+    public static GameMap.CropSpec mergeCropSpecs(GameMap.CropSpec a, GameMap.CropSpec b) {
+        if (a == null || !a.enabled() || b == null || !b.enabled()) {
+            return null;
+        }
+        int buf;
+        if (a.bufferBlocks() <= 0 && b.bufferBlocks() <= 0) {
+            buf = 0;
+        } else if (a.bufferBlocks() > 0 && b.bufferBlocks() > 0) {
+            buf = Math.max(a.bufferBlocks(), b.bufferBlocks());
+        } else {
+            buf = Math.max(Math.max(a.bufferBlocks(), b.bufferBlocks()), RoomManager.defaultBufferBlocks());
+        }
+        List<GameMap.CropBox> boxes = new ArrayList<>(a.extraBoxes().size() + b.extraBoxes().size());
+        boxes.addAll(a.extraBoxes());
+        boxes.addAll(b.extraBoxes());
+        List<GameMap.CropPoint> points = new ArrayList<>(a.extraPoints().size() + b.extraPoints().size());
+        points.addAll(a.extraPoints());
+        points.addAll(b.extraPoints());
+        return new GameMap.CropSpec(true, buf, boxes, points);
+    }
+
+    private static GameMap.CropSpec preserveEntryInCrop(GameMap.CropSpec crop, String templateKey,
+                                                        GameMap.Entry srcEntry) {
+        if (crop == null || !crop.enabled() || srcEntry == null
+                || !templateKey.equals(srcEntry.templateKey())) {
+            return crop;
+        }
+        List<GameMap.CropPoint> points = new ArrayList<>(crop.extraPoints().size() + 1);
+        points.addAll(crop.extraPoints());
+        points.add(new GameMap.CropPoint(srcEntry.x(), srcEntry.z()));
+        return new GameMap.CropSpec(true, crop.bufferBlocks(), crop.extraBoxes(), points);
     }
 }

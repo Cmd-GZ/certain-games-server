@@ -29,6 +29,8 @@ public final class TickWatchdog {
     /** 超过这个毫秒数记为严重。 */
     private static final long SEVERE_MS = 1000;
     private static final int KEEP = 20;
+    /** 近期 tick 耗时环形缓冲大小（2048 ticks ≈ 102 秒正常服运行）。 */
+    private static final int TICK_WINDOW = 2048;
 
     /** 一次卡顿记录。{@code suspect} = 采样到的可疑帧（谁在卡主线程）。 */
     public record Stall(long at, long ms, String suspect) {
@@ -40,6 +42,13 @@ public final class TickWatchdog {
     private static final java.util.Map<String, Integer> OFFENDERS = new java.util.concurrent.ConcurrentHashMap<>();
 
     private static final Deque<Stall> RECENT = new ArrayDeque<>();
+    private static final Object TICK_LOCK = new Object();
+    private static final long[] TICK_START_NANOS = new long[TICK_WINDOW];
+    private static final long[] TICK_END_NANOS = new long[TICK_WINDOW];
+    private static final long[] TICK_DELTA_MS = new long[TICK_WINDOW];
+    private static int tickWritePos;
+    private static int tickCount;
+
     private static long worstMs;
     private static long totalStalls;
     private static BukkitTask task;
@@ -180,9 +189,11 @@ public final class TickWatchdog {
     }
 
     private static void tick() {
+        long prev = lastTickNanos;
         long now = System.nanoTime();
-        long deltaMs = (now - lastTickNanos) / 1_000_000L;
+        long deltaMs = Math.max(0L, (now - prev) / 1_000_000L);
         lastTickNanos = now;
+        recordTickInterval(prev, now, deltaMs);
         if (deltaMs <= WARN_MS) {
             return;
         }
@@ -207,6 +218,80 @@ public final class TickWatchdog {
         } catch (Throwable ignored) {
             // 还没进服务器上下文
         }
+    }
+
+    /**
+     * 向近期 tick 环形缓冲写入一条采样（线程安全；供离线自检或手动注入使用）。
+     *
+     * @param endNanos 该 tick 结束时的 {@link System#nanoTime()} 纳秒时间戳
+     * @param deltaMs  该 tick 的持续毫秒数
+     */
+    public static void recordSample(long endNanos, long deltaMs) {
+        long clamped = Math.max(0L, deltaMs);
+        long startNanos = endNanos - clamped * 1_000_000L;
+        recordTickInterval(startNanos, endNanos, clamped);
+    }
+
+    private static void recordTickInterval(long startNanos, long endNanos, long deltaMs) {
+        synchronized (TICK_LOCK) {
+            TICK_START_NANOS[tickWritePos] = startNanos;
+            TICK_END_NANOS[tickWritePos] = endNanos;
+            TICK_DELTA_MS[tickWritePos] = deltaMs;
+            tickWritePos = (tickWritePos + 1) % TICK_WINDOW;
+            if (tickCount < TICK_WINDOW) {
+                tickCount++;
+            }
+        }
+    }
+
+    /**
+     * 查询与时间窗口 {@code [startNanos, endNanos]} 相交的主线程最长单次 tick（毫秒）。
+     *
+     * <p>线程安全，使用 {@code (b - a)} 差值比较规避 {@link System#nanoTime()} 回绕问题；
+     * 在看门狗运行中时也会把当前尚未结束的在途 tick 纳入计算（捕获同步长阻塞）。
+     *
+     * @param startNanos 窗口起始纳秒时间戳（{@link System#nanoTime()}）
+     * @param endNanos   窗口结束纳秒时间戳（{@link System#nanoTime()}）
+     * @return 相交 tick 的最大毫秒数；无可用样本或窗口无效时返回 {@code 0}
+     */
+    public static long maxTickMs(long startNanos, long endNanos) {
+        long span = endNanos - startNanos;
+        if (span < 0L) {
+            return 0L;
+        }
+        long max = 0L;
+        boolean pointQuery = span == 0L;
+        synchronized (TICK_LOCK) {
+            int n = tickCount;
+            for (int i = 0; i < n; i++) {
+                long tStart = TICK_START_NANOS[i];
+                long tEnd = TICK_END_NANOS[i];
+                boolean overlaps = pointQuery
+                        ? (startNanos - tStart) >= 0L && (tEnd - startNanos) >= 0L
+                        : (tEnd - startNanos) > 0L && (endNanos - tStart) > 0L;
+                if (overlaps && TICK_DELTA_MS[i] > max) {
+                    max = TICK_DELTA_MS[i];
+                }
+            }
+        }
+        // 在途 tick：当看门狗运行中且主线程同步耗时尚未触发下一次 tick() 时，仍能统计到当前卡顿
+        if (task != null) {
+            long prev = lastTickNanos;
+            long now = System.nanoTime();
+            if (prev != 0L && (now - prev) >= 0L) {
+                long effectiveEnd = (now - endNanos) >= 0L ? endNanos : now;
+                boolean overlapsInFlight = pointQuery
+                        ? (startNanos - prev) >= 0L && (effectiveEnd - startNanos) >= 0L
+                        : (effectiveEnd - prev) > 0L && (effectiveEnd - startNanos) >= 0L;
+                if (overlapsInFlight) {
+                    long inFlightMs = (effectiveEnd - prev) / 1_000_000L;
+                    if (inFlightMs > max) {
+                        max = inFlightMs;
+                    }
+                }
+            }
+        }
+        return max;
     }
 
     /** 最近一次采样到的可疑帧（可能为 null，例如卡在纯 JVM 代码里）。 */
@@ -236,6 +321,10 @@ public final class TickWatchdog {
             OFFENDERS.clear();
             worstMs = 0;
             totalStalls = 0;
+        }
+        synchronized (TICK_LOCK) {
+            tickWritePos = 0;
+            tickCount = 0;
         }
     }
 }
