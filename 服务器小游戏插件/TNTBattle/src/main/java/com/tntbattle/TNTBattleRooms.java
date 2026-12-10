@@ -88,11 +88,15 @@ public final class TNTBattleRooms {
         if (existing != null) {
             return existing;
         }
+        RoomManager.Room room = RoomManager.room(key);
+        // HubCore 先重载场地再执行 join；独立房间从建房时登记的场地初始化。
+        if (room != null && GAME_KEY.equals(room.game()) && !room.arena().isBlank()) {
+            arenaName = room.arena();
+        }
         String map = arenaName == null || arenaName.isBlank() || core.match(arenaName) == null
                 ? defaultMapName() : arenaName;
         TNTBattleArena arena = new TNTBattleArena(plugin, map);
         TNTBattleManager created = new TNTBattleManager(plugin, core, arena, key);
-        RoomManager.Room room = RoomManager.room(key);
         World roomWorld = resolveRoomWorld(room, map);
         if (roomWorld != null) {
             // 钉住房间世界：RoomBinding 是"按游戏一个槽"，两房间同时跑会互相覆盖
@@ -174,9 +178,9 @@ public final class TNTBattleRooms {
                 ? defaultMapName() : arenaName;
         // **先求键，再拿状态**（绝不能在算键之前碰 liveArena —— 那就是 §0.27 第 4 次踩的坑）
         String key = RoomContext.roomKeyFor(player, GAME_KEY, map);
-        keyArena.put(key, map);
-        boolean created = !liveArenas.containsKey(key) && core.match(key) == null;
-        TNTBattleManager manager = liveArena(key);
+        TNTBattleManager definition = core.match(key);
+        boolean created = !liveArenas.containsKey(key) && definition == null;
+        TNTBattleManager manager = definition != null ? definition : liveArena(key, map);
         boolean ok = manager.join(player);
         if (ok || manager.isInGame(player.getUniqueId())) {
             lastJoinedKey = key;

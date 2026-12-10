@@ -5,6 +5,7 @@ import com.hub.session.EndReason;
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.data.PlayerStats;
+import com.hub.room.RoomManager;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
 import com.hub.util.StartCountdown;
@@ -2811,12 +2812,17 @@ public final class TNTBattleManager {
         startLeaderboardTask();
     }
 
-    /** 声明本实例的地盘（I2）：**名用房间键**，同一张图两个房间各一块、不互相覆盖。 */
+    /** 为没有框架场地声明的实例补登记区域（I2）。 */
     void publishRegion() {
         if (arena == null) {
             return;
         }
         if (roomScoped()) {
+            RoomManager.Room room = RoomManager.room(roomKey);
+            if (room != null && room.arenasOf(TNTBattleRooms.GAME_KEY).stream()
+                    .anyMatch(slot -> arena.name().equals(slot.arenaName()) && slot.world().equals(arena.world()))) {
+                return;
+            }
             com.hub.region.Regions.box("tntbattle", roomKey, arena.getPos1(), arena.getPos2());
             return;
         }

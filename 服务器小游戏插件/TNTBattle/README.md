@@ -1,6 +1,6 @@
 # TNTBattle（TNT 对战）
 
-> 房间化多图团队竞技小游戏（`v1.20.0`，key `tntbattle`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
+> 房间化多图团队竞技小游戏（`v1.20.1`，key `tntbattle`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
 
 ## 玩法规则
 
