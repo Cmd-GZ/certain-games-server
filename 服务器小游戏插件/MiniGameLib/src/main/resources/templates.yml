@@ -51,7 +51,7 @@ copy:
   # 后台复制并发上限（1..8），避免多房并发复制把磁盘打满
   concurrency: 2
   # full = 完整模板目录复制；mca = 对已确认 crop.enabled: true 的地图按 MCA 裁切复制，其余自动回退 full
-  mode: full
+  mode: mca
   # auto = 支持 CoW 时走 reflink、不支持自动回退普通拷贝；never = 强制普通拷贝（严禁 always）
   reflink: auto
   # 地图未单独指定 crop.buffer-blocks 时的默认边缘缓冲格数
