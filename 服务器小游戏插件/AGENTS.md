@@ -54,7 +54,7 @@
 tools/version-check.py                          # R4 版本一致性检查（48 模块）
 tools/build.sh --deploy                         # 全量 clean 构建 47 个 Maven jar → .server/deploy/plugins/
 tools/build-htf-gradle.sh                       # 离线构建 HoldTheFort.jar
-tools/selfcheck.sh                              # 离线框架断言（132 条）+ 事件桥接检查（53/66）
+tools/selfcheck.sh                              # 离线框架断言（136 条）+ 事件桥接检查（53/66）
 tools/smoke.sh --deploy --commands <文件>       # 无头冒烟测试
 tools/serve.sh --deploy                         # 前台人工联调服（echo stop > .server/.serve.fifo 关服）
 tools/verify-round.sh <game> <地图名>           # 单房完整闭环验证

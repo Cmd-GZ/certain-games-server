@@ -409,16 +409,30 @@ public final class RoomManager {
     }
 
     /** 关服：卸载所有房间的全部世界实例，停止后台复制/删除线程池。 */
-    public static synchronized void shutdown() {
-        ready = false;
-        if (reaper != null) {
-            reaper.cancel();
-            reaper = null;
+    public static void shutdown() {
+        ExecutorService copyExec;
+        ExecutorService delExec;
+        List<Room> roomsToUnload;
+        synchronized (RoomManager.class) {
+            ready = false;
+            if (reaper != null) {
+                reaper.cancel();
+                reaper = null;
+            }
+            copyExec = copyExecutor;
+            copyExecutor = null;
+            delExec = deleteExecutor;
+            deleteExecutor = null;
+            roomsToUnload = new ArrayList<>(ROOMS.values());
+            ROOMS.clear();
+            WORLD_INDEX.clear();
+            TEMPLATES.clear();
         }
-        shutdownExecutorQuietly(copyExecutor, true);
-        copyExecutor = null;
+        // 释放类锁后再等待复制线程退出：被中断的复制线程收尾会调 releasePending(...) 抢同一把类锁，
+        // 若持锁 awaitTermination 会互相等待直到 3 秒超时。
+        shutdownExecutorQuietly(copyExec, true);
 
-        for (Room room : new ArrayList<>(ROOMS.values())) {
+        for (Room room : roomsToUnload) {
             for (World w : room.allWorlds()) {
                 try {
                     if (w != null && Bukkit.getWorld(w.getUID()) == w) {
@@ -429,15 +443,14 @@ public final class RoomManager {
                 }
             }
         }
-        ROOMS.clear();
-        WORLD_INDEX.clear();
-        PENDING_ROOMS.clear();
-        PENDING_WORLDS.clear();
-        TEMPLATES.clear();
-        TemplateCropper.clearCache();
 
-        shutdownExecutorQuietly(deleteExecutor, false);
-        deleteExecutor = null;
+        shutdownExecutorQuietly(delExec, false);
+
+        synchronized (RoomManager.class) {
+            PENDING_ROOMS.clear();
+            PENDING_WORLDS.clear();
+            TemplateCropper.clearCache();
+        }
     }
 
     // ---------- 复制配置查询与热重载/诊断切换（只读磁盘，绝不回写 templates.yml，守 R2） ----------

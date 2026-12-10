@@ -10,9 +10,11 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 import java.io.File;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 房间的两个"高层动作"：**加入** 与 **创建**。
@@ -28,18 +30,27 @@ public final class RoomActions {
 
     /** 已经因"进房"而重载过配置的房间（每个房间只重载一次，避免把已在队列里的玩家清掉）。 */
     private static final Set<String> RELOADED_ROOMS = ConcurrentHashMap.newKeySet();
-    /** 正在异步传送进房中的玩家集合（防并发异步进房同时冲入两个房间，守 I1）。 */
-    private static final Set<UUID> JOINING_PLAYERS = ConcurrentHashMap.newKeySet();
+    /** 进房请求递增令牌：/hub 回城、断线或新操作可取消在途的异步区块预加载。 */
+    private static final AtomicLong JOIN_TOKEN_SEQ = new AtomicLong();
+    /** 正在异步预加载入口区块准备进房的玩家 -> 当前有效令牌（防并发冲入两个房间，守 I1）。 */
+    private static final Map<UUID, Long> PENDING_JOIN_TOKENS = new ConcurrentHashMap<>();
 
     public static void init(Plugin pl) {
         plugin = pl;
-        JOINING_PLAYERS.clear();
+        PENDING_JOIN_TOKENS.clear();
         RELOADED_ROOMS.clear();
     }
 
-    /** 玩家是否正处于异步进房传送流程中。 */
+    /** 玩家是否正处于异步进房流程中。 */
     public static boolean isJoining(UUID playerId) {
-        return playerId != null && JOINING_PLAYERS.contains(playerId);
+        return playerId != null && PENDING_JOIN_TOKENS.containsKey(playerId);
+    }
+
+    /** 取消该玩家尚未完成的异步进房请求（如执行 /hub 回城或断线），防止区块就绪后把人拉回房间。 */
+    public static void cancelPendingJoin(UUID playerId) {
+        if (playerId != null) {
+            PENDING_JOIN_TOKENS.remove(playerId);
+        }
     }
 
     private RoomActions() {
@@ -134,7 +145,8 @@ public final class RoomActions {
             p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，请先退出。"));
             return false;
         }
-        if (!JOINING_PLAYERS.add(playerId)) {
+        final long joinToken = JOIN_TOKEN_SEQ.incrementAndGet();
+        if (PENDING_JOIN_TOKENS.putIfAbsent(playerId, joinToken) != null) {
             p.sendMessage(LEGACY.deserialize("&e正在进入房间，请稍候…"));
             return false;
         }
@@ -143,30 +155,41 @@ public final class RoomActions {
         // 由地图数据决定；游戏侧 init 还可以再按玩家调整具体出生点。
         org.bukkit.Location entry = room.entry() != null ? room.entry() : room.world.getSpawnLocation();
         final long tpStartNanos = System.nanoTime();
-        if (entry == null) {
+        if (entry == null || entry.getWorld() == null) {
             try {
                 finishJoinOnMainThread(p, room, 0L, false);
             } finally {
-                JOINING_PLAYERS.remove(playerId);
+                PENDING_JOIN_TOKENS.remove(playerId, joinToken);
             }
             return true;
         }
+        // 两阶段异步进房：先用 Paper getChunkAtAsyncUrgently 只预加载入口区块；
+        // 区块就绪回主线程后、在实际 p.teleport(entry) 之前重查令牌（/hub 回城可随时取消）、
+        // 玩家在线、会话归属与房间状态，避免 teleportAsync 先传人再回调覆盖玩家后续操作。
+        final org.bukkit.World targetWorld = entry.getWorld();
         try {
-            p.teleportAsync(entry).whenComplete((ok, ex) -> {
+            targetWorld.getChunkAtAsyncUrgently(entry).whenComplete((chunk, ex) -> {
                 Runnable finish = () -> {
                     try {
+                        if (!Long.valueOf(joinToken).equals(PENDING_JOIN_TOKENS.get(playerId))) {
+                            if (plugin != null) {
+                                plugin.getLogger().info("[/hub join] 玩家 " + p.getName()
+                                        + " 的异步进房请求已被后续操作取消（如 /hub 回城或断线），未传送至 " + canonicalRoomId);
+                            }
+                            return;
+                        }
                         if (ex != null) {
                             com.hub.diagnostics.Failures.recordAndWarn(
-                                    "RoomActions.teleportAsync/" + canonicalRoomId, ex);
+                                    "RoomActions.preloadChunk/" + canonicalRoomId, ex);
                             if (p.isOnline() && Bukkit.getPlayer(playerId) == p) {
                                 p.sendMessage(LEGACY.deserialize(
                                         "&c传送进入房间 &f" + canonicalRoomId + " &c失败，请稍后重试。"));
                             }
                             return;
                         }
-                        if (!Boolean.TRUE.equals(ok)) {
+                        if (chunk == null) {
                             if (plugin != null) {
-                                plugin.getLogger().warning("[/hub join] 异步传送失败或被取消："
+                                plugin.getLogger().warning("[/hub join] 异步预加载入口区块失败："
                                         + p.getName() + " -> " + canonicalRoomId);
                             }
                             if (p.isOnline() && Bukkit.getPlayer(playerId) == p) {
@@ -178,33 +201,38 @@ public final class RoomActions {
                         if (!p.isOnline() || Bukkit.getPlayer(playerId) != p) {
                             if (plugin != null) {
                                 plugin.getLogger().info("[/hub join] 玩家 " + p.getName()
-                                        + " 在异步传送完成前断线，已中止进入房间 " + canonicalRoomId);
+                                        + " 在入口区块预加载完成前断线，已中止进入房间 " + canonicalRoomId);
                             }
                             return;
                         }
                         var latestSession = com.hub.session.PlayerSessions.sessionOf(playerId);
                         if (RoomManager.room(canonicalRoomId) != room
-                                || room.world == null || !room.acceptingPlayers()) {
+                                || room.world == null || !room.acceptingPlayers()
+                                || Bukkit.getWorld(targetWorld.getUID()) != targetWorld) {
                             if (plugin != null) {
-                                plugin.getLogger().warning("[/hub join] 异步传送完成时房间已关闭或失效："
+                                plugin.getLogger().warning("[/hub join] 入口区块就绪时房间已关闭或失效："
                                         + p.getName() + " -> " + canonicalRoomId);
                             }
                             p.sendMessage(LEGACY.deserialize("&c房间 &f" + canonicalRoomId + " &c已关闭或不可加入。"));
-                            if (latestSession == null && room.world != null && room.world.equals(p.getWorld())) {
-                                com.hub.HubManager mgr = manager();
-                                if (mgr != null) {
-                                    mgr.teleportToLobby(p);
-                                }
-                            }
                             return;
                         }
                         if (latestSession != null && !canonicalRoomId.equals(latestSession.roomId())) {
                             if (plugin != null) {
                                 plugin.getLogger().info("[/hub join] 玩家 " + p.getName()
-                                        + " 在异步传送期间已加入其它对局 " + latestSession.gameKey()
+                                        + " 在等待入口区块期间已加入其它对局 " + latestSession.gameKey()
                                         + "，已中止进入房间 " + canonicalRoomId);
                             }
                             p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，请先退出。"));
+                            return;
+                        }
+                        // 所有前置状态有效后才实际传送（目标区块已 FULL 驻留内存，避免同步磁盘加载卡顿）
+                        if (!p.teleport(entry)) {
+                            if (plugin != null) {
+                                plugin.getLogger().warning("[/hub join] 传送失败或被取消："
+                                        + p.getName() + " -> " + canonicalRoomId);
+                            }
+                            p.sendMessage(LEGACY.deserialize(
+                                    "&c无法传送进入房间 &f" + canonicalRoomId + " &c，请重试。"));
                             return;
                         }
                         long teleportNanos = Math.max(0L, System.nanoTime() - tpStartNanos);
@@ -217,7 +245,7 @@ public final class RoomActions {
                         com.hub.diagnostics.Failures.recordAndWarn(
                                 "RoomActions.completeJoin/" + canonicalRoomId, t);
                     } finally {
-                        JOINING_PLAYERS.remove(playerId);
+                        PENDING_JOIN_TOKENS.remove(playerId, joinToken);
                     }
                 };
                 if (Bukkit.isPrimaryThread()) {
@@ -228,18 +256,18 @@ public final class RoomActions {
                         try {
                             Bukkit.getScheduler().runTask(hub, finish);
                         } catch (RuntimeException schedEx) {
-                            JOINING_PLAYERS.remove(playerId);
+                            PENDING_JOIN_TOKENS.remove(playerId, joinToken);
                             com.hub.diagnostics.Failures.recordAndWarn(
                                     "RoomActions.scheduleComplete/" + canonicalRoomId, schedEx);
                         }
                     } else {
-                        JOINING_PLAYERS.remove(playerId);
+                        PENDING_JOIN_TOKENS.remove(playerId, joinToken);
                     }
                 }
             });
         } catch (RuntimeException ex) {
-            JOINING_PLAYERS.remove(playerId);
-            com.hub.diagnostics.Failures.recordAndWarn("RoomActions.teleportAsync/" + canonicalRoomId, ex);
+            PENDING_JOIN_TOKENS.remove(playerId, joinToken);
+            com.hub.diagnostics.Failures.recordAndWarn("RoomActions.preloadChunk/" + canonicalRoomId, ex);
             return false;
         }
         return true;

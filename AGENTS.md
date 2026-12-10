@@ -12,8 +12,8 @@
 | 上游远端 | `upstream` = `https://github.com/Breeze-dust/games-server-plugins.git`（三条选定分支已并入 `restruction`） |
 | 自身远端 | `origin` = `git@github.com:Cmd-GZ/certain-games-server.git` |
 | 推送注意 | 若默认 `ssh` 受 `/etc/ssh/ssh_config.d/` 权限影响，使用：<br>`GIT_SSH_COMMAND="ssh -F /dev/null -o StrictHostKeyChecking=no" git push` |
-| 重构状态 | **框架重构、异步按地图建房与 MCA/MCC 裁切收尾已完成**：48 个 Maven 模块版本 0 差异，47 个 Maven jar（`MiniGameLib 1.47.0` / `HubCore 1.36.0`）+ `HoldTheFort 0.3.1` 全量构建通过；离线自检 **132/132** + 事件桥接 **53/66**；交付服加载 **49 个插件**、**37/37 契约一致**、**22 模板 / 43 地图**（已同步回仓库资源，默认 `copy.mode: mca`）、**0 目录漂移**、**0 区域重叠**、**全部 36 个活跃游戏/设施 0 `@EventHandler`** |
-| 最新交付包（本机） | `.server/release-20261211-perf/minigame-20261211-restruction-perf-1.47.0.tar.gz`（详见 [交接.md](服务器小游戏插件/docs/交接.md)） |
+| 重构状态 | **框架重构、异步按地图建房与 MCA/MCC 裁切收尾已完成**：48 个 Maven 模块版本 0 差异，47 个 Maven jar（`MiniGameLib 1.47.1` / `HubCore 1.36.1`）+ `HoldTheFort 0.3.1` 全量构建通过；离线自检 **136/136** + 事件桥接 **53/66**；交付服加载 **49 个插件**、**37/37 契约一致**、**22 模板 / 43 地图**（已同步回仓库资源，默认 `copy.mode: mca`）、**0 目录漂移**、**0 区域重叠**、**全部 36 个活跃游戏/设施 0 `@EventHandler`** |
+| 最新交付包（本机） | `.server/release-20261211-perf/minigame-20261211-restruction-perf-1.47.1.tar.gz`（详见 [交接.md](服务器小游戏插件/docs/交接.md)） |
 
 ---
 

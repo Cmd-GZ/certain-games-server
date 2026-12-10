@@ -1,6 +1,6 @@
 # MiniGameLib
 
-全服小游戏与主城共用的核心框架库（`v1.47.0`，Paper 26.2 / Java 25）。不注册命令，由所有小游戏模块与 `HubCore` / `GameWorlds` 在编译期以 `provided` 依赖。
+全服小游戏与主城共用的核心框架库（`v1.47.1`，Paper 26.2 / Java 25）。不注册命令，由所有小游戏模块与 `HubCore` / `GameWorlds` 在编译期以 `provided` 依赖。
 
 > **改动提醒**：任何修改 `MiniGameLib` 公共签名的发布，须同步全量构建并部署所有插件 jar（`tools/build.sh --deploy`）。
 

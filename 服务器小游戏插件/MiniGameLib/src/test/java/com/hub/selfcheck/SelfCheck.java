@@ -63,6 +63,7 @@ public final class SelfCheck {
         checkRoomCreateMetrics();
         checkTickWatchdogRing();
         checkCopyOptionGuards();
+        checkShutdownNoLockDeadlock();
 
         System.out.println();
         System.out.println("自检结果：" + passed + " 条通过，" + failures.size() + " 条失败");
@@ -708,6 +709,68 @@ public final class SelfCheck {
         bad("setReflinkMode 严禁 always（工程规则 #3）", RoomManager.setReflinkMode("always"));
         RoomManager.setCopyMode(origMode);
         RoomManager.setReflinkMode(origReflink);
+    }
+
+    // ---------- RoomManager.shutdown() 不得持类锁等待复制线程（否则与 releasePending 互等至 3s 超时） ----------
+
+    @SuppressWarnings("unchecked")
+    private static void checkShutdownNoLockDeadlock() {
+        try {
+            Class<?> rm = RoomManager.class;
+            java.lang.reflect.Field fReady = rm.getDeclaredField("ready");
+            java.lang.reflect.Field fCopy = rm.getDeclaredField("copyExecutor");
+            java.lang.reflect.Field fPendRooms = rm.getDeclaredField("PENDING_ROOMS");
+            java.lang.reflect.Field fPendWorlds = rm.getDeclaredField("PENDING_WORLDS");
+            java.lang.reflect.Method mRelease = rm.getDeclaredMethod("releasePending", String.class, List.class);
+            fReady.setAccessible(true);
+            fCopy.setAccessible(true);
+            fPendRooms.setAccessible(true);
+            fPendWorlds.setAccessible(true);
+            mRelease.setAccessible(true);
+
+            java.util.concurrent.ExecutorService exec = java.util.concurrent.Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "selfcheck-copy-worker");
+                t.setDaemon(true);
+                return t;
+            });
+            synchronized (RoomManager.class) {
+                fReady.set(null, true);
+                fCopy.set(null, exec);
+                ((Map<String, RoomManager.PendingRoom>) fPendRooms.get(null)).put("room_shutdown_test",
+                        new RoomManager.PendingRoom("room_shutdown_test", "selfcheck", "map",
+                                List.of("room_shutdown_test_1"), System.currentTimeMillis()));
+                ((Set<String>) fPendWorlds.get(null)).add("room_shutdown_test_1");
+            }
+
+            java.util.concurrent.CountDownLatch running = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch workerDone = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.atomic.AtomicReference<Throwable> workerErr = new java.util.concurrent.atomic.AtomicReference<>();
+            exec.execute(() -> {
+                running.countDown();
+                try {
+                    Thread.sleep(60_000L);
+                } catch (InterruptedException interrupted) {
+                    try {
+                        mRelease.invoke(null, "room_shutdown_test", List.of("room_shutdown_test_1"));
+                    } catch (Throwable t) {
+                        workerErr.set(t);
+                    }
+                } finally {
+                    workerDone.countDown();
+                }
+            });
+            ok("shutdown 测试：复制线程已就绪", running.await(2, java.util.concurrent.TimeUnit.SECONDS));
+
+            long t0 = System.nanoTime();
+            RoomManager.shutdown();
+            long elapsedMs = (System.nanoTime() - t0) / 1_000_000L;
+            ok("shutdown 不持类锁等待复制线程（" + elapsedMs + "ms < 1500ms）", elapsedMs < 1500L);
+            ok("shutdown 后复制线程完成 releasePending 且无异常",
+                    workerDone.await(1, java.util.concurrent.TimeUnit.SECONDS) && workerErr.get() == null);
+            ok("shutdown 后待建房间清零", RoomManager.pendingCount() == 0);
+        } catch (Throwable t) {
+            ok("shutdown 死锁回归测试执行异常：" + t, false);
+        }
     }
 
     private static boolean approx(double actual, double expected) {

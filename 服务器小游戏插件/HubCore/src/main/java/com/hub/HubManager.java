@@ -119,6 +119,9 @@ public class HubManager implements HubService {
 
     /** 传送大厅并给菜单道具。传回主城即视为回到大厅，同时清除游戏状态（保证与游戏分区分开）。 */
     public void teleportToLobby(Player p) {
+        // 先取消尚未完成的异步进房/建房请求，防止区块加载或模板复制完成后把刚回城的玩家又拉回房间
+        RoomActions.cancelPendingJoin(p.getUniqueId());
+        com.hub.gui.RoomGui.cancelPendingCreate(p.getUniqueId());
         stopSpectating(p.getUniqueId()); // 回大厅 = 结束观战
         HubAPI.notifyLobbyHandlers(p); // 先让各游戏插件把玩家踢出自身游戏状态（有防递归保护）
         // **兜底**：不管各游戏有没有在 leave() 里摘会话，回主城必须把玩家从归属链上摘干净。

@@ -1,6 +1,6 @@
 # HubCore
 
-主城与全局调度中枢插件（`v1.36.0`，Paper 26.2 / Java 25）。负责大厅状态重置、指南针主菜单与选房 GUI、游戏注册表与目录审计、统一 Tab 列表、观战系统，以及 `/hub` 高层房间控制面。
+主城与全局调度中枢插件（`v1.36.1`，Paper 26.2 / Java 25）。负责大厅状态重置、指南针主菜单与选房 GUI、游戏注册表与目录审计、统一 Tab 列表、观战系统，以及 `/hub` 高层房间控制面。
 
 ## 核心源码索引
 
@@ -12,7 +12,7 @@
 | `GameCatalog` | 合并 `plugin.yml` / `maps.yml` / `games.yml` / `ArcadeParty/config.yml` 的只读目录视图与漂移审计 |
 | `MenuLayout` / `MenuEditor` | 主菜单与子菜单渲染、OP 在线编辑、开服 40 tick 自动派生游戏入口（`ensureDerivedGameEntries`） |
 | `RoomGui` | 选房 GUI（房间列表 9×3 + 选图页 9×6 + 管理员动作页 `Mode.ROOM_ACTIONS`，异步建房与断线回滚） |
-| `RoomActions` | 统一进房实现（归属/并发校验 → `teleportAsync` 异步传送入口 → 观战/上下文绑定 → 派发 `join-command` → 会话绑定与全链路计时） |
+| `RoomActions` | 统一进房实现（归属/并发校验 → `getChunkAtAsyncUrgently` 异步预加载入口区块，传送前重查可取消令牌 → 观战/上下文绑定 → 派发 `join-command` → 会话绑定与全链路计时） |
 | `HubListener` | 主城进服、指南针/回主城时钟交互、背包保护与主城基础规则（框架自身，I3 豁免） |
 | `TabLayout` | Tab 页眉页脚动画与在线游戏分区渲染 |
 

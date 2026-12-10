@@ -15,9 +15,10 @@ import org.bukkit.inventory.meta.ItemMeta;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 选房 UI（R3）：9×3 箱子，**第一格永远是"创建新房间"**，其后 8 格放现有房间
@@ -83,12 +84,21 @@ public final class RoomGui {
 
     /** HubCore 实例（用于读 games.yml 的 join/start/stop 映射）。 */
     private static org.bukkit.plugin.Plugin plugin;
-    /** 正在异步创建房间中的玩家集合（防双击/连点重复发起建房）。 */
-    private static final Set<UUID> CREATING_PLAYERS = ConcurrentHashMap.newKeySet();
+    /** 异步建房请求递增令牌（/hub 回城或断线可取消尚未进入的在途建房）。 */
+    private static final AtomicLong CREATE_TOKEN_SEQ = new AtomicLong();
+    /** 正在异步创建房间中的玩家 -> 当前有效令牌（防双击/连点重复发起建房）。 */
+    private static final Map<UUID, Long> PENDING_CREATE_TOKENS = new ConcurrentHashMap<>();
 
     public static void init(org.bukkit.plugin.Plugin pl) {
         plugin = pl;
-        CREATING_PLAYERS.clear();
+        PENDING_CREATE_TOKENS.clear();
+    }
+
+    /** 取消该玩家尚未完成的异步建房加入意图（后台复制期间 /hub 回城或断线）。 */
+    public static void cancelPendingCreate(UUID playerId) {
+        if (playerId != null) {
+            PENDING_CREATE_TOKENS.remove(playerId);
+        }
     }
 
     private RoomGui() {
@@ -391,7 +401,8 @@ public final class RoomGui {
                 p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，请先退出。"));
                 return true;
             }
-            if (!CREATING_PLAYERS.add(playerId)) {
+            final long createToken = CREATE_TOKEN_SEQ.incrementAndGet();
+            if (PENDING_CREATE_TOKENS.putIfAbsent(playerId, createToken) != null) {
                 p.sendMessage(LEGACY.deserialize("&e正在为你创建房间，请稍候…"));
                 return true;
             }
@@ -400,14 +411,15 @@ public final class RoomGui {
             p.sendMessage(LEGACY.deserialize("&7正在从模板 &f" + tplKey + " &7创建房间…"));
             try {
                 RoomManager.createAsync(tplKey, null, room -> {
+                    boolean tokenValid = Long.valueOf(createToken).equals(PENDING_CREATE_TOKENS.get(playerId));
                     try {
-                        handleCreateResult(p, playerId, room, null, null);
+                        handleCreateResult(p, playerId, room, null, null, tokenValid);
                     } finally {
-                        CREATING_PLAYERS.remove(playerId);
+                        PENDING_CREATE_TOKENS.remove(playerId, createToken);
                     }
                 });
             } catch (RuntimeException ex) {
-                CREATING_PLAYERS.remove(playerId);
+                PENDING_CREATE_TOKENS.remove(playerId, createToken);
                 com.hub.diagnostics.Failures.recordAndWarn("RoomGui.createTemplate/" + tplKey, ex);
                 if (p.isOnline() && Bukkit.getPlayer(playerId) == p) {
                     p.sendMessage(LEGACY.deserialize("&c创建房间失败：" + ex.getMessage() + "。详情见 /hub doctor。"));
@@ -441,7 +453,8 @@ public final class RoomGui {
             p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，请先退出。"));
             return;
         }
-        if (!CREATING_PLAYERS.add(playerId)) {
+        final long createToken = CREATE_TOKEN_SEQ.incrementAndGet();
+        if (PENDING_CREATE_TOKENS.putIfAbsent(playerId, createToken) != null) {
             p.sendMessage(LEGACY.deserialize("&e正在为你创建房间，请稍候…"));
             return;
         }
@@ -455,14 +468,15 @@ public final class RoomGui {
         p.sendMessage(LEGACY.deserialize("&7正在按地图 &f" + mapNameFinal + " &7创建房间…"));
         try {
             RoomManager.createForMapAsync(targetMap, null, "gui", (room, err) -> {
+                boolean tokenValid = Long.valueOf(createToken).equals(PENDING_CREATE_TOKENS.get(playerId));
                 try {
-                    handleCreateResult(p, playerId, room, err, mapNameFinal);
+                    handleCreateResult(p, playerId, room, err, mapNameFinal, tokenValid);
                 } finally {
-                    CREATING_PLAYERS.remove(playerId);
+                    PENDING_CREATE_TOKENS.remove(playerId, createToken);
                 }
             });
         } catch (RuntimeException ex) {
-            CREATING_PLAYERS.remove(playerId);
+            PENDING_CREATE_TOKENS.remove(playerId, createToken);
             com.hub.diagnostics.Failures.recordAndWarn("RoomGui.createFromMap/" + mapNameFinal, ex);
             if (p.isOnline() && Bukkit.getPlayer(playerId) == p) {
                 p.sendMessage(LEGACY.deserialize("&c创建房间失败：" + ex.getMessage() + "。详情见 /hub doctor。"));
@@ -472,10 +486,10 @@ public final class RoomGui {
 
     /** 异步建房回调的统一收口：主线程重查资格 → 断线/冲突回滚空房 → 正常进入新房。 */
     private static void handleCreateResult(Player p, UUID playerId, RoomManager.Room room,
-                                           String err, String mapName) {
+                                           String err, String mapName, boolean tokenValid) {
         boolean online = p.isOnline() && Bukkit.getPlayer(playerId) == p;
         if (room == null) {
-            if (online) {
+            if (online && tokenValid) {
                 String detail = (err != null && !err.isBlank())
                         ? "：" + err
                         : (mapName != null ? "（达到上限 / 世界缺失）" : "（模板不存在 / 目录缺失 / 达到上限）");
@@ -486,10 +500,10 @@ public final class RoomGui {
         boolean inSession = com.hub.session.PlayerSessions.sessionOf(playerId) != null;
         boolean joiningOther = com.hub.RoomActions.isJoining(playerId);
         boolean roomValid = room.acceptingPlayers() && RoomManager.room(room.roomId) == room;
-        if (!online || inSession || joiningOther || !roomValid) {
-            if (online && (inSession || joiningOther)) {
+        if (!tokenValid || !online || inSession || joiningOther || !roomValid) {
+            if (online && tokenValid && (inSession || joiningOther)) {
                 p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，已取消加入新房间。"));
-            } else if (online && !roomValid) {
+            } else if (online && tokenValid && !roomValid) {
                 p.sendMessage(LEGACY.deserialize("&c新房间 &f" + room.roomId + " &c状态已变更，无法加入。"));
             }
             rollbackIfUnused(room, p.getName());

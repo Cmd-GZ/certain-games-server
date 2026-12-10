@@ -39,7 +39,10 @@ public class HubListener implements Listener {
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
-        plugin.getManager().clearGame(event.getPlayer().getUniqueId());
+        java.util.UUID id = event.getPlayer().getUniqueId();
+        RoomActions.cancelPendingJoin(id);
+        com.hub.gui.RoomGui.cancelPendingCreate(id);
+        plugin.getManager().clearGame(id);
     }
 
     /**
