@@ -1,6 +1,6 @@
 # 服务器小游戏插件（Paper 26.2 主工程）
 
-Paper 26.2（Java 25）单服多小游戏与主城插件主工程：3 个核心框架模块 + 38 个小游戏/常驻设施模块 + 5 个主城/工具模块（共 **46 个 Maven 模块**），外加同目录下不进主反应堆的 `1.8pvp服插件/`，以及根目录下以 git submodule 引入的战线模式 `paper-hold-the-fort/`。
+Paper 26.2（Java 25）单服多小游戏与主城插件主工程：4 个核心框架模块 + 40 个小游戏/常驻设施模块 + 5 个主城/工具模块（共 **49 个 Maven 模块**），外加同目录下不进主反应堆的 `1.8pvp服插件/`，以及根目录下以 git submodule 引入的战线模式 `paper-hold-the-fort/`。
 
 ---
 
@@ -8,40 +8,41 @@ Paper 26.2（Java 25）单服多小游戏与主城插件主工程：3 个核心�
 
 ```text
          ┌─────────────────────────────────────────────────┐
-         │  MiniGameLib (v1.46.0)                          │
+         │  MiniGameLib (v1.48.0)                          │
          │  GameSession · PlayerSessions · RegionEvents ·  │
          │  RoomManager · Worlds(tpl:) · PlayerStats       │
          └──────────▲──────────────────────────▲───────────┘
                     │ provided                 │ provided
          ┌──────────┴──────────┐               │
-         │  HubCore (v1.35.1)  │               │   GameWorlds (v1.3.0)
+         │  HubCore (v1.37.0)  │               │   GameWorlds (v1.3.0)
          │  大厅·菜单·选房GUI  │               │   /gw 底层世界托管
          │  /hub·Tab·观战·体检 │               │   tmpl_ / room_ / 持久
          └──────────▲──────────┘               │
                     │ depend: [MiniGameLib, HubCore]
          ┌──────────┴──────────────────────────┴───────────┐
-         │  32 个多世界房间小游戏 + 5 个 D26 主城常驻设施   │
+         │  34 个多世界房间小游戏 + 5 个 D26 主城常驻设施   │
          │  （全部接入 GameSession，0 @EventHandler）       │
          └─────────────────────────────────────────────────┘
 ```
 
-- **依赖方向**：所有游戏与 `HubCore` 编译期 `provided` 依赖 `MiniGameLib`；运行时游戏声明 `depend: [MiniGameLib, HubCore]`、`softdepend: [GameWorlds]`。改动 `MiniGameLib` 公共签名后必须全量构建部署。
+- **依赖方向**：所有游戏与 `HubCore` 编译期 `provided` 依赖 `MiniGameLib`；运行时按各自 `plugin.yml` 声明加载顺序。改动 `MiniGameLib` 公共签名后必须全量构建部署。
 - **全服玩家战绩**：唯一文件 `plugins/MiniGameLib/players.yml`（[docs/玩家记录.md](docs/玩家记录.md)）。
-- **模板与地图表**：`plugins/MiniGameLib/{templates.yml,maps.yml}`（22 模板 / 43 地图，已同步在 `MiniGameLib/src/main/resources/`）。
+- **模板与地图表**：`plugins/MiniGameLib/{templates.yml,maps.yml}`（34 模板 / 57 条地图和模式，已同步在 `MiniGameLib/src/main/resources/`）。
 
 ---
 
 ## 模块清单
 
-### 核心框架（3 个）
+### 核心框架（4 个）
 
 | 模块 | 说明 |
 | --- | --- |
 | [`MiniGameLib/`](MiniGameLib/README.md) | 公共框架库：会话状态机、归属链、区域裁决、多世界房间引擎、`Worlds` 令牌、战绩与诊断 |
 | [`HubCore/`](HubCore/README.md) | 主城中枢：大厅、指南针菜单派生、选房 GUI、`/hub` 高层控制面、`/hub doctor`、Tab 与观战 |
 | [`GameWorlds/`](GameWorlds/README.md) | 底层多世界托管（`/gw`）：持久世界加载、模板编辑（`load`/`tp`/`close`）与 gamerule 管理 |
+| [`MiniGameCombat/`](MiniGameCombat/) | 实现 [1.8 战斗规则](<docs/1.8 PvP 迁移可行性与待办.md>)，由框架按游戏、地图和建房选项确定生效范围 |
 
-### 独立 / 多图房间小游戏（12 个 + 子模块 `HoldTheFort`）
+### 独立 / 多图房间小游戏（14 个 + 子模块 `HoldTheFort`）
 
 | 模块 | 游戏名 | 模块 | 游戏名 |
 | --- | --- | --- | --- |
@@ -51,6 +52,7 @@ Paper 26.2（Java 25）单服多小游戏与主城插件主工程：3 个核心�
 | [`GuessTheBuild/`](GuessTheBuild/README.md) | 建筑猜猜乐 | [`LuckyBedWars/`](LuckyBedWars/README.md) | 幸运起床战争 |
 | [`LuckyPillar/`](LuckyPillar/README.md) | 幸运之柱 | [`MurderMystery/`](MurderMystery/README.md) | 密室杀手（4 图） |
 | [`SuperNiuma/`](SuperNiuma/README.md) | 超级牛马 | [`TNTBattle/`](TNTBattle/README.md) | TNT 对战（3 图） |
+| [`WarBridge/`](WarBridge/) | 战桥（原场地共用三种模式） | [`ClassicBedWars/`](ClassicBedWars/) | 传统起床战争（11 图） |
 
 *(另：[`paper-hold-the-fort/`](../paper-hold-the-fort/README.md) 战线模式 `v0.3.1` 作为子模块独立构建，同样接入本框架。)*
 

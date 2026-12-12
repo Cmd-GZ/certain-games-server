@@ -1,6 +1,6 @@
 # ArcadeParty（街机派对）
 
-> 多世界派对编排与单局子游戏套壳引擎（`v1.23.0`，key `arcadeparty`，接入 `GameSession` + `RoomManager`）。
+> 多世界派对编排与单局子游戏套壳引擎（`v1.23.1`，key `arcadeparty`，接入 `GameSession` + `RoomManager`）。
 
 ## 玩法与编排模式（D17）
 
@@ -13,10 +13,12 @@
 ## 派对子游戏池（交付服共 20 个）
 
 通过 `com.hub.api.ArcadeBridge.report(key, firsts, seconds, thirds)` 回报前三名。交付服 `ArcadeParty/config.yml` 登记如下：
-- **默认启用（15 个）**：`digtobottom`、`anvilbattle`、`animalslaughter`、`snakeparty`、`hotpotato`、`tntrun`、`grouprace`、`jumpfill`、`hillking`、`oneshot`、`arrowrain`、`bombard`、`redlight`、`seatgrab`、`deathswap`
-- **默认关闭（5 个）**：`colorparty`、`knockback`、`landclaim`、`memoryflip`、`firejumper`
+- **参与随机抽取（15 个）**：`digtobottom`、`anvilbattle`、`animalslaughter`、`snakeparty`、`hotpotato`、`tntrun`、`grouprace`、`jumpfill`、`hillking`、`oneshot`、`arrowrain`、`bombard`、`redlight`、`seatgrab`、`deathswap`
+- **只允许单独选图（5 个）**：`colorparty`、`knockback`、`landclaim`、`memoryflip`、`firejumper`
 
-> 派对房间在 `maps.yml` 中引用 6 个模板（`mini_games`、`hp`、`arrowrain`、`colorparty`、`tr`、`ds`），实际抽取池为「房间地图声明区域提供的子游戏」与「`config.yml` 中 `enabled: true`」的交集。
+指定单局时，框架通过 `single-game` 传入游戏键，仍检查命令与可用场地。`/arcade menu` 中的开关控制派对随机抽取。
+
+> 完整派对房间在 `maps.yml` 中引用 6 个模板（`mini_games`、`hp`、`arrowrain`、`colorparty`、`tr`、`ds`），实际抽取池为「房间地图声明区域提供的子游戏」与「`config.yml` 中 `enabled: true`」的交集。
 
 ## 命令（`/arcade`，别名 `/party`、`/arcadeparty`）
 

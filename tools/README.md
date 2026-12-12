@@ -12,7 +12,7 @@
 | 脚本 | 用途 | 写入范围 |
 | --- | --- | --- |
 | `fetch-maven.sh` | 下载安装 Apache Maven 到 `.server/tools/`（不污染系统） | `.server/tools/` |
-| `build.sh` | JDK 25 + Maven 全量 `clean` 构建 **47 个 Maven jar**（`服务器小游戏插件/` 45 个含 `MiniGameLib`，跳 `.build-skip` 的 `DevTools`，加 `PlayerTitles` 与 `JoinQuitBroadcast`），并同步 vendor 副本到 `服务器小游戏插件/libs/m2/` | 各模块 `target/`、`libs/m2/`；`--deploy` 写 `.server/deploy/plugins/`；`--smoke` 连跑冒烟 |
+| `build.sh` | JDK 25 + Maven 全量 `clean` 构建 **50 个 Maven jar**（`服务器小游戏插件/` 48 个含 `MiniGameLib`，跳 `.build-skip` 的 `DevTools`，加 `PlayerTitles` 与 `JoinQuitBroadcast`），并同步 vendor 副本到 `服务器小游戏插件/libs/m2/` | 各模块 `target/`、`libs/m2/`；`--deploy` 写 `.server/deploy/plugins/`；`--smoke` 连跑冒烟 |
 | `build-htf-gradle.sh` | 离线 Gradle 构建 `paper-hold-the-fort` 子模块 → `.server/deploy/plugins/HoldTheFort.jar` | `.server/htf-gradle/`、`.server/deploy/plugins/` |
 | `pack-server.sh` | 打包已关服的交付副本（保留配置、快照与模板，自动排除 `session.lock`、`logs/`、`cache/`、`room_*`、`plugins-pending/`、`plugins-disabled/` 等）并生成 `.sha256` | 目标 `.tar.gz` 与 `.sha256` |
 | `maven-settings.xml` | 可选 Maven 配置（本地仓库指向 `.server/m2repo`） | 只读 |
@@ -21,8 +21,8 @@
 
 | 脚本 | 用途 | 写入范围 |
 | --- | --- | --- |
-| `version-check.py` | 强制校验全仓库 **48 个 Maven 模块**的 `pom.xml` 与 `plugin.yml` 版本一致（R4）；支持 `--fix` | 只读（`--fix` 改 `pom.xml`） |
-| `selfcheck.sh` | 无服务端离线自检：编译并运行 `MiniGameLib` 状态机/房间上下文/契约断言，随后执行 `check-event-bridge.py` | 临时编译目录 |
+| `version-check.py` | 强制校验全仓库 **51 个 Maven 模块**的 `pom.xml` 与 `plugin.yml` 版本一致（R4）；支持 `--fix` | 只读（`--fix` 改 `pom.xml`） |
+| `selfcheck.sh` | 离线检查框架状态、会话、房间、契约、战斗计算及传统起床计时，随后执行 `check-event-bridge.py` | 临时编译目录 |
 | `check-event-bridge.py` | 静态审计全部游戏会话处理的事件类型是否均已被 `MiniGameLib` 桥接派发（I3） | 只读 |
 | `region-report.py` | 静态扫描插件 `config.yml` 中的区域定义并输出重叠报告（需要 PyYAML） | 仅输出指定报告文件 |
 
@@ -32,7 +32,9 @@
 | --- | --- | --- |
 | `serve.sh` | 前台人工测试服：支持 `--deploy`、`--fresh`、`--memory`、`--server DIR`；Ctrl-C 或 `echo stop > .server/.serve.fifo` 优雅关服 | `.server/.serve.fifo`；`--deploy` 覆盖 `plugins/*.jar` |
 | `smoke.sh` | 无头冒烟测试：起服 → 等待 `Done (` → 驱动假玩家与 `--commands` → 断言插件加载数、0 行 ` (ERROR\|SEVERE)]:` 及 `--expect`/`--reject` → 干净关服 | `.server/smoke.log`；`--deploy` 覆盖 `plugins/*.jar` |
-| `fakeclient.py` | Paper 26.2（协议 `776`）离线假玩家客户端：支持多 bot 就绪闸门（`== ALL READY (N/N) ==`）、定时命令、热键切槽 `@slot=N`、`@reconnect`、`@move`、`@use`、`@place`、`@break` | 无落盘 |
+| `smoke-pvp.sh` | 在[准备好的隔离副本](<../服务器小游戏插件/docs/1.8 PvP 迁移可行性与待办.md>)上四人交叉测试传统起床、战桥和单挑的战斗规则与恢复 | 隔离服与本地测试日志 |
+| `smoke-knockback.sh` | 使用同样的回环隔离副本，四人复测击退镐、风弹与咸鱼。检查换房前发出的风弹仍能命中原局，并从客户端收到的速度和冷却验证效果。需要交付服的街机配置及地图 | 隔离服与本地测试日志 |
+| `fakeclient.py` | Paper 26.2（协议 `776`）离线假玩家客户端。支持多人同步、定时命令、切槽 `@slot=N`、`@reconnect`、`@move`、`@use`、`@place`、`@break`。`@loaded` 通知服务端场景已加载，`@hit=名字` 仅向同组其他假玩家发送近战请求，`@combat` 开始记录自身速度、血量和物品冷却 | 无落盘 |
 | `verify-round.sh` | 在隔离副本 `.server/run_alt`（25561 端口）跑单游戏完整闭环：建房 → 进房 → `[RUNNING]` → 收场回收 → 0 ERROR | `.server/run_alt/` |
 | `verify-two-rooms.sh` | D22 同图双房并发回归：两房同时 `[RUNNING]` → 各自 `ROUND_END` 回收 → 0 ERROR | `.server/run_alt/` |
 | `verify-spectate.sh` | 校验"加入进行中房间自动切入观战"流程 | `.server/run_alt/` |
@@ -42,6 +44,7 @@
 
 | 脚本 | 用途 |
 | --- | --- |
+| `import-warbridge.py`、`import-classic-bedwars.py` | 向停服副本导入战桥和传统起床模板，可选导入原 UUID 记录。两者共用 `legacy_regions.py` 核对区块，详见[导入步骤](<../服务器小游戏插件/docs/1.8 PvP 迁移可行性与待办.md>)。 |
 | `migrate-listener.py` | 将旧游戏 `Listener` 的 `@EventHandler` 方法迁移进 `<X>Session#onGameEvent` |
 | `fix-imports.py` | 迁移后循环捕获编译缺失符号并自动补 `import` |
 | `state-extract-report.py` | 扫描游戏 `Manager` 的可变字段，输出 D22 状态抽取侦察报告 |

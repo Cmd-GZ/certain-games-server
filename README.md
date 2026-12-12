@@ -8,7 +8,7 @@ Paper 26.2（Java 25）小游戏服务器插件 monorepo：一套基于多世界
 
 | 路径 | 说明 |
 | --- | --- |
-| [`服务器小游戏插件/`](服务器小游戏插件/README.md) | **Paper 26.2 主工程（46 个 Maven 模块）**：`MiniGameLib` 框架库、`HubCore` 主城中枢、`GameWorlds` 多世界托管、38 款小游戏与常驻设施、主城工具插件（`LobbyToys`、`HubNPC`、`JoinQuitDisplay-26.2`、`DreamCore`、`DevTools`） |
+| [`服务器小游戏插件/`](服务器小游戏插件/README.md) | **Paper 26.2 主工程（49 个 Maven 模块）**：`MiniGameLib` 框架库、`HubCore` 主城中枢、`GameWorlds` 多世界托管、`MiniGameCombat` 战斗规则、40 款小游戏与常驻设施、主城工具插件（`LobbyToys`、`HubNPC`、`JoinQuitDisplay-26.2`、`DreamCore`、`DevTools`） |
 | [`paper-hold-the-fort/`](paper-hold-the-fort/README.md) | **Hold the Fort（战线模式，v0.3.1）**：Gradle / Kotlin DSL 独立仓库，以 **git submodule** 引入，已接入 `MiniGameLib` 房间与会话框架 |
 | [`PlayerTitles/`](PlayerTitles/README.md) | **头衔插件（v1.5.1）**：通过 Bukkit Services 暴露 `TitleProvider` |
 | [`JoinQuitBroadcast/`](JoinQuitBroadcast/README.md) | 旧版 Paper 26.2 单端进退服播报（`v1.2.0`，交付服已改用 `JoinQuitDisplay-26.2`） |
@@ -34,10 +34,10 @@ Paper 26.2（Java 25）小游戏服务器插件 monorepo：一套基于多世界
 # 首次拉取本地 Maven
 tools/fetch-maven.sh
 
-# 校验 48 个 Maven 模块的 pom.xml 与 plugin.yml 版本一致（R4）
+# 校验 51 个 Maven 模块的 pom.xml 与 plugin.yml 版本一致（R4）
 tools/version-check.py
 
-# 全量 clean 构建（47 个 Maven jar，跳过带 .build-skip 的 DevTools）→ .server/deploy/plugins/
+# 全量 clean 构建（50 个 Maven jar，跳过带 .build-skip 的 DevTools）→ .server/deploy/plugins/
 tools/build.sh --deploy
 
 # 构建守城子模块（Gradle 离线）→ .server/deploy/plugins/HoldTheFort.jar
@@ -91,6 +91,8 @@ mvn -B -f velocity代理插件/JoinQuitBroadcast-Velocity/pom.xml package -Dskip
 | 仓库级 AI / 开发协作总纲 | [AGENTS.md](AGENTS.md) |
 | 框架核心不变量与当前验收进度（I1–I5 / R1–R4） | [服务器小游戏插件/docs/框架不变量.md](服务器小游戏插件/docs/框架不变量.md) |
 | 当前交付服务端、回归证据与交接说明 | [服务器小游戏插件/docs/交接.md](服务器小游戏插件/docs/交接.md) |
+| 战桥、传统起床战争与战斗规则 | [1.8 PvP 迁移与验收](<服务器小游戏插件/docs/1.8 PvP 迁移可行性与待办.md>) |
+| 惊天矿工团和末日降临的适配顺序 | [上游适配计划](服务器小游戏插件/docs/上游适配计划.md) |
 | 会话模型与派对编排（I1 / I4 / I5 / D17） | [服务器小游戏插件/docs/会话模型.md](服务器小游戏插件/docs/会话模型.md) |
 | 模板、地图与多世界房间架构（D19 / D24 / D25） | [服务器小游戏插件/docs/房间与世界架构.md](服务器小游戏插件/docs/房间与世界架构.md) |
 | 事件裁决与桥接设计（I3） | [服务器小游戏插件/docs/区域裁决设计.md](服务器小游戏插件/docs/区域裁决设计.md) |
