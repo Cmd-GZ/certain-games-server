@@ -49,7 +49,7 @@ public final class Regions {
      * 两点跨世界属于真异常，记进 {@link com.hub.diagnostics.Failures}。
      */
     public static void box(String gameKey, String arenaName, Location a, Location b) {
-        if (a == null || b == null || a.getWorld() == null || b.getWorld() == null) {
+        if (a == null || b == null || !a.isWorldLoaded() || !b.isWorldLoaded()) {
             return;
         }
         try {
@@ -67,7 +67,7 @@ public final class Regions {
      * @param height 垂直范围；小于 1 时用 {@link #DEFAULT_DISC_HEIGHT}
      */
     public static void disc(String gameKey, String arenaName, Location center, double radius, double height) {
-        if (center == null || center.getWorld() == null || radius < 1) {
+        if (center == null || !center.isWorldLoaded() || radius < 1) {
             return;
         }
         try {

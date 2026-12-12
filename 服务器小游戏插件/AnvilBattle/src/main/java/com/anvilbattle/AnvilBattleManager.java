@@ -816,7 +816,7 @@ public final class AnvilBattleManager {
         pendingWinners = winners;
         pendingEndMessage = reason;
         if (session == null || session.state().isFinal()) {
-            doEndGame();
+            doEndGame(EndReason.ROUND_END);
             return;
         }
         session.end(EndReason.ROUND_END);
@@ -826,11 +826,15 @@ public final class AnvilBattleManager {
     private Set<UUID> pendingWinners;
 
     /** 真正的收场逻辑（由 session.onEnd 回调）。 */
-    void doEndGame() {
+    void doEndGame(EndReason endReason) {
         Set<UUID> winners = pendingWinners;
         String reason = pendingEndMessage != null ? pendingEndMessage : "&7对局结束。";
         pendingWinners = null;
         pendingEndMessage = null;
+        countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancel(roomKey);
+        }
         if (state != State.RUNNING) {
             return;
         }
@@ -846,6 +850,23 @@ public final class AnvilBattleManager {
             broadcast(reason);
         }
 
+        // 父派对强停或删房时没有本局结果。清理玩家，跳过排名、加分和向派对上报。
+        if (endReason.recordsScore() && winners != null) {
+            finishScoredRound(winners);
+        } else {
+            returnPlayers(Set.of());
+        }
+        playing.clear();
+        eliminated.clear();
+        elimOrder.clear();
+        waiting.clear();
+        // 先送人回大厅，再还原被铁砧挖掉的方块，避免把人埋进方块里
+        restoreBlocks();
+        updateCountdown();
+        reportArena();
+    }
+
+    private void finishScoredRound(Set<UUID> winners) {
         // 前三名：获胜者并列第一；被淘汰的按淘汰顺序倒序补第二、第三
         List<UUID> firsts = new ArrayList<>(winners);
         List<UUID> seconds = new ArrayList<>();
@@ -885,7 +906,10 @@ public final class AnvilBattleManager {
         // 不管有没有人获胜都要上报，否则街机派对会一直等不到本局结束
         ArcadeBridge.report("anvilbattle", firsts, seconds, thirds);
         broadcast("&6===============================");
+        returnPlayers(winners);
+    }
 
+    private void returnPlayers(Set<UUID> winners) {
         Set<UUID> all = new LinkedHashSet<>();
         all.addAll(playing);
         all.addAll(eliminated);
@@ -899,14 +923,6 @@ public final class AnvilBattleManager {
             }
             HubAPI.clearGame(id);
         }
-        playing.clear();
-        eliminated.clear();
-        elimOrder.clear();
-        waiting.clear();
-        // 先送人回大厅，再还原被铁砧挖掉的方块，避免把人埋进方块里
-        restoreBlocks();
-        updateCountdown();
-        reportArena();
     }
 
     private void updateCountdown() {

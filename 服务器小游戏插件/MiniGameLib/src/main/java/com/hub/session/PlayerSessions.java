@@ -74,6 +74,21 @@ public final class PlayerSessions {
         LEAF.remove(id);
     }
 
+    /** 仅释放自己的席位。子局结束时，留在派对里的玩家仍归父会话管理。 */
+    static void detachMember(UUID id, GameSession owner) {
+        LEAF.computeIfPresent(id, (key, leaf) -> {
+            if (leaf != owner) {
+                return leaf;
+            }
+            for (GameSession parent = owner.parent(); parent != null; parent = parent.parent()) {
+                if (parent.has(id) && parent.isActive() && parent.endReason() == null) {
+                    return parent;
+                }
+            }
+            return null;
+        });
+    }
+
     /**
      * 有多少玩家正待在**某个游戏**的对局里（含嵌套：派对里的子游戏也算）。
      * 框架用它判断"能不能安全地让游戏重载配置"——有人在局内就别重载。
@@ -155,7 +170,10 @@ public final class PlayerSessions {
                 Failures.recordAndWarn("PlayerSessions.退出/" + s.gameKey(), ex);
             }
         }
-        LEAF.remove(id);
+        // leave/end 回调可能已经建立了新的归属，不能在这里无条件删除。
+        if (!chain.isEmpty()) {
+            LEAF.remove(id, chain.getLast());
+        }
     }
 
     /** 一致性自检：返回发现的违规描述，空列表 = 全链路正常（冒烟台 / doctor 用）。 */

@@ -43,6 +43,30 @@ templates:
     folder: tmpl_sn
   lbw:
     folder: tmpl_lbw
+  warbridge:
+    folder: tmpl_warbridge
+  cbw_lotus:
+    folder: tmpl_cbw_lotus
+  cbw_rooftop:
+    folder: tmpl_cbw_rooftop
+  cbw_mirage:
+    folder: tmpl_cbw_mirage
+  cbw_hollow:
+    folder: tmpl_cbw_hollow
+  cbw_lotus_duo:
+    folder: tmpl_cbw_lotus_duo
+  cbw_airshow:
+    folder: tmpl_cbw_airshow
+  cbw_ashore:
+    folder: tmpl_cbw_ashore
+  cbw_lab:
+    folder: tmpl_cbw_lab
+  cbw_lighthouse:
+    folder: tmpl_cbw_lighthouse
+  cbw_pool:
+    folder: tmpl_cbw_pool
+  cbw_tree:
+    folder: tmpl_cbw_tree
 limits:
   max-rooms: 0
   max-per-game: 8

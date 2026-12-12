@@ -25,7 +25,7 @@ import java.util.UUID;
  * 快照在 OP「保存」时抓（地板范围 + 面板范围内所有非空气方块），格式 `x,y,z;blockdata` 每行一格，
  * 与 TntRun / 建筑猜猜乐一致；每局结束按它把地板和面板重置回保存那一刻。
  */
-public class ColorPartyArena {
+public class ColorPartyArena implements com.hub.room.ArenaSessions.Arena {
 
     public enum State {
         WAITING, RUNNING
@@ -91,7 +91,21 @@ public class ColorPartyArena {
         c.lobbyPoint = this.lobbyPoint;
         c.panelPos1 = this.panelPos1;
         c.panelPos2 = this.panelPos2;
+        c.cutoffY = cutoffY;
+        c.copySnapshotFrom(this);
         return c;
+    }
+
+    void copySnapshotFrom(ColorPartyArena template) {
+        snapshot.putAll(template.snapshot);
+    }
+
+    // 运行时坐标已绑定实例世界。不要在延迟任务里再按当前命令上下文重定向。
+    private Location location(Location point) {
+        if (point == null) {
+            return null;
+        }
+        return roomKey == null ? com.hub.room.RoomBinding.apply("colorparty", point.clone()) : point.clone();
     }
 
     public String getName() {
@@ -103,7 +117,7 @@ public class ColorPartyArena {
     }
 
     public Location getPos1() {
-        return  com.hub.room.RoomBinding.apply("colorparty", pos1);
+        return location(pos1);
     }
 
     public void setPos1(Location pos1) {
@@ -111,7 +125,7 @@ public class ColorPartyArena {
     }
 
     public Location getPos2() {
-        return  com.hub.room.RoomBinding.apply("colorparty", pos2);
+        return location(pos2);
     }
 
     public void setPos2(Location pos2) {
@@ -119,7 +133,7 @@ public class ColorPartyArena {
     }
 
     public Location getSpawn() {
-        return  com.hub.room.RoomBinding.apply("colorparty", spawn);
+        return location(spawn);
     }
 
     public void setSpawn(Location spawn) {
@@ -127,7 +141,7 @@ public class ColorPartyArena {
     }
 
     public Location getLobbyPoint() {
-        return  com.hub.room.RoomBinding.apply("colorparty", lobbyPoint);
+        return location(lobbyPoint);
     }
 
     public void setLobbyPoint(Location lobbyPoint) {
@@ -135,7 +149,7 @@ public class ColorPartyArena {
     }
 
     public Location getPanelPos1() {
-        return  com.hub.room.RoomBinding.apply("colorparty", panelPos1);
+        return location(panelPos1);
     }
 
     public void setPanelPos1(Location panelPos1) {
@@ -143,7 +157,7 @@ public class ColorPartyArena {
     }
 
     public Location getPanelPos2() {
-        return  com.hub.room.RoomBinding.apply("colorparty", panelPos2);
+        return location(panelPos2);
     }
 
     public void setPanelPos2(Location panelPos2) {

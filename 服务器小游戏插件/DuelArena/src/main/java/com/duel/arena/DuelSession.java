@@ -32,8 +32,8 @@ final class DuelSession extends GameSession {
 
     private final DuelManager manager;
 
-    DuelSession(DuelManager manager, String arenaName) {
-        super("duel", arenaName);
+    DuelSession(DuelManager manager, String key) {
+        super("duel", key, null, com.hub.room.RoomManager.room(key) == null ? null : key);
         this.manager = manager;
         enterWaiting();
     }
@@ -80,7 +80,7 @@ final class DuelSession extends GameSession {
         if (name == null) {
             return;
         }
-        DuelArena a = manager.getArena(name);
+        DuelArena a = manager.liveArena(arenaName());
         if (a != null && a.getLobbyPoint() != null) {
             event.setRespawnLocation(a.getLobbyPoint());
         }
@@ -90,10 +90,11 @@ final class DuelSession extends GameSession {
 
     @Override
     protected void onGameEvent(org.bukkit.event.Event event) {
-        if (event instanceof PlayerMoveEvent e) {
+        if (event instanceof PlayerMoveEvent e && !(e instanceof PlayerTeleportEvent)) {
         Player p = e.getPlayer();
         // 只转头不算移动：用 from/to 判定（不要用 p.getLocation()，部分版本事件触发时其仍是旧位置，会导致拦截永不生效）
-        if (e.getFrom().distanceSquared(e.getTo()) < 0.0001) {
+        if (e.getTo() == null || e.getFrom().getWorld() == e.getTo().getWorld()
+                && e.getFrom().distanceSquared(e.getTo()) < 0.0001) {
             return;
         }
         DuelManager m = manager.plugin().getManager();
@@ -108,7 +109,7 @@ final class DuelSession extends GameSession {
         // 战斗中离开决斗场范围：视为死亡，对方获胜（立刻结算，不拦截移动）
         String an = m.playerArenaOf(p.getUniqueId());
         if (an != null) {
-            DuelArena a = m.getArena(an);
+            DuelArena a = m.liveArena(arenaName());
             if (a != null && a.getState() == DuelArena.State.FIGHTING && a.isFighter(p.getUniqueId()) && !a.contains(e.getTo())) {
                 m.handleOutOfBounds(p, e.getTo());
             }
@@ -125,7 +126,7 @@ final class DuelSession extends GameSession {
         if (an == null) {
             return;
         }
-        DuelArena a = m.getArena(an);
+        DuelArena a = m.liveArena(arenaName());
         if (a == null || a.getState() != DuelArena.State.FIGHTING || !a.isFighter(p.getUniqueId())) {
             return;
         }
@@ -187,12 +188,12 @@ final class DuelSession extends GameSession {
         if (!m.inFight(p.getUniqueId())) {
             return;
         }
-        DuelArena a = m.getArena(m.playerArenaOf(p.getUniqueId()));
+        DuelArena a = m.liveArena(arenaName());
         if (a == null || !a.contains(e.getBlock().getLocation())) {
             e.setCancelled(true);
             return;
         }
-        m.recordFightPlacement(a.getName(), e.getBlockReplacedState());
+        m.recordFightPlacement(a.roomKey(), e.getBlockReplacedState());
                 return;
         }
         if (event instanceof BlockBreakEvent e) {

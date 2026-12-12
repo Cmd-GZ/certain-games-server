@@ -27,6 +27,14 @@ public final class ArcadePartyCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (sender instanceof Player player && manager.isInParty(player)) {
+            manager.withPlayer(player, () -> execute(sender, args));
+            return true;
+        }
+        return execute(sender, args);
+    }
+
+    private boolean execute(CommandSender sender, String[] args) {
         if (args.length == 0 || args[0].equalsIgnoreCase("help")) {
             help(sender);
             return true;

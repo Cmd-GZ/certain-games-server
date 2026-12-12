@@ -1,0 +1,9 @@
+game:
+  countdown-seconds: 3
+  limit-seconds: 600
+  points-to-win: 3
+  disconnect-grace-seconds: 30
+  invulnerable-ticks: 60
+  ending-seconds: 5
+kit:
+  arrow-refill-seconds: 3

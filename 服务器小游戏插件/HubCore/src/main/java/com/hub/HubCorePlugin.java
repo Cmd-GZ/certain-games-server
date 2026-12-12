@@ -1,5 +1,6 @@
 package com.hub;
 
+import com.hub.api.CombatRule;
 import com.hub.api.HubAPI;
 import com.hub.diagnostics.Failures;
 import com.hub.game.GameInfo;
@@ -86,11 +87,6 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
             Failures.recordAndWarn("HubCore.游戏key审计", ex);
         }
         menuLayout = new MenuLayout(this);
-        try {
-            manager.auditMenuActions();
-        } catch (Exception ex) {
-            Failures.recordAndWarn("HubCore.菜单审计", ex);
-        }
         menuEditor = new MenuEditor(this, menuLayout);
         // 菜单可达性审计要在 menuLayout 就绪之后（第一次我放在前面 → getMenuLayout() 为 null，
         // 被 R3 记成"[被吞的异常] HubCore.菜单可达性审计"——正好证明这类错误不会被埋掉）。
@@ -101,6 +97,12 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                 menuLayout.ensureDerivedGameEntries();   // R1：菜单由注册表派生（只补空槽）
             } catch (Exception ex) {
                 Failures.recordAndWarn("HubCore.菜单派生", ex);
+            }
+            // 清点迁移后仍无法使用的直连命令，避免对即将自动转换的旧入口误报。
+            try {
+                manager.auditMenuActions();
+            } catch (Exception ex) {
+                Failures.recordAndWarn("HubCore.菜单审计", ex);
             }
             try {
                 menuLayout.auditMenuReachability();
@@ -201,6 +203,8 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
 
     @Override
     public void onDisable() {
+        com.hub.api.Contract.setDeclarations(Map.of());
+        com.hub.api.CombatRules.setDefaults(Map.of());
         if (manager != null) {
             HubAPI.unregister(manager);
         }
@@ -353,6 +357,9 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                 }
                 reloadConfig();
                 registry.rescan();
+                if (gameCatalog != null) {
+                    gameCatalog.snapshot();
+                }
                 manager.getTabLayout().reload();
                 manager.reloadTabAnimations();
                 manager.refreshTab();
@@ -404,6 +411,15 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
             case "doctor" -> doctor(sender);
             case "room" -> roomCommand(sender, args);
             case "join" -> joinRoom(sender, args);
+            case "play" -> {
+                String key = args.length > 1 ? registry.keyOf(args[1]) : null;
+                if (!(sender instanceof Player player) || key == null
+                        || com.hub.room.GameMaps.mapNames(key).isEmpty()) {
+                    sender.sendMessage(LEGACY.deserialize("&c用法：/hub play <房间游戏> [模式]"));
+                } else {
+                    com.hub.gui.RoomGui.play(player, key, args.length > 2 ? args[2] : null);
+                }
+            }
             case "create" -> createRoom(sender, args);
             case "start" -> startOrStop(sender, args, true);
             case "stop" -> startOrStop(sender, args, false);
@@ -704,7 +720,32 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) {
-            return startsWith(Arrays.asList("menu", "set", "reload", "lock", "item", "games", "arena", "doctor", "room", "join", "create", "start", "stop"), args[0]);
+            return startsWith(Arrays.asList("menu", "set", "reload", "lock", "item", "games", "arena", "doctor", "room", "join", "play", "create", "start", "stop"), args[0]);
+        }
+        if (args[0].equalsIgnoreCase("create") || args[0].equalsIgnoreCase("play")) {
+            if (args.length == 2) {
+                return startsWith(new ArrayList<>(com.hub.room.GameMaps.games()), args[1]);
+            }
+            String key = registry.keyOf(args[1]);
+            if (key == null) {
+                key = args[1];
+            }
+            if (args.length == 3) {
+                var maps = com.hub.room.GameMaps.mapNames(key);
+                if (args[0].equalsIgnoreCase("play")) {
+                    return startsWith(com.hub.gui.RoomGui.mapModes(key), args[2]);
+                }
+                return startsWith(new ArrayList<>(maps), args[2]);
+            }
+            if (args[0].equalsIgnoreCase("create") && isAdmin(sender)) {
+                if ("--combat".equals(args[args.length - 2])) {
+                    return startsWith(Arrays.stream(CombatRule.values()).map(CombatRule::id).toList(), args[args.length - 1]);
+                }
+                if (args.length == 4 || args.length == 5 && !"--combat".equals(args[3])) {
+                    return startsWith(List.of("--combat"), args[args.length - 1]);
+                }
+            }
+            return List.of();
         }
         if (args[0].equalsIgnoreCase("room")) {
             if (args.length == 2) {
@@ -852,8 +893,11 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
      * 等模板登记加上地图清单后，这里换成"按地图查所属模板"即可，**命令形式不用变**。
      */
     private void createRoom(CommandSender sender, String[] args) {
-        if (args.length < 3) {
-            sender.sendMessage(LEGACY.deserialize("&c用法：/hub create <游戏> <地图> [房间名]"));
+        boolean combatFlag = args.length > 3 && "--combat".equals(args[3]);
+        int end = combatFlag ? 3 : Math.min(4, args.length);
+        if (args.length < 3 || args.length > end
+                && (args.length != end + 2 || !"--combat".equals(args[end]))) {
+            sender.sendMessage(LEGACY.deserialize("&c用法：/hub create <游戏> <地图> [房间名] [--combat default|legacy-1.8]"));
             sender.sendMessage(LEGACY.deserialize("&7　子小游戏请写成 &f/hub create arcadeparty:<子游戏> <地图>"
                     + " &7（= 套壳成只有它的派对）"));
             sender.sendMessage(LEGACY.deserialize("&7可用地图：&f/hub room maps <游戏>&7；模板（兜底）：&f/hub room templates"));
@@ -862,6 +906,19 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
         String game = args[1];
         String map = args[2];
         String subGame = null;
+        CombatRule override = null;
+        if (args.length > end) {
+            if (!isAdmin(sender)) {
+                sender.sendMessage(LEGACY.deserialize("&c仅管理员可覆盖地图的战斗规则。"));
+                return;
+            }
+            try {
+                override = CombatRule.parse(args[end + 1]);
+            } catch (IllegalArgumentException ex) {
+                sender.sendMessage(LEGACY.deserialize("&c" + ex.getMessage()));
+                return;
+            }
+        }
 
         // **显式写法**：`/hub create arcadeparty:<子游戏> [<地图>]`
         // —— 强调"这是子小游戏，套壳成只有它的派对"（D15）。
@@ -885,12 +942,15 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
         //    一张地图可能散在多个世界（派对就是 3 个），所以这里可能一次造出多个世界实例。
         com.hub.room.GameMap gameMap = com.hub.room.GameMaps.get(game, map);
         if (gameMap == null) {
-            String canonical = registry.canonicalName(game);
-            if (canonical != null && !canonical.equalsIgnoreCase(game)) {
+            String canonical = registry.keyOf(game);
+            if (canonical != null && !canonical.equals(game)) {
                 gameMap = com.hub.room.GameMaps.get(canonical, map);
             }
         }
         if (gameMap != null) {
+            if (override != null) {
+                gameMap = gameMap.withCombatRule(override);
+            }
             // **子小游戏套壳**（D15）：单独打开子小游戏 = 打一场"只有一个游戏的派对"。
             // 房间的拥有者永远是派对，子游戏只是被父级委派去跑这一关。
             boolean wrapped = false;
@@ -899,7 +959,7 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                 wrapped = true;
             }
             final boolean wrappedFinal = wrapped;
-            final String desiredId = args.length >= 4 ? args[3] : null;
+            final String desiredId = end == 4 ? args[3] : null;
             final String mapFinal = map;
             final String gameFinal = gameMap.game();
             final String senderName = sender.getName();
@@ -924,12 +984,16 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                 if (canReply) {
                     sender.sendMessage(LEGACY.deserialize("&a已创建房间 &f" + room.roomId
                             + "&a（地图 &f" + mapFinal + "&a，&f" + room.instances().size()
-                            + "&a 个世界）。加入：&f/hub join " + room.roomId));
+                            + "&a 个世界，战斗 &f" + room.combatRule().label() + "&a）。加入：&f/hub join " + room.roomId));
                 }
             });
             return;
         }
 
+        if (override != null) {
+            sender.sendMessage(LEGACY.deserialize("&c只能为已登记的地图指定战斗规则。"));
+            return;
+        }
         // 解析 <地图>：
         //   ① 先看它是不是某个模板里声明的**场地名**（模板 regions[].name）——
         //      这是"一个模板世界装多张地图"的正解（如 world_mini_game 里的 群系 / hillking）；
@@ -1564,18 +1628,13 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
                 String g = r.game() == null || r.game().isBlank() ? r.template.key() : r.game();
                 perGame.merge(g, 1, Integer::sum);
             }
-            StringBuilder multi = new StringBuilder();
+            List<String> multi = new ArrayList<>();
             for (var e : perGame.entrySet()) {
                 if (e.getValue() > 1) {
-                    multi.append("&f").append(e.getKey()).append("&7=").append(e.getValue()).append(" &7/ ");
+                    multi.add("&f" + e.getKey() + "&7=" + e.getValue());
                 }
             }
-            if (multi.length() == 0) {
-                out.add("&b[多房间] &7无（同一游戏最多 1 个房间）");
-            } else {
-                out.add("&b[多房间] &c有游戏同时开了多个房间：" + multi
-                        + "&7（**会话/场地仍按场地名索引，会串台** —— D22 后半未完成）");
-            }
+            out.add("&b[多房间] &7" + (multi.isEmpty() ? "当前无同游戏并行房间" : String.join(" / ", multi)));
             if (rooms.isEmpty() && !tpls.isEmpty()) {
                 out.add("  &7提示：/hub room create <模板> 建一个试试");
             }

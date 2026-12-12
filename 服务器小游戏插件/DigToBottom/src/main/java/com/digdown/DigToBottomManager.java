@@ -360,11 +360,11 @@ public class DigToBottomManager {
      * 只在内存里读字段，不碰配置；还没建场的场地会被 {@code Regions} 静默跳过。
      */
     public void publishRegions() {
-        com.hub.region.Regions.begin("digdown");
+        com.hub.region.Regions.begin(GAME_KEY);
         // 声明的名字用**房间键**：同一张图被两个房间同时开时，两块地盘各自独立
         //（都用场地名的话，后一个声明会把前一个覆盖掉 → I2 冲突/静默失效）。
         for (DigToBottomArena a : candidates()) {
-            com.hub.region.Regions.disc("digdown", a.roomKey(), a.getCenter(), a.getRadius(),
+            com.hub.region.Regions.disc(GAME_KEY, a.roomKey(), a.getCenter(), a.getRadius(),
                     com.hub.region.Regions.DEFAULT_DISC_HEIGHT);
         }
     }

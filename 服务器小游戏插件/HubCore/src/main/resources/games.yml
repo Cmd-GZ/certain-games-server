@@ -57,3 +57,5 @@ games:
   archery:       { requires-plugin: ArcheryMaster, menu-command: "archery" }
   cloudwalk:     { requires-plugin: CloudWalk, menu-command: "cloudwalk" }
   blockedcombat: { requires-plugin: BlockedCombat, join-command: "bc join {arena}", start-command: "bc start {room}", stop-command: "bc stop {room}" }
+  warbridge:     { requires-plugin: WarBridge, join-command: "warbridge join {room}", start-command: "warbridge start {room}", stop-command: "warbridge stop {room}" }
+  classicbedwars: { requires-plugin: ClassicBedWars, join-command: "classicbedwars join {room}", start-command: "classicbedwars start {room}", stop-command: "classicbedwars stop {room}" }

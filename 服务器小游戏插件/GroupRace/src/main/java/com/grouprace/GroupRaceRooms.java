@@ -130,19 +130,27 @@ public final class GroupRaceRooms {
         GroupRaceManager manager = key == null ? defaultManager : liveArena(key);
         manager.leave(p, silent);
         if (key != null) {
-            playerKey.remove(p.getUniqueId());
-            if (!key.equals(GroupRaceManager.ARENA) && manager.idle()) {
-                manager.shutdown();
-                liveArenas.remove(key);
-                keyArena.remove(key);
-                if (key.equals(lastJoinedKey)) {
-                    lastJoinedKey = null;
-                }
+            playerKey.remove(p.getUniqueId(), key);
+            if (manager.idle()) {
+                release(manager);
             }
         }
     }
 
-    /** 关服：所有房间的实例都收尾。 */
+    /** 只释放这一次会话的实例，同名重建后不能碰新房间。 */
+    void release(GroupRaceManager manager) {
+        String key = manager.roomKey();
+        if (key.equals(GroupRaceManager.ARENA) || !liveArenas.remove(key, manager)) {
+            return;
+        }
+        keyArena.remove(key);
+        playerKey.values().removeIf(key::equals);
+        if (key.equals(lastJoinedKey)) {
+            lastJoinedKey = null;
+        }
+        manager.shutdown();
+    }
+
     public void shutdownAll() {
         for (GroupRaceManager manager : liveArenas.values()) {
             manager.shutdown();

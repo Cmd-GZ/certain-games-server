@@ -795,18 +795,22 @@ public final class OneShotManager {
         pendingWinners = winners;
         pendingEndMessage = reason;
         if (session == null || session.state().isFinal()) {
-            doEndGame();
+            doEndGame(EndReason.ROUND_END);
             return;
         }
         session.end(EndReason.ROUND_END);
     }
 
     /** 真正的收场逻辑。赢家与文案透传，玩家看到的结算不变。 */
-    void doEndGame() {
+    void doEndGame(EndReason endReason) {
         Set<UUID> winners = pendingWinners;
         String reason = pendingEndMessage != null ? pendingEndMessage : "&7对局结束。";
         pendingWinners = null;
         pendingEndMessage = null;
+        countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancel(roomKey);
+        }
         if (state != State.RUNNING) {
             return;
         }
@@ -821,6 +825,24 @@ public final class OneShotManager {
             broadcast(reason);
         }
 
+        // 父派对强停或删房时没有本局结果。清理玩家，跳过排名、加分和向派对上报。
+        if (endReason.recordsScore() && winners != null) {
+            finishScoredRound(winners);
+        } else {
+            returnPlayers(Set.of());
+        }
+        playing.clear();
+        eliminated.clear();
+        elimOrder.clear();
+        lastHit.clear();
+        zoneDeaths.clear();
+        shrinkStarted = false;
+        waiting.clear();
+        updateCountdown();
+        reportArena();
+    }
+
+    private void finishScoredRound(Set<UUID> winners) {
         List<UUID> firsts = new ArrayList<>(winners);
         List<UUID> seconds = new ArrayList<>();
         List<UUID> thirds = new ArrayList<>();
@@ -864,7 +886,13 @@ public final class OneShotManager {
         Top3.award(data, firsts, seconds, thirds);
         saveData();
         broadcast("&6===============================");
+        returnPlayers(winners);
+        // 等所有玩家（尤其是最后一名被击杀的）都回到大厅后再上报，
+        // 否则派对会在回城传送之前把人加进下一局，随后又被回城踢出，导致跳过一局。
+        ArcadeBridge.report("oneshot", firsts, seconds, thirds);
+    }
 
+    private void returnPlayers(Set<UUID> winners) {
         Set<UUID> all = new LinkedHashSet<>();
         all.addAll(playing);
         all.addAll(eliminated);
@@ -882,18 +910,6 @@ public final class OneShotManager {
             }
             HubAPI.clearGame(id);
         }
-        // 等所有玩家（尤其是最后一名被击杀的）都回到大厅后再上报，
-        // 否则派对会在回城传送之前把人加进下一局，随后又被回城踢出，导致跳过一局。
-        ArcadeBridge.report("oneshot", firsts, seconds, thirds);
-        playing.clear();
-        eliminated.clear();
-        elimOrder.clear();
-        lastHit.clear();
-        zoneDeaths.clear();
-        shrinkStarted = false;
-        waiting.clear();
-        updateCountdown();
-        reportArena();
     }
 
     // ---------- 淘汰 / 击杀 ----------

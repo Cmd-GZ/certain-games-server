@@ -1,6 +1,9 @@
 package com.hotpotato;
 
 import com.hub.session.EndReason;
+import com.hub.room.ArenaSessions;
+import com.hub.room.RoomContext;
+import com.hub.room.RoomManager;
 
 import com.hub.api.GameState;
 import com.hub.data.PlayerStats;
@@ -53,84 +56,12 @@ public class HotPotatoManager {
     private final HotPotatoPlugin plugin;
     private final LiveSidebar liveSidebar;
     private final Map<String, HotPotatoArena> arenas = new LinkedHashMap<>();
+    private final ArenaSessions<HotPotatoArena, HotPotatoSession> matches = new ArenaSessions<>();
 
-    /** D22：每个场地一个会话（多图游戏）。 */
-    private final Map<String, HotPotatoSession> sessions = new LinkedHashMap<>();
-
-    /** 玩家 → 房间键；房间键 → 场地名；每房间一份运行时场地实例（D22）。 */
-    private final Map<UUID, String> playerKey = new LinkedHashMap<>();
-    private final Map<String, String> keyArena = new LinkedHashMap<>();
-    private final Map<String, HotPotatoArena> liveArenas = new LinkedHashMap<>();
-
-    public String keyOf(UUID id) {
-        String k = playerKey.get(id);
-        if (k != null) {
-            return k;
-        }
-        String name = playerArena.get(id);
-        return name == null ? null : name;
-    }
-
-    public String arenaNameOfKey(String key) {
-        return keyArena.getOrDefault(key, key);
-    }
-
-    /** 该房间的运行时场地实例；首次使用时从配置模板克隆（只抄坐标）。 */
-    public HotPotatoArena liveArena(String key) {
- if (key == null) {
-     // **静默 null 是最难查的 bug**：join() 里 key 还没算出来就调 liveArena
-     // 会得到 null → 上层"场不存在"→ 命令返回 true、控制台无日志。
-     throw new IllegalStateException("HotPotato: liveArena(null) —— 调用点没有先算房间键");
- }
-        HotPotatoArena live = liveArenas.get(key);
-        if (live != null) {
-            return live;
-        }
-        HotPotatoArena tpl = arenas.get(arenaNameOfKey(key));
-        if (tpl == null) {
-            return null;
-        }
-        HotPotatoArena copy = tpl.copyConfig();
-        copy.setRoomKey(key);
-        liveArenas.put(key, copy);
-        return copy;
-    }
-
-    /** 只按场地名找（无玩家上下文的只读路径；多房间时模糊）。 */
-    /** 控制台开局用：房间上下文优先，其次按场地名找活实例（多房间时不要用 arenas 模板）。 */
-    private HotPotatoArena liveArenaInRoom(String arenaName) {
-        String ctx = com.hub.room.RoomContext.currentRoomId();
-        if (ctx != null) {
-            HotPotatoArena live = liveArenas.get(ctx);
-            if (live != null) {
-                return live;
-            }
-        }
-        return arenaByName(arenaName);
-    }
-
-    private HotPotatoArena arenaByName(String arenaName) {
-        for (HotPotatoArena live : liveArenas.values()) {
-            if (arenaName.equals(live.getName())) {
-                return live;
-            }
-        }
-        return arenas.get(arenaName);
-    }
-
-    private HotPotatoSession ensureSession(String key) {
-        HotPotatoSession s = sessions.get(key);
-        if (s == null || s.state().isFinal()) {
-            s = new HotPotatoSession(this, arenaNameOfKey(key));
-            sessions.put(key, s);
-        }
-        return s;
-    }
-    private final Map<UUID, String> playerArena = new LinkedHashMap<>();
     private final Map<String, BukkitTask> roundTasks = new LinkedHashMap<>();
-    private final Map<String, BukkitTask> glowTasks = new LinkedHashMap<>(); // 场名 -> 持弹者红色高亮粒子任务
+    private final Map<String, BukkitTask> glowTasks = new LinkedHashMap<>(); // 房间键 -> 持弹者红色高亮粒子任务
     private BukkitTask boundsTask; // 出圈轮询兜底任务
-    private final Map<String, WaitCountdown> waits = new LinkedHashMap<>(); // 场名 -> 等待倒计时
+    private final Map<String, WaitCountdown> waits = new LinkedHashMap<>(); // 房间键 -> 等待倒计时
     private final Map<String, Boolean> worldPvpSaved = new LinkedHashMap<>(); // 世界名 -> 开赛前的 PvP 状态
     private final Map<String, Integer> worldRunning = new LinkedHashMap<>();   // 世界名 -> 进行中的对局数
 
@@ -154,7 +85,7 @@ public class HotPotatoManager {
 
     /** 有没有玩家在场（等待室也算）—— /hp reload 的判定。 */
     public boolean hasPlayers() {
-        return !playerArena.isEmpty();
+        return matches.hasPlayers();
     }
 
     /** reload：重读 config.yml 的数值项；场地 / 告示牌等结构仍以启动时载入的为准。 */
@@ -209,7 +140,7 @@ public class HotPotatoManager {
             return;
         }
         boundsTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            for (HotPotatoArena a : arenas.values()) {
+            for (HotPotatoArena a : matches.active()) {
                 if (a.getState() != HotPotatoArena.State.RUNNING) {
                     continue;
                 }
@@ -235,15 +166,9 @@ public class HotPotatoManager {
     }
 
     public void saveAll() {
-                    // **未就绪的场地跳过回写**：世界缺失/没加载成功时，内存里的坐标是空的，
-            // 写回去等于把磁盘上的场地坐标抹掉（真实事故：删了 world_tr 后 TntRun 的场地被清空）。
-            // 房间只替换"世界"，坐标仍以这里为准，所以绝不能丢。
-publishRegions();   // 场地可能刚被改过，重新声明（I2）
-        // R2 单一写者（docs/框架不变量.md）：先把磁盘上的当前值读进内存，再只重写自己负责的段。
-        // 否则关服时（onDisable -> saveAll -> saveConfig）会用内存里的旧值整份覆盖 config.yml：
-        // 线上手改了别的键，传上去又被旧值写回去，表现为"改了配置没生效"（和 BuildRun 同一个坑）。
         plugin.reloadConfig();
-
+        publishRegions();
+        // 不回写未就绪的场地，避免世界尚未加载时丢失磁盘上的坐标。
         ConfigurationSection sec = com.hub.world.Worlds.getOrCreate(plugin.getConfig(), "arenas");
         for (Map.Entry<String, HotPotatoArena> e : arenas.entrySet()) {
             if (!e.getValue().isReady()) {
@@ -313,7 +238,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (a == null) {
             return false;
         }
-        if (a.getState() != HotPotatoArena.State.WAITING || !a.getPlayers().isEmpty() || !a.getEliminated().isEmpty()) {
+        if (matches.inUse(name)) {
             return false;
         }
         arenas.remove(name);
@@ -336,28 +261,19 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             return false;
         }
         HotPotatoArena a = arenas.get(oldName);
-        if (a == null || a.getState() == HotPotatoArena.State.RUNNING) {
+        if (a == null || matches.inUse(oldName)) {
             return false;
         }
         arenas.remove(oldName);
         a.setName(newName);
         arenas.put(newName, a);
         // 玩家 / 待绑定告示牌引用同步（配置模式直接持有场对象，改名天然跟着走）
-        for (Map.Entry<UUID, String> e : playerArena.entrySet()) {
-            if (e.getValue().equals(oldName)) {
-                e.setValue(newName);
-            }
-        }
         for (Map.Entry<UUID, String> e : pendingSign.entrySet()) {
             if (e.getValue().equals(oldName)) {
                 e.setValue(newName);
             }
         }
         // 倒计时实例按新名重挂（实例内 getName() 已返回新名，保证 update/cancel 找到同一场）
-        WaitCountdown wt = waits.remove(oldName);
-        if (wt != null) {
-            waits.put(newName, wt);
-        }
         // 加入告示牌：重挂并刷新文字
         List<Location> locs = joinSigns.remove(oldName);
         if (locs != null) {
@@ -395,27 +311,40 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     // ---------- 玩家会话 ----------
 
     public String arenaOf(UUID id) {
-        return playerArena.get(id);
+        HotPotatoArena arena = matches.ofPlayer(id);
+        return arena == null ? null : arena.getName();
     }
 
     /** 玩家加入。 */
     public boolean join(Player p, String arenaName) {
-        HotPotatoArena a = arenas.get(arenaName);
-        if (a == null) {
+        HotPotatoArena template = arenas.get(arenaName);
+        if (template == null) {
             msg(p, "&c场 &e" + arenaName + "&c 不存在。");
             return false;
         }
         UUID id = p.getUniqueId();
-        if (playerArena.containsKey(id)) {
+        if (matches.ofPlayer(id) != null) {
             msg(p, "&c你已在其他场。");
             return false;
         }
-        if (a.getState() == HotPotatoArena.State.RUNNING) {
-            msg(p, "&c该场正在游戏中。");
+        String key = RoomContext.roomKeyFor(p, "hotpotato", arenaName);
+        HotPotatoArena a = matches.prepare(key, arenaName, () -> {
+            if (RoomManager.room(key) == null) {
+                return template.copyConfig();
+            }
+            ConfigurationSection sec = plugin.getConfig().getConfigurationSection("arenas." + arenaName);
+            if (sec == null) {
+                return null;
+            }
+            HotPotatoArena copy = HotPotatoArena.load(arenaName, sec);
+            return copy;
+        });
+        if (a == null || !a.isReady()) {
+            msg(p, "&c场地未配置完成，或与当前房间不匹配。");
             return false;
         }
-        if (!a.isReady()) {
-            msg(p, "&c该场未配置完成。");
+        if (a.getState() != HotPotatoArena.State.WAITING) {
+            msg(p, "&c该场正在游戏中。");
             return false;
         }
         int max = plugin.getConfig().getInt("max-players", 8);
@@ -423,31 +352,12 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             msg(p, "&c人数已满（&e" + max + "&c）。");
             return false;
         }
-        // D22：键 = 房间 id（有房间时）；本局状态落在"本房间的"运行时场地实例上
-        String key = com.hub.room.RoomContext.roomKeyFor(p, "hotpotato", arenaName);
-        keyArena.put(key, arenaName);
-        HotPotatoArena live = liveArena(key);
-        if (live != null) {
-            a = live;
-        }
-        if (a.getState() == HotPotatoArena.State.RUNNING) {
-            msg(p, "&c该场正在游戏中。");
+        if (!matches.join(p, a, () -> new HotPotatoSession(this, a))) {
+            msg(p, "&c你已在其他对局，请先退出。");
             return false;
         }
-        // I1（D23）：先挂会话再入队；冲突直接拒绝，避免半加入状态
-        HotPotatoSession sess = ensureSession(key);
-        if (!sess.join(p)) {
-            // 刚建出来的空会话不能留着 —— 否则 doctor 里会多出一个"0 人的等待中场地"，
-            // 看起来像场地被占了，其实谁也没进去
-            if (sess.players().isEmpty()) {
-                sessions.remove(key);
-            }
-            return false;
-        }
-        playerArena.put(id, arenaName);
-        playerKey.put(id, key);
         a.getPlayers().add(id);
-        a.recordJoin(id);   // D21：记加入 tick + 随机名次
+        a.recordJoin(id);
         p.getInventory().clear();
         p.setGameMode(GameMode.SURVIVAL);
         p.setHealth(20);
@@ -479,48 +389,58 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
      * 否则每个注册了 lobby handler 的游戏插件都会各喊一句"你不在任何场中"，进服一次刷三行。
      */
     public void leave(Player p, boolean silent) {
-        UUID id = p.getUniqueId();
-        String name = playerArena.remove(id);
-        // I1：从该场地的会话上摘掉自己（漏了会让玩家卡在"已在等待中"）
-        if (name != null) {
-            HotPotatoSession sess = sessions.get(name);
-            if (sess != null && !sess.state().isFinal()) {
-                sess.leave(p);
-            }
-        }
-        if (name == null) {
+        if (!depart(p)) {
             if (!silent) {
                 msg(p, "&c你不在任何场中。");
             }
             return;
         }
-        HotPotatoArena a = liveArena(keyOf(p.getUniqueId()));
-        if (a != null) {
-            a.getPlayers().remove(id);
-            a.getEliminated().remove(id);
-            a.getBombHolders().remove(id);
-            clearBombVisual(p);
-            p.setGlowing(false);
-            HubAPI.clearGame(id);
-            broadcast(a, "&e" + p.getName() + "&f 离开了（剩 &e" + a.getPlayers().size() + "&f 人）");
-            if (a.getState() == HotPotatoArena.State.RUNNING && a.getPlayers().size() <= 1) {
-                endGame(a, a.getPlayers().isEmpty() ? null : a.getPlayers().get(0));
-            }
-            reportArena(a);
-        }
         p.setGameMode(GameMode.SURVIVAL);
         if (!silent) {
-            HubAPI.teleportToLobby(p); // 回主城并拿菜单道具
+            HubAPI.teleportToLobby(p);
             msg(p, "&7你已离开。");
-        }
-        if (a != null && a.getState() == HotPotatoArena.State.WAITING) {
-            updateWaitCountdown(a);
         }
     }
 
-    // ---------- 游戏流程 ----------
+    public void handleQuit(Player p) {
+        if (depart(p)) p.setGameMode(GameMode.SURVIVAL);
+    }
 
-    /** OP 开始游戏。 */
+    private boolean depart(Player p) {
+        UUID id = p.getUniqueId();
+        HotPotatoArena a = matches.ofPlayer(id);
+        if (a == null) {
+            return false;
+        }
+        matches.detach(id, a);
+        a.getPlayers().remove(id);
+        a.getEliminated().remove(id);
+        a.getBombHolders().remove(id);
+        clearBombVisual(p);
+        p.setGlowing(false);
+        HubAPI.clearGame(id);
+        HotPotatoSession session = matches.session(a);
+        if (session != null) {
+            session.leave(p); // 最后一人离开会同步触发 onEnd
+        }
+        if (matches.session(a) == null) {
+            return true;
+        }
+        broadcast(a, "&e" + p.getName() + "&f 离开了（剩 &e" + a.getPlayers().size() + "&f 人）");
+        reportArena(a);
+        if (a.getState() == HotPotatoArena.State.WAITING) {
+            if (a.getPlayers().size() < plugin.getConfig().getInt("min-players", 2)) {
+                startCountdown().cancel(a.roomKey());
+            }
+            updateWaitCountdown(a);
+        } else if (a.getPlayers().size() <= 1) {
+            endGame(a, a.getPlayers().isEmpty() ? null : a.getPlayers().get(0));
+        }
+        return true;
+    }
+
+    // ---------- 流程 ----------
+
     private StartCountdown startCountdown;
 
     private StartCountdown startCountdown() {
@@ -531,25 +451,36 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     }
 
     public boolean start(Player op, String arenaName) {
-        // **控制台开局**（派对用 `dispatchCommand(控制台,"<game> start <场地>")`）时 op 是 null，
-        // 以前的 `keyOf(op.getUniqueId())` 直接 NPE → 子游戏永远停在 WAITING（2026-11-05 verify-round 抓到）。
-        // 没有玩家时按"房间上下文 + 场地名"找**这一间的活实例**。
-        HotPotatoArena a = op != null ? liveArena(keyOf(op.getUniqueId()))
-                : (arenaName == null ? null : liveArenaInRoom(arenaName));
-        if (a == null) {
-            msg(op, "&c场不存在。");
+        HotPotatoArena a = op == null ? matches.find(arenaName) : matches.ofPlayer(op.getUniqueId());
+        if (a == null || !a.getName().equals(arenaName)) {
+            if (op != null) {
+                msg(op, "&c找不到当前房间的场地。");
+            } else {
+                plugin.getLogger().warning("未能唯一定位烫手山芋房间：" + arenaName);
+            }
+            return false;
+        }
+        return start(a, op);
+    }
+
+    private boolean start(HotPotatoArena a, Player op) {
+        HotPotatoSession session = matches.session(a);
+        if (session == null || session.state().isClosed() || a.getState() != HotPotatoArena.State.WAITING) {
             return false;
         }
         int min = plugin.getConfig().getInt("min-players", 2);
         if (a.getPlayers().size() < min) {
-            msg(op, "&c人数不足（至少 &e" + min + "&c 人，当前 &e" + a.getPlayers().size() + "&c）。");
+            if (op != null) {
+                msg(op, "&c人数不足（至少 &e" + min + "&c 人）。");
+            }
             return false;
         }
-        if (startCountdown().begin(arenaName, new ArrayList<>(a.getPlayers()), () -> start(op, arenaName))) {
+        if (startCountdown().begin(a.roomKey(), new ArrayList<>(a.getPlayers()), () -> start(a, op))) {
             return true;
         }
         a.setState(HotPotatoArena.State.RUNNING);
-        plugin.getLogger().info("游戏开始：" + arenaName + "（" + a.getPlayers().size() + " 人）");
+        session.start();
+        plugin.getLogger().info("游戏开始：" + a.getName() + "（" + a.getPlayers().size() + " 人）");
         reportArena(a);
         enableWorldPvp(a);
         cancelWait(a);
@@ -575,13 +506,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 开始新回合：分配 TNT。firstRound=true 时 Speed II。 */
     private void startRound(HotPotatoArena a, boolean firstRound) {
-        // I5：场地进入 RUNNING 时**把会话也推进到 RUNNING**（以前没人调 session.start()）
-        {
-            var sess_ = ensureSession(a.roomKey());
-            if (sess_ != null && sess_.state() == com.hub.session.SessionState.WAITING) {
-                sess_.start();
-            }
-        }
         a.getBombHolders().clear();
         int alive = a.getPlayers().size();
         int twoThreshold = plugin.getConfig().getInt("two-bomb-threshold", 5);
@@ -709,7 +633,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         for (UUID id : online) {
             lines.add(new LiveSidebar.Line("§e" + nameOf(id), 0));
         }
-        liveSidebar.update("hotpotato:" + a.getName(), "&6&l烫手山芋 · 存活", online, lines);
+        liveSidebar.update("hotpotato:" + a.roomKey(), "&6&l烫手山芋 · 存活", online, lines);
     }
 
     /** 逗号拼接的持弹者名字，用于公屏/动作栏高亮提示。 */
@@ -749,42 +673,52 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     /** 游戏结束：前三名展示。 */
     /** 收场入口（I4）：先让该场地的会话 end()，再由 onEnd 回到 doEndGame。 */
     private void endGame(HotPotatoArena a, UUID winner) {
-        pendingWinner = winner;
-        HotPotatoSession sess = sessionOf(a);
-        if (sess == null || sess.state().isFinal()) {
-            doEndGame(a.getName());
-            return;
+        HotPotatoSession session = matches.session(a);
+        if (session != null && !session.state().isClosed()) {
+            session.finish(winner);
         }
-        sess.end(EndReason.ROUND_END);
     }
 
-    /** 收场参数暂存（玩家看到的结算不能变）。 */
-    private UUID pendingWinner;
-
-    /** 真正的收场逻辑（由 session.onEnd 回调）。 */
-    void doEndGame(String arenaName) {
-        HotPotatoArena a = arenaByName(arenaName);
-        if (a == null) {
+    /** 只清理结束的实例。被父局终止时没有比赛结果，不能发奖或上报。 */
+    void doEndGame(HotPotatoSession session, HotPotatoArena a, boolean scored, UUID winner) {
+        if (!matches.finish(a, session)) {
             return;
         }
-        UUID winner = pendingWinner;
-        cancelTask(a);
-        liveSidebar.hide("hotpotato:" + a.getName());
+        String key = a.roomKey();
+        WaitCountdown wait = waits.remove(key);
+        if (wait != null) {
+            wait.cancel();
+        }
+        startCountdown().cancel(key);
+        liveSidebar.hide("hotpotato:" + key);
+        boolean running = a.getState() == HotPotatoArena.State.RUNNING;
         a.setState(HotPotatoArena.State.WAITING);
-        for (UUID id : new ArrayList<>(a.getPlayers())) {
-            Player p = Bukkit.getPlayer(id);
-            if (p != null && p.isOnline()) {
-                p.setGlowing(false);
-            }
+        cancelTask(a);
+        if (running) {
+            restoreWorldPvp(a);
         }
-        for (UUID id : new ArrayList<>(a.getEliminated())) {
-            Player p = Bukkit.getPlayer(id);
-            if (p != null && p.isOnline()) {
-                p.setGlowing(false);
-            }
+        a.getBombHolders().clear();
+        if (scored) {
+            award(a, winner);
         }
-        restoreWorldPvp(a);
+        for (List<UUID> group : List.of(a.getPlayers(), a.getEliminated())) {
+            for (UUID id : new ArrayList<>(group)) {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null && p.isOnline()) {
+                    clearBombVisual(p);
+                    p.setGlowing(false);
+                    p.setGameMode(GameMode.SURVIVAL);
+                    HubAPI.teleportToLobby(p);
+                } else {
+                    HubAPI.clearGame(id);
+                }
+            }
+            group.clear();
+        }
         reportArena(a);
+    }
+
+    private void award(HotPotatoArena a, UUID winner) {
         broadcast(a, "&6&l========== 游戏结束 ==========");
         // 前三名：winner + elimOrder 最后 2 个
         List<UUID> firsts = new ArrayList<>();
@@ -806,55 +740,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         ArcadeBridge.report("hotpotato", firsts, seconds, thirds);
         Top3.award(data, firsts, seconds, thirds);
         saveData();
-        // 恢复所有玩家：自动回主城并拿菜单道具
-        for (UUID id : new ArrayList<>(a.getPlayers())) {
-            Player pp = Bukkit.getPlayer(id);
-            if (pp != null && pp.isOnline()) {
-                pp.setGameMode(GameMode.SURVIVAL);
-                HubAPI.teleportToLobby(pp); // 清状态 + 回主城 + 菜单道具
-            } else {
-                HubAPI.clearGame(id);
-            }
-            playerArena.remove(id);
-        }
-        for (UUID id : new ArrayList<>(a.getEliminated())) {
-            Player pp = Bukkit.getPlayer(id);
-            if (pp != null && pp.isOnline()) {
-                pp.setGameMode(GameMode.SURVIVAL);
-                HubAPI.teleportToLobby(pp); // 清状态 + 回主城 + 菜单道具
-            } else {
-                HubAPI.clearGame(id);
-            }
-            playerArena.remove(id);
-        }
-        a.getPlayers().clear();
-        a.getEliminated().clear();
-        a.getElimOrder().clear();
-    }
-
-    /** 玩家被淘汰后也可能在 eliminated 列表里（spectator），退出服务器需清理。 */
-    public void handleQuit(Player p) {
-        UUID id = p.getUniqueId();
-        String name = playerArena.remove(id);
-        // 无论是否在场，退出都恢复生存模式，防止观战模式残留到下次加入导致"无敌"
-        p.setGameMode(GameMode.SURVIVAL);
-        if (name == null) {
-            return;
-        }
-        HotPotatoArena a = liveArena(keyOf(p.getUniqueId()));
-        if (a == null) {
-            return;
-        }
-        a.getPlayers().remove(id);
-        a.getEliminated().remove(id);
-        a.getBombHolders().remove(id);
-        clearBombVisual(p); // 拿过 TNT 的人掉线也要清掉发光/速度，否则重连还亮着
-        p.setGlowing(false);
-        HubAPI.clearGame(id);
-        reportArena(a);
-        if (a.getState() == HotPotatoArena.State.RUNNING && a.getPlayers().size() <= 1) {
-            endGame(a, a.getPlayers().isEmpty() ? null : a.getPlayers().get(0));
-        }
     }
 
     /** 玩家加入服务器：不在任何场时恢复生存模式并送回主城（防止上一局淘汰/掉线后 NBT 残留观战模式或对局世界导致"无敌/打不了"）。 */
@@ -862,7 +747,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (p == null || !p.isOnline()) {
             return;
         }
-        String name = playerArena.get(p.getUniqueId());
+        String name = arenaOf(p.getUniqueId());
         if (name != null) {
             return;
         }
@@ -923,11 +808,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 玩家右键开始纸。 */
     public void handleStartPaper(Player p) {
-        String arenaName = playerArena.get(p.getUniqueId());
-        if (arenaName == null) {
-            return;
-        }
-        HotPotatoArena a = liveArena(keyOf(p.getUniqueId()));
+        HotPotatoArena a = matches.ofPlayer(p.getUniqueId());
         if (a == null || a.getState() != HotPotatoArena.State.WAITING) {
             return;
         }
@@ -935,7 +816,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             msg(p, "&c只有管理员（OP 或 hp.admin）可以开始。");
             return;
         }
-        start(p, arenaName);
+        start(p, a.getName());
     }
 
     /** 根据当前排队人数决定是否启动倒计时（公共库 WaitCountdown 负责全部规则）。 */
@@ -944,24 +825,16 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     }
 
     /** 该场的等待倒计时实例：一场一个，懒创建。 */
-    public int waitingCountOf(String arenaName) {
-        HotPotatoArena a = arenaByName(arenaName);
-        return a == null ? 0 : a.getPlayers().size();
-    }
-
-    public int minPlayersOf(String arenaName) {
-        return plugin.getConfig().getInt("min-players", 2);
-    }
-
     public boolean isHostOf(Player p, String arenaName) {
         if (!"host".equalsIgnoreCase(plugin.getConfig().getString("flow", "upstream"))) {
             return false;
         }
-        HotPotatoArena a = liveArena(keyOf(p.getUniqueId()));
-        if (a == null || p == null) {
+        HotPotatoArena a = p == null ? null : matches.ofPlayer(p.getUniqueId());
+        if (a == null || !a.getName().equals(arenaName)) {
             return false;
         }
-        UUID host = wait(a).currentHost();
+        WaitCountdown wc = waits.get(a.roomKey());
+        UUID host = wc == null ? null : wc.currentHost();
         return host != null && host.equals(p.getUniqueId());
     }
 
@@ -1052,9 +925,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
                 a.getPlayers().remove(host);
 
-                playerArena.remove(host);
+                matches.detach(host, a);
 
-                HotPotatoSession s2 = sessionOf(a);
+                HotPotatoSession s2 = matches.session(a);
 
                 if (s2 != null && hp != null && !s2.state().isFinal()) {
 
@@ -1076,7 +949,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
                 broadcast(a, "&e主持人 &f" + hname + " &e超时未开始，已移出本局。");
 
-                updateWaitCountdown(a);
+                if (matches.session(a) != null) updateWaitCountdown(a);
 
             }
 
@@ -1094,7 +967,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 取消该场的自动倒计时（没有实例时什么都不做）。 */
     private void cancelWait(HotPotatoArena a) {
-        WaitCountdown w = waits.get(a.getName());
+        WaitCountdown w = waits.get(a.roomKey());
         if (w != null) {
             w.cancel();
         }
@@ -1144,7 +1017,16 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
      * 关服兜底：把临时开启的 PvP 全部还原。
      * worldPvpSaved 只在内存里，对局中关服/热重载会让世界永久保持 PvP=true。
      */
-    public void restoreAllWorldPvp() {
+    public void shutdown() {
+        matches.shutdown();
+        if (boundsTask != null) boundsTask.cancel();
+        if (startCountdown != null) startCountdown.cancelAll();
+        liveSidebar.dispose();
+        setup.exitAll();
+        restoreAllWorldPvp();
+    }
+
+    private void restoreAllWorldPvp() {
         for (Map.Entry<String, Boolean> e : worldPvpSaved.entrySet()) {
             World w = Bukkit.getWorld(e.getKey());
             if (w != null) {
@@ -1171,11 +1053,11 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     public void handleAttack(Player damager, Player victim) {
         UUID d = damager.getUniqueId();
         UUID v = victim.getUniqueId();
-        String arenaName = playerArena.get(d);
+        String arenaName = arenaOf(d);
         if (arenaName == null) {
             return;
         }
-        HotPotatoArena a = liveArena(keyOf(damager.getUniqueId()));
+        HotPotatoArena a = matches.ofPlayer(damager.getUniqueId());
         if (a == null || a.getState() != HotPotatoArena.State.RUNNING) {
             return;
         }
@@ -1286,11 +1168,11 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 离开圈定游戏区域 → 直接淘汰，并在公屏（全服）播报。 */
     public void handleMove(Player p) {
-        String name = playerArena.get(p.getUniqueId());
+        String name = arenaOf(p.getUniqueId());
         if (name == null) {
             return;
         }
-        HotPotatoArena a = liveArena(keyOf(p.getUniqueId()));
+        HotPotatoArena a = matches.ofPlayer(p.getUniqueId());
         if (a == null || a.getState() != HotPotatoArena.State.RUNNING) {
             return;
         }
@@ -1469,7 +1351,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** OP 进入某场的配置模式：清背包并发配置工具。 */
     public boolean enterSetup(Player p, String arenaName) {
-        HotPotatoArena a = liveArena(keyOf(p.getUniqueId()));
+        HotPotatoArena a = matches.ofPlayer(p.getUniqueId());
         if (a == null) {
             msg(p, "&c场 &e" + arenaName + "&c 不存在。");
             return false;
@@ -1555,7 +1437,8 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (locs == null) {
             return;
         }
-        HotPotatoArena a = arenaByName(arenaName);
+        HotPotatoArena a = matches.find(arenaName);
+        if (a == null) a = arenas.get(arenaName);
         int waiting = a == null ? 0 : a.getPlayers().size();
         boolean running = a != null && a.getState() == HotPotatoArena.State.RUNNING;
         for (Location loc : locs) {
@@ -1621,23 +1504,4 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         return p == null ? id.toString().substring(0, 6) : p.getName();
     }
 
-    /**
-     * 取某个场地的会话：**先按房间键、再退回场地名**。
-     *
-     * <p>为什么需要：D22 之后会话键是**房间 id**，但不少地方仍写 `sessions.get(a.getName())` ——
-     * 于是拿到 null，`session.start()` / `end()` / `leave()` 全被静默跳过（实测：BuildRun 的会话
-     * 永远停在 WAITING，doctor 里看不到 RUNNING）。这里两种键都试，迁移期最稳。
-     */
-    private HotPotatoSession sessionOf(HotPotatoArena a) {
-        if (a == null) {
-            return null;
-        }
-        HotPotatoSession s = sessions.get(a.roomKey());
-        return s != null ? s : sessions.get(a.getName());
-    }
-
-    /** 场地对应的会话键（房间键优先，没有就退回场地名）。 */
-    private String sessionKeyOf(HotPotatoArena a) {
-        return a == null ? null : a.roomKey();
-    }
 }

@@ -6,7 +6,7 @@
 
     <groupId>com.snakeparty</groupId>
     <artifactId>snake-party</artifactId>
-    <version>1.12.0</version>
+    <version>1.12.1</version>
     <packaging>jar</packaging>
 
     <name>SnakeParty</name>
@@ -39,7 +39,7 @@
         <dependency>
             <groupId>com.hub</groupId>
             <artifactId>minigame-lib</artifactId>
-            <version>1.47.1</version>
+            <version>1.48.0</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>

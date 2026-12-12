@@ -1,6 +1,8 @@
 package com.duel.arena;
 
 import com.hub.session.EndReason;
+import com.hub.room.RoomContext;
+import com.hub.room.RoomManager;
 
 import com.hub.data.PlayerStats;
 import com.hub.util.Chat;
@@ -48,8 +50,7 @@ public class DuelManager {
 
     /** D22：每个场地一个会话（多图游戏）。 */
     private final java.util.Map<String, DuelSession> sessions = new java.util.LinkedHashMap<>();
-    private java.util.UUID pendingWinner;
-    private boolean pendingHasWinner;
+    private final Map<String, UUID> pendingWinners = new LinkedHashMap<>();
 
     /** 玩家 → 房间键；房间键 → 场地名；每房间一份运行时场地实例（D22）。 */
     private final java.util.Map<UUID, String> playerKey = new LinkedHashMap<>();
@@ -70,11 +71,9 @@ public class DuelManager {
     }
 
     public DuelArena liveArena(String key) {
- if (key == null) {
-     // **静默 null 是最难查的 bug**：join() 里 key 还没算出来就调 liveArena
-     // 会得到 null → 上层"场不存在"→ 命令返回 true、控制台无日志。
-     throw new IllegalStateException("DuelArena: liveArena(null) —— 调用点没有先算房间键");
- }
+        if (key == null) {
+            return null;
+        }
         DuelArena live = liveArenas.get(key);
         if (live != null) {
             return live;
@@ -83,17 +82,11 @@ public class DuelManager {
         if (tpl == null) {
             return null;
         }
-        DuelArena copy;
         var section = plugin.getConfig().getConfigurationSection("arenas." + tpl.getName());
-        if (section != null && com.hub.room.RoomManager.room(key) != null) {
-            com.hub.room.RoomContext.pushRoom(key);
-            try {
-                copy = DuelArena.load(tpl.getName(), section);
-            } finally {
-                com.hub.room.RoomContext.popRoom();
-            }
-        } else {
-            copy = tpl.copyConfig();
+        DuelArena copy = section != null && RoomManager.room(key) != null
+                ? RoomContext.callIn(key, () -> DuelArena.load(tpl.getName(), section)) : tpl.copyConfig();
+        if (!copy.isReady()) {
+            return copy;
         }
         copy.setRoomKey(key);
         liveArenas.put(key, copy);
@@ -113,7 +106,7 @@ public class DuelManager {
     private DuelSession ensureSession(String key) {
         DuelSession s = sessions.get(key);
         if (s == null || s.state().isFinal()) {
-            s = new DuelSession(this, arenaNameOfKey(key));
+            s = new DuelSession(this, key);
             sessions.put(key, s);
         }
         return s;
@@ -232,11 +225,14 @@ public class DuelManager {
                 com.hub.region.Regions.box("duel", name, a.getPos1(), a.getPos2()));
     }
 
+    void shutdown() {
+        List.copyOf(sessions.values()).forEach(s -> s.end(EndReason.ADMIN_STOP));
+        liveSidebar.dispose();
+        saveData();
+    }
+
     public void saveAll() {
-                    // **未就绪的场地跳过回写**：世界缺失/没加载成功时，内存里的坐标是空的，
-            // 写回去等于把磁盘上的场地坐标抹掉（真实事故：删了 world_tr 后 TntRun 的场地被清空）。
-            // 房间只替换"世界"，坐标仍以这里为准，所以绝不能丢。
-publishRegions();   // 场地可能刚被改过，重新声明（I2）
+        publishRegions();
         // R2 单一写者（docs/框架不变量.md）：先把磁盘上的当前值读进内存，再只重写自己负责的段。
         // 否则关服时（onDisable -> saveAll -> saveConfig）会用内存里的旧值整份覆盖 config.yml：
         // 线上手改了别的键，传上去又被旧值写回去，表现为"改了配置没生效"（和 BuildRun 同一个坑）。
@@ -247,7 +243,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             DuelArena a = e.getValue();
             // **未加载成功的场地跳过回写**：世界缺失时它内存里没有坐标，
             // 写回去等于把磁盘上的坐标抹掉（真实事故：删掉世界后场地配置被清空）。
-            if (a.getPos1() == null || a.getPos1().getWorld() == null) {
+            if (a.getPos1() == null || !a.getPos1().isWorldLoaded()) {
                 plugin.getLogger().warning("[保存] 场地 " + e.getKey()
                         + " 未加载（世界缺失？），跳过回写以免丢坐标");
                 continue;
@@ -413,9 +409,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     /** 上报场地状态到 HubCore 中央菜单（羊毛行：绿=等待，红=对战中）。 */
     private void reportArena(DuelArena a) {
         boolean fighting = a.getState() == DuelArena.State.FIGHTING;
-        HubAPI.setArena("决斗", a.getName(),
-                fighting ? GameState.PLAYING : GameState.WAITING, a.getQueue().size(),
-                fighting ? "对战中" : null);
+        RoomContext.runIn(a.roomKey(), () -> HubAPI.setArena("决斗", a.getName(),
+                fighting ? GameState.PLAYING : GameState.WAITING, fighting ? 2 : a.getQueue().size(),
+                fighting ? "对战中" : null));
     }
 
     // ---------- 配置模式（道具快速配置；背包备份/工具发放/还原由 MiniGameLib 的 SetupMode 负责） ----------
@@ -558,8 +554,8 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 两名玩家是否在同一场。 */
     public boolean sameArena(UUID a, UUID b) {
-        String na = playerArena.get(a);
-        return na != null && na.equals(playerArena.get(b));
+        String key = playerKey.get(a);
+        return key != null && key.equals(playerKey.get(b));
     }
 
     /** 位置是否为本插件的任意告示牌（场榜/加入牌/总榜）。 */
@@ -627,19 +623,19 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             return false;
         }
         if (!a.isReady()) {
+            keyArena.remove(key);
             Chat.send(p, "&c该决斗场尚未配置完成（需要范围与两个出生点）。");
             return false;
         }
         DuelSession sess = ensureSession(key);
         if (!sess.join(p)) {
             if (sess.players().isEmpty()) {
-                sessions.remove(key);
+                sess.end(EndReason.ABORT);
             }
             return false;
         }
         playerArena.put(id, arenaName);
         playerKey.put(id, key);
-        bindRoomIfAny();
         a.getQueue().add(id);
         a.recordJoin(id);   // D21
 
@@ -674,10 +670,11 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 玩家离开场（等待中或结束后手动离开）。 */
     public boolean leaveArena(UUID id) {
+        String key = playerKey.remove(id);
         String name = playerArena.remove(id);
         // I1：从该场地的会话上摘掉自己（漏了会让玩家卡在"已在等待中"）
         if (name != null) {
-            DuelSession sess = sessions.get(name);
+            DuelSession sess = sessions.get(key);
             org.bukkit.entity.Player quitter = org.bukkit.Bukkit.getPlayer(id);
             if (sess != null && quitter != null && !sess.state().isFinal()) {
                 sess.leave(quitter);
@@ -686,7 +683,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (name == null) {
             return false;
         }
-        DuelArena a = liveArena(keyOf(id));
+        DuelArena a = liveArenas.get(key);
         if (a == null) {
             return true;
         }
@@ -700,10 +697,13 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         }
         Player p = Bukkit.getPlayer(id);
         if (p != null && p.isOnline()) {
+            p.setInvulnerable(false);
             p.setGameMode(GameMode.SURVIVAL);
             HubAPI.teleportToLobby(p); // 回主城并拿菜单道具
             Chat.send(p, "&7你已离开决斗场。");
-        } else {
+        }
+        if (liveArenas.get(key) != a) {
+            return true;
         }
         if (a.getQueue().isEmpty()) {
             a.setState(DuelArena.State.WAITING);
@@ -759,69 +759,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     }
 
     /**
-     * 房间化（R1.5 / D25）：如果这个游戏当前挂着**一个**房间，就把该房间对应的场地
-     * **换绑到房间世界**（坐标不变，只换世界实例）。
-     *
-     * <p>为什么按"房间对应的地图"来绑：一个房间只服务一张地图（`Room.arena`），
-     * 所以只有那张地图换绑，其它场地保持原样。
-     */
-    private void bindRoomIfAny() {
-        // ① **父级委派优先**：派对叫我们来的，世界与场地名都由父级给（子游戏不自己搜房间）。
-        com.hub.room.GameDelegation.Task task = com.hub.room.GameDelegation.current();
-        if (task != null && "duel".equals(task.game()) && task.world() != null) {
-            DuelArena a = arenaByName(task.arenaName() == null ? "" : task.arenaName());
-            if (a != null && (a.getPos1() == null || !task.world().equals(a.getPos1().getWorld()))) {
-                a.bindWorld(task.world());   // 只覆盖读取，不动存储
-                plugin.getLogger().info("[DuelArena] 场地 " + a.getName() + " 已按父级委派换绑到世界 "
-                        + task.world().getName());
-            }
-            return;
-        }
-        // ② 普通路径：房间上下文（/hub join 时框架告诉我们的），再退回"搜唯一房间"
-        com.hub.room.RoomManager.Room room = com.hub.room.RoomContext.roomOf("duel");
-        if (room == null) {
-            room = com.hub.room.RoomManager.activeFor("duel");
-        }
-        if (room == null || room.world == null) {
-            return;
-        }
-        String roomArena = room.arena();
-        DuelArena a = liveArena(roomArena == null ? "" : roomArena);
-        if (a == null) {
-            a = arenaByName(roomArena == null ? "" : roomArena);
-        }
-        if (a == null) {
-            return;
-        }
-        if (a.getPos1() != null && room.world.equals(a.getPos1().getWorld())) {
-            return;   // 已绑过
-        }
-        a.bindWorld(room.world);
-        plugin.getLogger().info("[DuelArena] 场地 " + a.getName() + " 已换绑到房间 "
-                + room.roomId + "（世界 " + room.world.getName() + "）");
-    }
-
-
-
-    /** D25：对局结束销毁房间（延迟 3 秒让结算先发出去）。 */
-    private void destroyRoomAfterMatch() {
-        // 只有"这个房间就是 duel 自己的"才销毁。被派对委派时房间属于派对，不能由我们删。
-        com.hub.room.RoomManager.Room room = com.hub.room.RoomContext.roomOf("duel");
-        if (room == null) {
-            room = com.hub.room.RoomManager.activeFor("duel");
-        }
-        if (room == null || !"duel".equals(room.game())) {
-            return;
-        }
-        final String roomId = room.roomId;
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            boolean ok = com.hub.room.RoomManager.delete(roomId);
-            plugin.getLogger().info("[DuelArena] 对局结束，销毁房间 " + roomId
-                    + (ok ? "（成功）" : "（失败：房间已不存在）"));
-        }, 60L);
-    }
-
-    /**
      * **控制台开局**（派对/脚本）：`/duel start [场名]`。
      *
      * <p>控制台没有"玩家所在的场"，所以按 ① 房间上下文 ② 场地名 ③ 有玩家的那一间 依次找；
@@ -833,7 +770,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (ctx != null) {
             target = liveArenas.get(ctx);
         }
-        if (target == null && arenaName != null) {
+        if (ctx == null && target == null && arenaName != null) {
             for (DuelArena live : liveArenas.values()) {
                 if (arenaName.equals(live.getName()) && !live.getQueue().isEmpty()) {
                     target = live;
@@ -841,7 +778,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 }
             }
         }
-        if (target == null) {
+        if (ctx == null && target == null && arenaName == null) {
             for (DuelArena live : liveArenas.values()) {
                 if (!live.getQueue().isEmpty() && live.getState() == DuelArena.State.WAITING) {
                     target = live;
@@ -920,7 +857,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     }
 
     private WaitCountdown wait(DuelArena a) {
-        return waits.computeIfAbsent(a.getName(), n -> new WaitCountdown(plugin, new WaitCountdown.Host() {
+        return waits.computeIfAbsent(a.roomKey(), n -> new WaitCountdown(plugin, new WaitCountdown.Host() {
             @Override
             public Collection<UUID> waitingPlayers() {
                 return a.getQueue();
@@ -1001,6 +938,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 a.getQueue().remove(host);
 
                 playerArena.remove(host);
+                playerKey.remove(host);
 
                 DuelSession sess = sessionOf(a);
 
@@ -1046,7 +984,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 终止某场的自动开局倒计时。 */
     private void cancelWait(DuelArena a) {
-        WaitCountdown w = waits.get(a.getName());
+        WaitCountdown w = waits.get(a.roomKey());
         if (w != null) {
             w.cancel();
         }
@@ -1121,12 +1059,12 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 left--;
             }
         }, 0L, 20L);
-        countdownTasks.put(a.getName(), countdown);
+        countdownTasks.put(a.roomKey(), countdown);
     }
 
     /** 取消某场地的开局读秒任务（按场名存放，多场同时开局不会互相打断）。 */
     private void cancelCountdown(DuelArena a) {
-        BukkitTask t = countdownTasks.remove(a.getName());
+        BukkitTask t = countdownTasks.remove(a.roomKey());
         if (t != null) {
             t.cancel();
         }
@@ -1183,35 +1121,40 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             players.add(id);
             lines.add(new LiveSidebar.Line("§e" + p.getName(), (int) Math.ceil(p.getHealth())));
         }
-        liveSidebar.update("duel:" + keyOf(players.isEmpty() ? null : players.getFirst()), "&c&l单挑 · 血量", players, lines);
+        liveSidebar.update("duel:" + a.roomKey(), "&c&l单挑 · 血量", players, lines);
     }
 
     /** 收场入口（I4）：先让会话 end()，再由 onEnd 回到 doEndFight。 */
     private void endFight(DuelArena a, UUID winnerId) {
-        pendingWinner = winnerId;
-        pendingHasWinner = winnerId != null;
+        if (winnerId != null) {
+            pendingWinners.put(a.roomKey(), winnerId);
+        }
         DuelSession sess = sessionOf(a);
         if (sess == null || sess.state().isFinal()) {
-            doEndFight(a.getName());
+            doEndFight(a.roomKey());
             return;
         }
         sess.end(EndReason.ROUND_END);
     }
 
     /** 真正的收场逻辑。赢家透传，玩家看到的结算不变。 */
-    void doEndFight(String arenaName) {
-        // 房间销毁已**收敛到框架**（GameSession.end → RoomManager.deleteOwnedBy），
-        // 游戏不再自己删：否则同一份"房间归属"有两个写者（R2），且子游戏会误删父级房间。
-        DuelArena a = arenaByName(arenaName);
+    void doEndFight(String key) {
+        DuelArena a = liveArenas.remove(key);
+        UUID winnerId = pendingWinners.remove(key);
+        sessions.remove(key);
+        keyArena.remove(key);
+        WaitCountdown wait = waits.remove(key);
+        if (wait != null) {
+            wait.cancel();
+        }
         if (a == null) {
             return;
         }
-        UUID winnerId = pendingHasWinner ? pendingWinner : null;
-        pendingWinner = null;
-        pendingHasWinner = false;
+        cancelCountdown(a);
+        stopFightWatchdog(a);
         UUID f1 = a.getFighter1();
         UUID f2 = a.getFighter2();
-        liveSidebar.hide("duel:" + keyOf(f1 != null ? f1 : f2));
+        liveSidebar.hide("duel:" + key);
         Player w = winnerId == null ? null : Bukkit.getPlayer(winnerId);
         Player l1 = f1 == null ? null : Bukkit.getPlayer(f1);
         Player l2 = f2 == null ? null : Bukkit.getPlayer(f2);
@@ -1232,35 +1175,33 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             broadcastToArena(a, "&7对战结束。");
         }
 
-        // 对局结束：双方自动离场（恢复加入前的位置与状态）
+        // 管理员也能在开局前删房。等待队列和正在交战的双方都要解绑。
+        for (UUID id : new ArrayList<>(a.getQueue())) {
+            afterFightLeave(id, key);
+        }
+        a.getQueue().clear();
         for (UUID id : new UUID[]{f1, f2}) {
             if (id != null) {
-                afterFightLeave(id);
+                afterFightLeave(id, key);
             }
         }
         a.setFighter1(null);
         a.setFighter2(null);
         a.setState(DuelArena.State.WAITING);
         reportArena(a);
-        cancelCountdown(a);
-        stopFightWatchdog(a);
-        restoreFightBlocks(a.getName());
+        restoreFightBlocks(key);
         refreshArenaSigns(a.getName());
         refreshJoinSigns();
         refreshTopSigns();
     }
 
     /** 对局结束后自动离场：恢复加入前位置、模式与背包。 */
-    private void afterFightLeave(UUID id) {
-        String name = playerArena.remove(id);
-        if (name == null) {
+    private void afterFightLeave(UUID id, String key) {
+        if (!playerKey.remove(id, key)) {
             return;
         }
+        playerArena.remove(id);
         HubAPI.clearGame(id);
-        DuelArena a = arenas.get(name);
-        if (a != null) {
-            a.getQueue().remove(id);
-        }
         Player p = Bukkit.getPlayer(id);
         if (p != null && p.isOnline()) {
             boolean dead = p.isDead() || p.getHealth() <= 0;
@@ -1321,7 +1262,8 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 }
                 if (invincible(id)) {
                     Location spawn = getFighterSpawn(id);
-                    if (spawn != null && p.getLocation().distanceSquared(spawn) > 0.0001) {
+                    if (spawn != null && (p.getWorld() != spawn.getWorld()
+                            || p.getLocation().distanceSquared(spawn) > 0.0001)) {
                         p.teleport(spawn);
                     }
                 } else if (!a.contains(p.getLocation())) {
@@ -1329,11 +1271,11 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 }
             }
         }, 2L, 2L); // 每 2 tick（约 0.1s）轮询，出界瞬间就拉回，不给外部判负留窗口
-        fightWatchdogs.put(a.getName(), t);
+        fightWatchdogs.put(a.roomKey(), t);
     }
 
     private void stopFightWatchdog(DuelArena a) {
-        BukkitTask t = fightWatchdogs.remove(a.getName());
+        BukkitTask t = fightWatchdogs.remove(a.roomKey());
         if (t != null) {
             t.cancel();
         }
@@ -1378,7 +1320,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (name == null) {
             return false;
         }
-        Map<Location, BlockState> placed = fightPlaced.get(name);
+        Map<Location, BlockState> placed = fightPlaced.get(keyOf(id));
         return placed != null && placed.containsKey(blockKey(loc));
     }
 
@@ -1388,7 +1330,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (name == null) {
             return;
         }
-        Map<Location, BlockState> placed = fightPlaced.get(name);
+        Map<Location, BlockState> placed = fightPlaced.get(keyOf(id));
         if (placed != null) {
             placed.remove(blockKey(loc));
         }
@@ -1425,11 +1367,12 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         }
         pendingSign.remove(id);
         HubAPI.clearGame(id);
-        String name = playerArena.remove(id);
-        if (name == null) {
+        String key = playerKey.remove(id);
+        if (playerArena.remove(id) == null) {
             return;
         }
-        DuelArena a = liveArena(keyOf(p.getUniqueId()));
+        p.setInvulnerable(false);
+        DuelArena a = liveArenas.get(key);
         if (a == null) {
             return;
         }
@@ -1439,6 +1382,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             endFight(a, opp);
         } else {
             a.getQueue().remove(id);
+            updateWaitCountdown(a);
             reportArena(a);
         }
     }
@@ -2078,8 +2022,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (a == null) {
             return null;
         }
-        DuelSession s = sessions.get(a.roomKey());
-        return s != null ? s : sessions.get(a.getName());
+        return sessions.get(a.roomKey());
     }
 
     /** 场地对应的会话键（房间键优先，没有就退回场地名）。 */

@@ -1,5 +1,8 @@
 package com.hub.room;
 
+import com.hub.api.CombatRule;
+import com.hub.api.CombatRules;
+
 import java.util.List;
 
 /**
@@ -24,6 +27,20 @@ public record GameMap(String game, String name, List<WorldPlan> worlds, Entry en
     /** 兼容旧构造（没有策略）。 */
     public GameMap(String game, String name, List<WorldPlan> worlds, Entry entry) {
         this(game, name, worlds, entry, java.util.Map.of());
+    }
+
+    public CombatRule combatRule() {
+        return CombatRules.resolve(game, policy == null ? null : policy.get("combat"));
+    }
+
+    /** 单次建房可显式覆盖，禁止修改地图登记表里的共享策略。 */
+    public GameMap withCombatRule(CombatRule rule) {
+        var copy = new java.util.LinkedHashMap<String, String>();
+        if (policy != null) {
+            copy.putAll(policy);
+        }
+        copy.put("combat", rule.id());
+        return new GameMap(game, name, worlds, entry, java.util.Map.copyOf(copy));
     }
 
     /**

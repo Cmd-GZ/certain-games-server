@@ -67,7 +67,7 @@ public class DigToBottomArena {
             }
             return new Location(roomWorld, loc.getX(), loc.getY(), loc.getZ(), loc.getYaw(), loc.getPitch());
         }
-        return com.hub.room.RoomBinding.apply("digdown", loc);
+        return com.hub.room.RoomBinding.apply(DigToBottomManager.GAME_KEY, loc);
     }
 
     /**

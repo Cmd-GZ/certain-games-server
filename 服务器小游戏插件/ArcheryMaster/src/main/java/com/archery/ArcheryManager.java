@@ -60,11 +60,13 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /** 箭术大师主逻辑：难度、区域编辑、开局、靶子、箭矢命中、结算、排行榜。 */
@@ -155,10 +157,14 @@ public class ArcheryManager {
             tickTask = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, TICK_PERIOD);
         }
         if (maintenanceTask == null) {
-            maintenanceTask = Bukkit.getScheduler().runTaskTimer(plugin, this::refreshLeaderboards, 100L, 100L);
+            maintenanceTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> prepareDisplays(false), 100L, 100L);
         }
-        Bukkit.getScheduler().runTaskLater(plugin, this::refreshLeaderboards, 40L);
-        Bukkit.getScheduler().runTaskLater(plugin, () -> purgeAll(true), 40L);
+        ArcherySettings loaded = settings;
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (settings == loaded) {
+                prepareDisplays(true);
+            }
+        }, 20L);
 
         StringBuilder summary = new StringBuilder();
         for (ArcherySettings.Difficulty difficulty : settings.difficulties) {
@@ -189,7 +195,7 @@ public class ArcheryManager {
             venue.end(EndReason.ADMIN_STOP);
             venue = null;
         }
-        purgeAll(false);
+        purgeAll();
     }
 
     public void reload() {
@@ -310,6 +316,7 @@ public class ArcheryManager {
             map.put("guaranteed", guaranteed);
             list.add(map);
         }
+        plugin.reloadConfig();
         plugin.getConfig().set("difficulties." + difficulty.id + ".regions", list);
         plugin.saveConfig();
         publishRegions();
@@ -509,10 +516,18 @@ public class ArcheryManager {
         }
     }
 
-    /** 启动/关服时清理所有残留靶子实体（崩溃后持久化实体可能留在世界里）。 */
-    private void purgeAll(boolean loadRegions) {
-        if (loadRegions && settings != null) {
-            for (ArcherySettings.Difficulty difficulty : settings.difficulties) {
+    /** 同一块靶场供多个难度共用。异步预载去重，实体操作只在主线程完成。 */
+    private void prepareDisplays(boolean includeTargets) {
+        record VenueChunk(World world, int x, int z) {}
+        ArcherySettings loaded = settings;
+        Set<VenueChunk> chunks = new LinkedHashSet<>();
+        for (LeaderBoard board : leaderboards) {
+            if (board.loc.isWorldLoaded() && !board.loc.isChunkLoaded()) {
+                chunks.add(new VenueChunk(board.loc.getWorld(), board.loc.getBlockX() >> 4, board.loc.getBlockZ() >> 4));
+            }
+        }
+        if (includeTargets) {
+            for (ArcherySettings.Difficulty difficulty : loaded.difficulties) {
                 for (TargetRegion region : difficulty.regions) {
                     World world = region.world();
                     if (world == null) {
@@ -524,12 +539,41 @@ public class ArcheryManager {
                     int maxChunkZ = ((int) Math.floor(region.maxZ())) >> 4;
                     for (int cx = minChunkX; cx <= maxChunkX; cx++) {
                         for (int cz = minChunkZ; cz <= maxChunkZ; cz++) {
-                            world.getChunkAt(cx, cz).load();
+                            if (!world.isChunkLoaded(cx, cz)) {
+                                chunks.add(new VenueChunk(world, cx, cz));
+                            }
                         }
                     }
                 }
             }
         }
+        Runnable finish = () -> {
+            if (settings != loaded) {
+                return; // 旧配置的异步回调不得修改重载后的展示。
+            }
+            if (includeTargets) {
+                purgeAll();
+            }
+            refreshLeaderboards();
+        };
+        if (chunks.isEmpty()) {
+            finish.run();
+            return;
+        }
+        CompletableFuture.allOf(chunks.stream()
+                .map(c -> c.world().getChunkAtAsync(c.x(), c.z(), true))
+                .toArray(CompletableFuture[]::new)).whenComplete((ignored, failure) -> {
+            if (failure != null) {
+                Failures.recordAndWarn("ArcheryMaster.预载靶场", failure);
+            }
+            if (plugin.isEnabled()) {
+                Bukkit.getScheduler().runTask(plugin, finish);
+            }
+        });
+    }
+
+    /** 启动/关服时清理所有残留靶子实体（崩溃后持久化实体可能留在世界里）。 */
+    private void purgeAll() {
         for (World world : Bukkit.getWorlds()) {
             for (BlockDisplay display : world.getEntitiesByClass(BlockDisplay.class)) {
                 if (display.getPersistentDataContainer().has(targetKey, PersistentDataType.STRING)
@@ -1541,6 +1585,7 @@ public class ArcheryManager {
     }
 
     private void saveStart() {
+        plugin.reloadConfig();
         FileConfiguration cfg = plugin.getConfig();
         cfg.set("start.world", settings.startWorld);
         cfg.set("start.x", settings.startX);
@@ -1652,6 +1697,7 @@ public class ArcheryManager {
             map.put("interact", board.interactionId == null ? "" : board.interactionId.toString());
             list.add(map);
         }
+        plugin.reloadConfig();
         plugin.getConfig().set("leaderboards", list);
         plugin.saveConfig();
     }
@@ -1695,11 +1741,9 @@ public class ArcheryManager {
         }
         boolean changed = false;
         for (LeaderBoard board : leaderboards) {
-            if (board.loc.getWorld() == null) {
+            if (!board.loc.isWorldLoaded() || !board.loc.isChunkLoaded()) {
+                // 仅处理已就绪的展示区块。维护任务会异步重试已卸载的区块。
                 continue;
-            }
-            if (!board.loc.isChunkLoaded()) {
-                board.loc.getChunk().load();
             }
             ArcherySettings.Difficulty difficulty = settings.difficulty(board.difficultyId);
             if (difficulty == null) {

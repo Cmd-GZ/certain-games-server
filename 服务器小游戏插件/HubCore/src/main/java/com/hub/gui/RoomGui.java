@@ -37,8 +37,8 @@ public final class RoomGui {
 
     /** 一页显示多少个房间（D10：第一格是创建，其余 8 格）。 */
     public static final int ROOM_SLOTS = 8;
-    /** 模板一页多少个。 */
-    public static final int TEMPLATE_SLOTS = 9;
+    /** 模板兜底页使用完整的四行。 */
+    public static final int TEMPLATE_SLOTS = 36;
 
     private static final LegacyComponentSerializer LEGACY = LegacyComponentSerializer.legacyAmpersand();
 
@@ -66,6 +66,18 @@ public final class RoomGui {
         private String mapMode;
         private boolean quick;
         private final Map<Integer, String> choices = new java.util.HashMap<>();
+        // 已关闭的房间名可以立刻复用。旧页面不应误入新房，也不能保留已卸载的世界。
+        private final Map<String, java.lang.ref.WeakReference<RoomManager.Room>> shown = new java.util.HashMap<>();
+
+        private void remember(RoomManager.Room room) {
+            shown.put(room.roomId, new java.lang.ref.WeakReference<>(room));
+        }
+
+        private RoomManager.Room current(String id) {
+            var snapshot = shown.get(id);
+            RoomManager.Room room = snapshot == null ? null : snapshot.get();
+            return room != null && RoomManager.room(id) == room && room.acceptingPlayers() ? room : null;
+        }
 
         public Holder(String gameKey, Mode mode) {
             this(gameKey, mode, null);
@@ -104,6 +116,10 @@ public final class RoomGui {
         if (playerId != null) {
             PENDING_CREATE_TOKENS.remove(playerId);
         }
+    }
+
+    public static boolean isCreating(UUID playerId) {
+        return playerId != null && PENDING_CREATE_TOKENS.containsKey(playerId);
     }
 
     private RoomGui() {
@@ -184,7 +200,8 @@ public final class RoomGui {
                     }
                     worlds = String.join("、", tpls);
                 }
-                out.add("&7- &f" + name + " &7世界=&f" + worlds + " &7区域=&f" + regions + " 块");
+                out.add("&7- &f" + name + " &7世界=&f" + worlds + " &7区域=&f" + regions + " 块"
+                        + (map == null ? "" : " &7战斗=&f" + map.combatRule().id()));
             }
             if (names.isEmpty()) {
                 out.add("&7（这个游戏还没有登记地图，见 &fplugins/MiniGameLib/maps.yml&7）");
@@ -198,6 +215,7 @@ public final class RoomGui {
                 String map = r.map() == null || r.map().isBlank() ? "（未登记）" : r.map();
                 out.add("&7- &f" + map + " &7状态=&f" + stateText(r)
                         + " &7人=&f" + r.playerCount()
+                        + " &7战斗=&f" + r.combatRule().id()
                         + " &7房间=&8" + r.roomId);
             }
             if (rooms.isEmpty()) {
@@ -257,17 +275,20 @@ public final class RoomGui {
                 : new Holder(gameKey, mode);
         holder.mapMode = mapMode;
         holder.quick = quick;
+        String display = gameKey == null ? "全部" : plugin instanceof com.hub.HubCorePlugin hub
+                ? hub.getRegistry().canonicalName(gameKey) : gameKey;
+        String selection = mapMode == null ? display : display + " · " + mapMode;
         String title = switch (mode) {
-            case ENTRY -> "&8" + gameKey;
-            case MODES -> "&8选择模式 · " + gameKey;
-            case ROOMS -> "&8房间 · " + (gameKey == null ? "全部" : gameKey);
-            case MAPS -> "&8选地图 · " + (gameKey == null ? "全部" : gameKey);
-            case TEMPLATES -> "&8选模板（兜底）· " + (gameKey == null ? "全部" : gameKey);
+            case ENTRY -> "&8" + display;
+            case MODES -> "&8选择模式 · " + display;
+            case ROOMS -> "&8房间 · " + selection;
+            case MAPS -> "&8选地图 · " + selection;
+            case TEMPLATES -> "&8选模板 · " + display;
             case ROOM_ACTIONS -> "&8房间 · " + roomId;
         };
         // 行数按页内容定：选地图页最多 18 张图 + 返回键，27 格（3 行）会挤在返回键那一行
         // 导致"展示框错位"（2026-11-07 反馈）；这里给 6 行。
-        int rows = mode == Mode.MAPS ? 6 : (mode == Mode.TEMPLATES ? 4 : 3);
+        int rows = mode == Mode.MAPS ? 6 : (mode == Mode.TEMPLATES ? TEMPLATE_SLOTS / 9 : 3);
         Inventory inv = Bukkit.createInventory(holder, rows * 9, LEGACY.deserialize(title));
         holder.setInventory(inv);
 
@@ -277,6 +298,9 @@ public final class RoomGui {
         } else if (mode == Mode.MODES) {
             int slot = 0;
             for (String name : mapModes(gameKey)) {
+                if (slot >= inv.getSize() - 9) {
+                    break;
+                }
                 inv.setItem(slot, actionItem(Material.PAPER, "&b" + name, "&7点击选择"));
                 holder.choices.put(slot++, name);
             }
@@ -284,7 +308,7 @@ public final class RoomGui {
         } else if (mode == Mode.MAPS) {
             int slot = 0;
             for (String mapName : mapNames(gameKey, mapMode)) {
-                if (slot >= TEMPLATE_SLOTS * 2) {
+                if (slot >= inv.getSize() - 9) {
                     break;
                 }
                 inv.setItem(slot, mapItem(gameKey, mapName));
@@ -302,6 +326,7 @@ public final class RoomGui {
                     break;
                 }
                 inv.setItem(slot, roomItem(room));
+                holder.remember(room);
                 holder.choices.put(slot++, room.roomId);
             }
             if (gameKey != null && hasTemplates(gameKey)) {
@@ -324,17 +349,16 @@ public final class RoomGui {
                     canManage ? "&c会踢人、卸载、删目录、撤销区域注册" : "&c需要管理员权限"));
             inv.setItem(8, actionItem(Material.ARROW, "&7返回房间列表", "&8回到上一页"));
             if (room != null) {
+                holder.remember(room);
                 inv.setItem(13, roomItem(room));
             }
         } else {
             int slot = 0;
             for (WorldTemplate t : RoomManager.templates()) {
-                if (gameKey != null && !GameMaps.mapNames(gameKey).isEmpty() && false) {
-                    continue;
-                }
-                if (slot >= TEMPLATE_SLOTS * 2) {
+                if (slot >= inv.getSize()) {
                     break;
                 }
+                holder.choices.put(slot, t.key());
                 inv.setItem(slot++, templateItem(t));
             }
         }
@@ -349,8 +373,8 @@ public final class RoomGui {
         }
         for (var choice : holder.choices.entrySet()) {
             int slot = choice.getKey();
-            RoomManager.Room room = RoomManager.room(choice.getValue());
-            ItemStack item = room == null || !room.acceptingPlayers() ? null : roomItem(room);
+            RoomManager.Room room = holder.current(choice.getValue());
+            ItemStack item = room == null ? null : roomItem(room);
             if (!java.util.Objects.equals(item, inventory.getItem(slot))) {
                 inventory.setItem(slot, item);
             }
@@ -405,12 +429,22 @@ public final class RoomGui {
             } else if (slot == 22 && gameKey != null && hasTemplates(gameKey)) {
                 open(p, gameKey, holder.mapMode == null ? Mode.ENTRY : Mode.MODES);
             } else if (choice != null) {
+                if (holder.current(choice) == null) {
+                    p.sendMessage(LEGACY.deserialize("&e原房间已结束，已刷新房间列表。"));
+                    open(p, gameKey, Mode.ROOMS, null, holder.mapMode, false);
+                    return true;
+                }
                 p.closeInventory();
                 joinRoom(p, choice);
             }
             return true;
         }
         if (holder.mode == Mode.ROOM_ACTIONS) {
+            if (holder.current(holder.roomId) == null) {
+                p.sendMessage(LEGACY.deserialize("&e原房间已结束，已刷新房间列表。"));
+                open(p, gameKey, Mode.ROOMS);
+                return true;
+            }
             switch (slot) {
                 case 0 -> joinRoom(p, holder.roomId);
                 case 2 -> {
@@ -444,12 +478,9 @@ public final class RoomGui {
             return true;
         }
         // 模板页：点一个就建房间
-        var tpls = RoomManager.templates().stream()
-                .filter(t -> true)
-                .toList();
-        if (slot >= 0 && slot < tpls.size()) {
+        if (choice != null && RoomManager.template(choice) != null) {
             UUID playerId = p.getUniqueId();
-            if (com.hub.session.PlayerSessions.sessionOf(playerId) != null) {
+            if (unavailable(playerId)) {
                 p.closeInventory();
                 p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，请先退出。"));
                 return true;
@@ -459,7 +490,7 @@ public final class RoomGui {
                 p.sendMessage(LEGACY.deserialize("&e正在为你创建房间，请稍候…"));
                 return true;
             }
-            String tplKey = tpls.get(slot).key();
+            String tplKey = choice;
             p.closeInventory();
             p.sendMessage(LEGACY.deserialize("&7正在从模板 &f" + tplKey + " &7创建房间…"));
             try {
@@ -491,7 +522,7 @@ public final class RoomGui {
                 .toList();
     }
 
-    private static List<String> mapModes(String gameKey) {
+    public static List<String> mapModes(String gameKey) {
         return mapNames(gameKey, null).stream()
                 .map(name -> mapMode(gameKey, name))
                 .filter(mode -> !mode.isBlank()).distinct().toList();
@@ -526,9 +557,34 @@ public final class RoomGui {
         }).toList();
     }
 
+    /** 游戏的旧版入口命令与指南针共用选模式、快捷加入和异步建房流程。 */
+    public static void play(Player p, String gameKey, String mode) {
+        if (mode == null) {
+            open(p, gameKey, Mode.ENTRY);
+        } else if (mapModes(gameKey).contains(mode)) {
+            quickJoin(p, gameKey, mode);
+        } else {
+            p.sendMessage(LEGACY.deserialize("&c未找到模式，可选 " + String.join("、", mapModes(gameKey))));
+        }
+    }
+
     private static void quickJoin(Player p, String gameKey, String mode) {
         var waiting = visibleRooms(gameKey, mode).stream()
                 .filter(room -> !com.hub.RoomActions.roomRunning(room.game(), room))
+                .filter(room -> {
+                    // 管理员开出的对照房只允许选房加入，不能让快捷匹配悄悄换规则。
+                    String name = room.map();
+                    if ("arcadeparty".equals(room.game()) && name.startsWith(gameKey + ":")) {
+                        name = name.substring(gameKey.length() + 1);
+                    }
+                    var map = GameMaps.get(gameKey, name);
+                    return map != null && room.combatRule() == map.combatRule();
+                })
+                .filter(room -> {
+                    String capacity = room.policy("capacity", "");
+                    return capacity.isEmpty() || !capacity.matches("[1-9][0-9]{0,5}")
+                            || room.playerCount() < Integer.parseInt(capacity);
+                })
                 .findFirst();
         if (waiting.isPresent()) {
             p.closeInventory();
@@ -541,6 +597,11 @@ public final class RoomGui {
         }
     }
 
+    private static boolean unavailable(UUID id) {
+        return com.hub.session.PlayerSessions.sessionOf(id) != null || com.hub.api.HubAPI.isSpectating(id)
+                || com.hub.RoomActions.isJoining(id);
+    }
+
     private static void createFromMap(Player p, String gameKey, String mapName) {
         var map = com.hub.room.GameMaps.get(gameKey, mapName);
         if (map == null) {
@@ -548,7 +609,7 @@ public final class RoomGui {
             return;
         }
         UUID playerId = p.getUniqueId();
-        if (com.hub.session.PlayerSessions.sessionOf(playerId) != null) {
+        if (unavailable(playerId)) {
             p.closeInventory();
             p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，请先退出。"));
             return;
@@ -597,11 +658,10 @@ public final class RoomGui {
             }
             return;
         }
-        boolean inSession = com.hub.session.PlayerSessions.sessionOf(playerId) != null;
-        boolean joiningOther = com.hub.RoomActions.isJoining(playerId);
+        boolean busy = unavailable(playerId);
         boolean roomValid = room.acceptingPlayers() && RoomManager.room(room.roomId) == room;
-        if (!tokenValid || !online || inSession || joiningOther || !roomValid) {
-            if (online && tokenValid && (inSession || joiningOther)) {
+        if (!tokenValid || !online || busy || !roomValid) {
+            if (online && tokenValid && busy) {
                 p.sendMessage(LEGACY.deserialize("&c你正在另一局游戏里，已取消加入新房间。"));
             } else if (online && tokenValid && !roomValid) {
                 p.sendMessage(LEGACY.deserialize("&c新房间 &f" + room.roomId + " &c状态已变更，无法加入。"));
@@ -704,11 +764,13 @@ public final class RoomGui {
         ItemMeta meta = it.getItemMeta();
         // 标题用**地图名**（玩家关心"这是什么图"，不关心房间号）；房间号放 lore 末尾
         String map = r.map() == null || r.map().isBlank() ? "（未登记地图）" : r.map();
+        map = r.policy("map-label", map);
         meta.displayName(noItalic("&f" + map));
         List<Component> lore = new ArrayList<>();
         lore.add(noItalic("&7状态：&f" + stateText(r)));
         lore.add(noItalic("&7人数：&f" + r.playerCount()));
         lore.add(noItalic("&7地图：&f" + map));
+        lore.add(noItalic("&7战斗规则：&f" + r.combatRule().label()));
         lore.add(noItalic("&7房间：&8" + r.roomId));
         lore.add(noItalic(r.idleSeconds() > 0 ? "&7空置：&f" + r.idleSeconds() + "s" : "&a有人在场"));
         lore.add(noItalic("&8点击进入"));
@@ -726,11 +788,12 @@ public final class RoomGui {
     private static ItemStack mapItem(String gameKey, String mapName) {
         ItemStack it = new ItemStack(Material.FILLED_MAP);
         ItemMeta meta = it.getItemMeta();
-        meta.displayName(noItalic("&b" + mapName));
         List<Component> lore = new ArrayList<>();
         var map = com.hub.room.GameMaps.get(gameKey, mapName);
+        meta.displayName(noItalic("&b" + (map == null ? mapName : map.policy("map-label", mapName))));
         if (map != null) {
             List<String> tpls = new ArrayList<>();
+            lore.add(noItalic("&7战斗规则：&f" + map.combatRule().label()));
             for (var w : map.worlds()) {
                 tpls.add(w.templateKey());
             }

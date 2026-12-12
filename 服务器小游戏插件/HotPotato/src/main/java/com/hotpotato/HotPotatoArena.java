@@ -8,7 +8,7 @@ import java.util.List;
 import java.util.UUID;
 
 /** 一个烫手山芋场：范围 + 中央点。 */
-public class HotPotatoArena {
+public class HotPotatoArena implements com.hub.room.ArenaSessions.Arena {
 
     public enum State {
         WAITING, RUNNING
@@ -32,6 +32,14 @@ public class HotPotatoArena {
         this.name = name;
     }
 
+    // 运行时坐标已绑定实例世界。不要在延迟任务里再按当前命令上下文重定向。
+    private Location location(Location point) {
+        if (point == null) {
+            return null;
+        }
+        return roomKey == null ? com.hub.room.RoomBinding.apply("hotpotato", point.clone()) : point.clone();
+    }
+
     public String getName() {
         return name;
     }
@@ -42,7 +50,7 @@ public class HotPotatoArena {
     }
 
     public Location getPos1() {
-        return  com.hub.room.RoomBinding.apply("hotpotato", pos1);
+        return location(pos1);
     }
 
     public void setPos1(Location pos1) {
@@ -50,7 +58,7 @@ public class HotPotatoArena {
     }
 
     public Location getPos2() {
-        return  com.hub.room.RoomBinding.apply("hotpotato", pos2);
+        return location(pos2);
     }
 
     public void setPos2(Location pos2) {
@@ -58,7 +66,7 @@ public class HotPotatoArena {
     }
 
     public Location getCenter() {
-        return  com.hub.room.RoomBinding.apply("hotpotato", center);
+        return location(center);
     }
 
     public void setCenter(Location center) {
@@ -66,7 +74,7 @@ public class HotPotatoArena {
     }
 
     public Location getLobbyPoint() {
-        return  com.hub.room.RoomBinding.apply("hotpotato", lobbyPoint);
+        return location(lobbyPoint);
     }
 
     public void setLobbyPoint(Location lobbyPoint) {

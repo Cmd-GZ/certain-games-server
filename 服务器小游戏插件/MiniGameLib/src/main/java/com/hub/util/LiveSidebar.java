@@ -105,7 +105,7 @@ public final class LiveSidebar {
                 mine.remove(this);
             }
         }
-        boards.clear();
+        hideAll();
     }
 
     /** 刷新（或创建）一块侧边栏，并把 players 全部切到这块板子。 */
@@ -158,7 +158,7 @@ public final class LiveSidebar {
         }
         for (UUID id : new ArrayList<>(board.players)) {
             if (!now.contains(id)) {
-                restore(Bukkit.getPlayer(id));
+                restore(Bukkit.getPlayer(id), board);
             }
         }
         board.players.clear();
@@ -172,7 +172,7 @@ public final class LiveSidebar {
             return;
         }
         for (UUID id : board.players) {
-            restore(Bukkit.getPlayer(id));
+            restore(Bukkit.getPlayer(id), board);
         }
         board.players.clear();
     }
@@ -204,8 +204,9 @@ public final class LiveSidebar {
         return out.length() > 16 ? out.substring(0, 16) : out;
     }
 
-    private void restore(Player player) {
-        if (player == null) {
+    private void restore(Player player, Board previous) {
+        // 退出后可能已经进入另一房间，旧房间的延迟刷新不能清掉新计分板。
+        if (player == null || !player.getScoreboard().equals(previous.scoreboard)) {
             return;
         }
         ScoreboardManager manager = Bukkit.getScoreboardManager();

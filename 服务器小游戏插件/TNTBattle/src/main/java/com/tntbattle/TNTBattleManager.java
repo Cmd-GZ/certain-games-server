@@ -2730,6 +2730,12 @@ public final class TNTBattleManager {
                 }
             }
         }
+        // D25 会在 onEnd 返回后立即卸载实例世界。延迟再清理会读到旧世界，
+        // 还会把同名新房中已重新入队的玩家当作上一局成员传走。
+        if (roomScoped()) {
+            finishEnd();
+            return;
+        }
         int delay = Math.max(1, plugin.getConfig().getInt("end-delay-ticks", 60));
         Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, delay);
     }

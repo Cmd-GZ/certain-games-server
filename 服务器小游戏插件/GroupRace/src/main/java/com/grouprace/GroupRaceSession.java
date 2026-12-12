@@ -49,7 +49,7 @@ final class GroupRaceSession extends GameSession {
 
     @Override
     protected void onEnd(EndReason reason) {
-        manager.doEndGame();
+        manager.doEndGame(reason);
     }
 
     // ---------- I3 A 批：从 listener 搬过来的处理器 ----------

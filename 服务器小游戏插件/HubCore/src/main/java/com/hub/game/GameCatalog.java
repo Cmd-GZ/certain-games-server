@@ -78,7 +78,7 @@ public final class GameCatalog {
             if (!maps.isEmpty() && (join == null || join.isBlank())) {
                 drift.add(key + "：有地图但没有 join-command（造得出房间、进不去）");
             }
-            if (maps.isEmpty()) {
+            if (maps.isEmpty() && join != null && !join.isBlank()) {
                 notes.add(key + "：没有地图（造不出房间）");
             }
             entries.add(new Entry(key, display, info == null ? "GRASS_BLOCK" : info.icon(),

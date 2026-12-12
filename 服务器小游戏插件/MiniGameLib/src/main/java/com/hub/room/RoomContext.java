@@ -15,14 +15,15 @@ import org.bukkit.command.CommandSender;
  */
 public final class RoomContext {
 
-    private static final java.util.Map<String, RoomManager.Room> BY_GAME =
+    private record Binding(String game, String roomId) {}
+
+    private static final java.util.Map<Binding, RoomManager.Room> BY_ROOM =
             new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * **玩家 → 他实际进的那个房间**（D22 后半的入口，也是"同一游戏多房间"唯一不会错的信息）。
      *
-     * <p>为什么必须有：{@link #BY_GAME} 是"每个游戏一个槽"，同一游戏开两个房间时**后者覆盖前者**。
-     * 按玩家的记录不会覆盖 —— 框架在 `/hub join` 时就知道"这个人进的是哪个房间"。
+     * <p>框架在 `/hub join` 时就知道这个人进的是哪个房间。
      * 游戏想支持多房间时，用 {@link #roomOfPlayer(java.util.UUID)} 而不是按 gameKey 查。
      */
     private static final java.util.Map<java.util.UUID, RoomManager.Room> BY_PLAYER =
@@ -67,6 +68,26 @@ public final class RoomContext {
         return stack.isEmpty() ? null : stack.peek();
     }
 
+    /** 在指定实例内执行读场地、上报状态等同步操作。静态场地沿用调用者上下文。 */
+    public static <T> T callIn(String key, java.util.function.Supplier<T> operation) {
+        if (RoomManager.room(key) == null || key.equals(currentRoomId())) {
+            return operation.get();
+        }
+        pushRoom(key);
+        try {
+            return operation.get();
+        } finally {
+            popRoom();
+        }
+    }
+
+    public static void runIn(String key, Runnable operation) {
+        callIn(key, () -> {
+            operation.run();
+            return null;
+        });
+    }
+
     /**
      * 在当前房间上下文执行插件命令。Paper 的 Brigadier 会把嵌套命令加入当前执行队列，
      * 等它运行时调用方可能已经弹出了房间；Bukkit 命令表直接执行注册的处理器。
@@ -78,19 +99,12 @@ public final class RoomContext {
     private RoomContext() {
     }
 
-    /** 玩家进房间时由框架调用：登记"这个游戏当前跑在哪个房间"。 */
+    /** 玩家进房时登记这个游戏的一个实例。后续进人不改变其他房间的归属。 */
     public static void bind(String gameKey, RoomManager.Room room) {
         if (gameKey == null || room == null) {
             return;
         }
-        RoomManager.Room old = BY_GAME.put(gameKey, room);
-        // **同游戏多房间**：按游戏的这个槽只能存一个，后者会覆盖前者（D22 后半还没做）。
-        // 不静默：打一条警告，让运维在日志里看得见"这个游戏正在同时被两个房间用"。
-        if (old != null && !old.roomId.equals(room.roomId)) {
-            org.bukkit.Bukkit.getLogger().warning("[房间] 游戏 " + gameKey
-                    + " 同时被两个房间使用：" + old.roomId + " 与 " + room.roomId
-                    + "（按游戏的上下文会以后者为准；多房间会话是 D22 后半，尚未支持）");
-        }
+        BY_ROOM.put(new Binding(gameKey, room.roomId), room);
     }
 
     /** 玩家进房间时同时登记"这个人进的是哪个房间"（多房间不会互相覆盖）。 */
@@ -154,27 +168,44 @@ public final class RoomContext {
         return r == null ? null : r.roomId;
     }
 
-    /** 该游戏当前绑定的房间；没有则 null。 */
+    /** 指定上下文只认当前房间。无上下文只允许唯一绑定，避免误用最后进人的另一间房。 */
     public static RoomManager.Room roomOf(String gameKey) {
-        return gameKey == null ? null : BY_GAME.get(gameKey);
+        if (gameKey == null) {
+            return null;
+        }
+        String current = currentRoomId();
+        if (current != null) {
+            return BY_ROOM.get(new Binding(gameKey, current));
+        }
+        RoomManager.Room result = null;
+        for (var entry : BY_ROOM.entrySet()) {
+            if (gameKey.equals(entry.getKey().game())) {
+                if (result != null) {
+                    return null;
+                }
+                result = entry.getValue();
+            }
+        }
+        return result;
     }
 
     /** 房间被删除时调用。 */
     public static void unbind(String roomId) {
         GameDelegation.clear(roomId);
-        BY_GAME.entrySet().removeIf(e -> e.getValue() == null || roomId.equals(e.getValue().roomId));
+        BY_ROOM.keySet().removeIf(key -> roomId.equals(key.roomId()));
         BY_PLAYER.entrySet().removeIf(e -> e.getValue() == null || roomId.equals(e.getValue().roomId));
     }
 
     /** 全部绑定（doctor 用）。 */
     public static java.util.Map<String, String> snapshot() {
         java.util.Map<String, String> out = new java.util.LinkedHashMap<>();
-        BY_GAME.forEach((k, v) -> out.put(k, v == null ? "-" : v.roomId));
+        BY_ROOM.keySet().stream().sorted(java.util.Comparator.comparing(Binding::roomId))
+                .forEach(k -> out.merge(k.game(), k.roomId(), (a, b) -> a + ", " + b));
         return out;
     }
 
     public static void clear() {
-        BY_GAME.clear();
+        BY_ROOM.clear();
         BY_PLAYER.clear();
     }
 }

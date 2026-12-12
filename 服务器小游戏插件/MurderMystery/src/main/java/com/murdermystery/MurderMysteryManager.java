@@ -5,6 +5,7 @@ import com.hub.session.EndReason;
 import com.hub.api.GameState;
 import com.hub.api.GameTitles;
 import com.hub.data.PlayerStats;
+import com.hub.diagnostics.Failures;
 import com.hub.api.HubAPI;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
@@ -15,6 +16,7 @@ import io.papermc.paper.datacomponent.item.ResolvableProfile;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
 import org.bukkit.entity.Display;
 import org.bukkit.entity.ItemDisplay;
 import org.bukkit.util.Transformation;
@@ -56,6 +58,7 @@ import org.bukkit.scoreboard.Team;
 import org.bukkit.util.Vector;
 
 import java.io.File;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Collection;
@@ -71,6 +74,7 @@ import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * 密室杀手核心：排队、角色分配、杀手行凶、金锭商店购买武器、胜负判定、
@@ -239,7 +243,7 @@ public class MurderMysteryManager {
     /** 飞剑（剑气）冷却（毫秒）：只有剑气有冷却，近战刀无冷却。 */
     private static final int THROW_COOLDOWN_MS = 5000;
     /** 金块扫描每 tick 处理多少列（一列要扫一遍场地的 Y 范围）。 */
-    private static final int GOLD_SCAN_COLUMNS_PER_TICK = 60;
+    private static final int GOLD_SCAN_COLUMNS_PER_TICK = 256;
 
     private static final String SETUP_TOOL_KEY = "mm-setup-tool";
     private static final String THROW_KEY = "mm-throw";
@@ -692,16 +696,20 @@ public class MurderMysteryManager {
                 com.hub.region.Regions.box("murdermystery", name, a.getPos1(), a.getPos2()));
     }
 
-    /** 关服：断开与 Simple Voice Chat 的回调。 */
-    public void shutdownVoiceChat() {
+    /** 编辑场地时已显式保存。关服只清理会话和战绩，不能回写已卸载的实例坐标。 */
+    void shutdown() {
+        List.copyOf(sessions.values()).forEach(s -> s.end(EndReason.ADMIN_STOP));
+        pendingStarts.clear();
         voiceChat.shutdown();
+        cancelAllTasksAndGlow();
+        clearAllCorpses();
+        restoreAllWorldPvp();
+        liveSidebar.dispose();
+        saveData();
     }
 
     public void saveAll() {
-                    // **未就绪的场地跳过回写**：世界缺失/没加载成功时，内存里的坐标是空的，
-            // 写回去等于把磁盘上的场地坐标抹掉（真实事故：删了 world_tr 后 TntRun 的场地被清空）。
-            // 房间只替换"世界"，坐标仍以这里为准，所以绝不能丢。
-publishRegions();   // 场地可能刚被改过，重新声明（I2）
+        publishRegions();
         // R2 单一写者（docs/框架不变量.md）：先把磁盘上的当前值读进内存，再只重写自己负责的段。
         // 否则关服时（onDisable -> saveAll -> saveConfig）会用内存里的旧值整份覆盖 config.yml：
         // 线上手改了别的键，传上去又被旧值写回去，表现为"改了配置没生效"（和 BuildRun 同一个坑）。
@@ -958,6 +966,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         voiceChat.enter(id);
         stateArena.getPlayers().add(id);
         stateArena.recordJoin(id);
+        startGoldScan(stateArena);
         p.getInventory().clear();
         p.setGameMode(GameMode.SURVIVAL);
         p.setHealth(20);
@@ -1113,6 +1122,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 reportArena(a);
             }
         } else {
+            updateWaitCountdown(a);
             reportArena(a);
         }
         recomputeRoleOdds(a);
@@ -1362,6 +1372,13 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 人数/状态变化后刷新等待倒计时（保留原调用点的方法名）。 */
     private void updateWaitCountdown(MurderMysteryArena a) {
+        if (pendingStarts.contains(a)) {
+            if (a.getPlayers().size() >= Math.max(2, minPlayers())) {
+                return;
+            }
+            pendingStarts.remove(a);
+            broadcast(a, "&e人数不足，已取消本次开局。");
+        }
         wait(a).update();
     }
 
@@ -1398,17 +1415,41 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             msg(op, "&c该场未配置完成（缺少 pos1/pos2/lobby）。");
             return false;
         }
-        a.setState(MurderMysteryArena.State.RUNNING);
-        // I5：场地进入 RUNNING 时**把会话也推进到 RUNNING**。
-        // 以前没人调 session.start() → 会话永远停在 WAITING，end() 会跳过 ENDING 阶段，
-        // doctor 里也一直显示 [WAITING]（2026-11-05 审计发现，7 个游戏都有这个问题）。
-        {
-            var sess = sessions.get(a.roomKey());
-            if (sess != null && sess.state() == com.hub.session.SessionState.WAITING) {
-                sess.start();
-            }
+        if (a.getState() != MurderMysteryArena.State.WAITING) {
+            msg(op, "&c该场已经开局。");
+            return false;
         }
-        plugin.getLogger().info("游戏开始：" + arenaName + "（" + a.getPlayers().size() + " 人）");
+        startGoldScan(a);
+        if (goldScans.containsKey(a.roomKey())) {
+            if (pendingStarts.add(a)) {
+                wait(a).cancel();
+                broadcast(a, "&e正在确认地图出生点，准备好后将自动开局。");
+            }
+            return true;
+        }
+        return beginRound(a);
+    }
+
+    /** 提前开始的请求只属于原房间实例。扫描期间可能有人离开、房间被删除或同名重建。 */
+    private boolean beginRound(MurderMysteryArena a) {
+        String key = a.roomKey();
+        var sess = sessions.get(key);
+        if (liveArenas.get(key) != a || a.getState() != MurderMysteryArena.State.WAITING
+                || sess == null || sess.state() != com.hub.session.SessionState.WAITING
+                || a.getPlayers().size() < Math.max(2, minPlayers())) {
+            return false;
+        }
+        List<Location> spawns = MurderMysterySpawns.pick(a, goldBlocks.getOrDefault(key, List.of()),
+                a.getPlayers().size());
+        if (spawns.size() < a.getPlayers().size()) {
+            broadcast(a, "&c场内安全出生点不足，暂不开局。请管理员检查金块和场地范围。");
+            Failures.recordAndWarn("MurderMystery.出生点/" + key, new IllegalStateException(
+                    "安全出生点 " + spawns.size() + "，需要 " + a.getPlayers().size()));
+            return false;
+        }
+        a.setState(MurderMysteryArena.State.RUNNING);
+        sess.start();
+        plugin.getLogger().info("游戏开始：" + a.getName() + "（" + a.getPlayers().size() + " 人）");
         reportArena(a);
         enableWorldPvp(a);
         wait(a).cancel();
@@ -1423,9 +1464,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         lastGoldSpawn.remove(a.roomKey());
         goldCursor.remove(a.roomKey()); // 新一局从第一个金块重新开始
         assignRoles(a);
-        startGoldScan(a); // 顺便开始后台扫金块（分帧，不影响 TPS），扫完就能稳稳刷在金块上
-        // 开局随机分散到金块上（每人一个不同位置），不再全部堆在场地中心
-        List<Location> spawns = pickSpawnPoints(a, a.getPlayers().size());
         int spawnIndex = 0;
         for (UUID id : new ArrayList<>(a.getPlayers())) {
             HubAPI.setPlaying(id, GAME_NAME);
@@ -1433,7 +1471,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             Player p = Bukkit.getPlayer(id);
             if (p != null && p.isOnline()) {
                 resetPlayer(p);
-                Location spawn = spawnIndex < spawns.size() ? spawns.get(spawnIndex++) : a.getCenter();
+                Location spawn = spawns.get(spawnIndex++);
                 spawn.setYaw(yawTowards(spawn, a.getCenter()));
                 p.teleport(spawn);
                 // 只发商店道具（人人一个、不暴露身份）；职业武器要等身份公布后的 3 秒倒数结束。
@@ -1447,58 +1485,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         clearDroppedItems(a); // 开局清掉上一局残留的掉落物（金锭/武器）
         startRoleCountdown(a, ROLE_COUNTDOWN_SECONDS);
         return true;
-    }
-
-    /**
-     * 开局出生点：随机挑金块顶面，**每人一个互不重复的位置**。
-     * 金块还没扫完/数量不够时，用场地中心周围的分散点补齐（同样不会重合）。
-     * 金块都是扫描选区内部得到的，所以都在场内、不会被判出界。
-     */
-    private List<Location> pickSpawnPoints(MurderMysteryArena a, int count) {
-        List<Location> out = new ArrayList<>();
-        Set<String> used = new HashSet<>();
-        List<Location> golds = goldBlocks.get(a.getName());
-        if (golds != null && !golds.isEmpty()) {
-            List<Location> pool = new ArrayList<>(golds);
-            Collections.shuffle(pool);
-            for (Location g : pool) {
-                if (out.size() >= count) {
-                    break;
-                }
-                World w = g.getWorld();
-                if (w == null) {
-                    continue;
-                }
-                int x = g.getBlockX(), y = g.getBlockY(), z = g.getBlockZ();
-                // 金块上方要有两格能站人的空间（脚 + 头），否则玩家会卡在方块里
-                if (!w.getBlockAt(x, y + 1, z).isPassable() || !w.getBlockAt(x, y + 2, z).isPassable()) {
-                    continue;
-                }
-                if (!used.add(x + "," + (y + 1) + "," + z)) {
-                    continue;
-                }
-                out.add(new Location(w, x + 0.5, y + 1.0, z + 0.5));
-            }
-        }
-        if (out.size() < count) {
-            plugin.getLogger().warning("场地「" + a.getName() + "」只有 " + out.size() + " 个可用的金块出生点（需要 "
-                    + count + " 个），其余玩家改用场地中心的分散点。");
-        }
-        // 补齐：以场地中心为圆心按黄金角散开，同样要求能站人
-        Location center = a.getCenter();
-        for (int i = 0; out.size() < count && i < count * 60; i++) {
-            double angle = Math.toRadians(i * 137.5);
-            double r = 1.0 + 0.9 * Math.sqrt(i);
-            Location cand = new Location(center.getWorld(),
-                    center.getX() + Math.cos(angle) * r, center.getY(), center.getZ() + Math.sin(angle) * r);
-            if (!cand.getBlock().isPassable() || !cand.clone().add(0, 1, 0).getBlock().isPassable()) {
-                continue;
-            }
-            if (used.add(cand.getBlockX() + "," + cand.getBlockY() + "," + cand.getBlockZ())) {
-                out.add(cand);
-            }
-        }
-        return out;
     }
 
     /** 从 from 看向 to 的水平朝向（用于出生时面朝场地中心）。 */
@@ -2542,7 +2528,13 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     /** 真正的收场逻辑（由 session.onEnd 回调）。结算参数透传，玩家看到的结果不变。 */
     void doEndGame(String key, EndReason reason) {
         MurderMysteryArena a = liveArenas.get(key);
+        pendingStarts.remove(a);
         RoundResult result = pendingResults.remove(key);
+        boolean instanced = com.hub.room.RoomManager.room(key) != null;
+        if (instanced) {
+            goldScans.remove(key);
+            goldBlocks.remove(key);
+        }
         if (a == null) {
             return;
         }
@@ -2559,9 +2551,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         } else {
             broadcast(a, "&7本局已结束。");
         }
-        // 结算完不再立刻传送：先提示，再由 scheduleLobbyReturn 每秒在行动栏倒数，3 秒后才回大厅
-        broadcast(a, "&7对局结束，&e" + LOBBY_RETURN_SECONDS + " 秒后返回大厅…");
-        // 还原所有玩家：先清掉局内道具/状态，3 秒后自动回主城并拿菜单道具
+        // 实例由框架在 end 后立即疏散。旧倒计时不能跨过房间销毁再把玩家从新游戏拉走。
+        if (!instanced) {
+            broadcast(a, "&7对局结束，&e" + LOBBY_RETURN_SECONDS + " 秒后返回大厅…");
+        }
         for (UUID id : new ArrayList<>(a.getPlayers())) {
             Player pp = Bukkit.getPlayer(id);
             playerArena.remove(id);
@@ -2574,7 +2567,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 removeHunterBow(pp);
                 pp.getActivePotionEffects().forEach(e -> pp.removePotionEffect(e.getType()));
                 HubAPI.clearGame(id);
-                scheduleLobbyReturn(pp);
+                if (!instanced) {
+                    scheduleLobbyReturn(pp);
+                }
             } else {
                 HubAPI.clearGame(id);
             }
@@ -2592,7 +2587,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 removeHunterBow(pp);
                 pp.getActivePotionEffects().forEach(e -> pp.removePotionEffect(e.getType()));
                 HubAPI.clearGame(id);
-                scheduleLobbyReturn(pp);
+                if (!instanced) {
+                    scheduleLobbyReturn(pp);
+                }
             } else {
                 HubAPI.clearGame(id);
             }
@@ -2689,7 +2686,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 cancelLobbyReturn(id);
                 return;
             }
-            if (playerArena.get(id) != null) { // 已经进了新的一场：别把人从新局里拽回大厅
+            if (playerArena.get(id) != null || com.hub.session.PlayerSessions.sessionOf(id) != null) {
                 cancelLobbyReturn(id);
                 return;
             }
@@ -5439,11 +5436,11 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             return;
         }
         long now = System.currentTimeMillis();
-        long last = lastGoldSpawn.getOrDefault(a.getName(), 0L);
+        long last = lastGoldSpawn.getOrDefault(a.roomKey(), 0L);
         if (now - last < goldSpawnInterval(a) * 1000L) {
             return;
         }
-        lastGoldSpawn.put(a.getName(), now);
+        lastGoldSpawn.put(a.roomKey(), now);
         spawnGold(a);
     }
 
@@ -5469,7 +5466,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         int maxY = Math.max(p1.getBlockY(), p2.getBlockY());
 
         // 主逻辑：按顺序从上次的位置往后找，补满 want 个（最多绕一圈）
-        List<Location> golds = goldBlocks.get(a.getName());
+        List<Location> golds = goldBlocks.get(a.roomKey());
         if (golds != null && !golds.isEmpty()) {
             int want = Math.max(1, goldSpawnAmount(a));
             int cursor = goldCursor.getOrDefault(a.roomKey(), 0);
@@ -5572,12 +5569,13 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     // ---------- 金块发现（分帧扫描 + 缓存） ----------
 
-    /** 场地内已发现的金块坐标（地图是静态的，扫一次就长期复用）。 */
+    /** Location 含有世界引用。同图不同房间的金块缓存必须分开，随房间一起回收。 */
     private final Map<String, List<Location>> goldBlocks = new LinkedHashMap<>();
     /** 每个场地「下次从哪个金块开始补」的指针（按顺序轮着刷）。 */
     private final Map<String, Integer> goldCursor = new LinkedHashMap<>();
     /** 还没扫完的场地 -> 扫描进度。 */
     private final Map<String, GoldScan> goldScans = new LinkedHashMap<>();
+    private final Set<MurderMysteryArena> pendingStarts = new HashSet<>();
     private BukkitTask goldScanTask;
 
     /**
@@ -5587,15 +5585,24 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
      * 扫的过程中金锭先按老的兜底逻辑生成，扫完后就能稳稳刷在金块上。
      */
     private void startGoldScan(MurderMysteryArena a) {
-        if (goldBlocks.containsKey(a.getName()) || goldScans.containsKey(a.getName())) {
+        Location origin = a.getPos1();
+        if (origin == null || !origin.isWorldLoaded()) {
+            return;
+        }
+        // /mm reload 在房间上下文也会加载静态场地定义，不能按模板名缓存实例坐标。
+        var room = com.hub.room.RoomManager.room(origin.getWorld().getName());
+        if (room != null && !room.roomId.equals(a.roomKey())) {
+            return;
+        }
+        if (goldBlocks.containsKey(a.roomKey()) || goldScans.containsKey(a.roomKey())) {
             return;
         }
         GoldScan scan = GoldScan.of(a);
         if (scan == null) {
-            goldBlocks.put(a.getName(), List.of()); // 场地没配好：记个空表，别反复扫
+            goldBlocks.put(a.roomKey(), List.of()); // 场地没配好：记个空表，别反复扫
             return;
         }
-        goldScans.put(a.getName(), scan);
+        goldScans.put(a.roomKey(), scan);
         if (goldScanTask == null) {
             goldScanTask = Bukkit.getScheduler().runTaskTimer(plugin, this::advanceGoldScans, 1L, 1L);
         }
@@ -5603,14 +5610,33 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 推进所有未完成的扫描；全部扫完就把循环任务停掉。 */
     private void advanceGoldScans() {
+        List<MurderMysteryArena> ready = new ArrayList<>();
         Iterator<Map.Entry<String, GoldScan>> it = goldScans.entrySet().iterator();
         while (it.hasNext()) {
             Map.Entry<String, GoldScan> e = it.next();
             GoldScan scan = e.getValue();
-            scan.step(GOLD_SCAN_COLUMNS_PER_TICK);
+            MurderMysteryArena arena = liveArenas.get(e.getKey());
+            if (Bukkit.getWorld(scan.world.getUID()) != scan.world) {
+                it.remove();
+                pendingStarts.remove(arena);
+                continue;
+            }
+            try {
+                scan.step(GOLD_SCAN_COLUMNS_PER_TICK);
+            } catch (RuntimeException ex) {
+                it.remove();
+                if (pendingStarts.remove(arena)) {
+                    broadcast(arena, "&c读取场地失败，已取消本次开局。请重试或联系管理员。");
+                }
+                Failures.recordAndWarn("MurderMystery.金块扫描/" + e.getKey(), ex);
+                continue;
+            }
             if (scan.finished()) {
                 goldBlocks.put(e.getKey(), scan.found);
                 it.remove();
+                if (pendingStarts.remove(arena)) {
+                    ready.add(arena);
+                }
                 plugin.getLogger().info("场地「" + e.getKey() + "」扫描到 " + scan.found.size() + " 个金块。");
             }
         }
@@ -5618,9 +5644,13 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             goldScanTask.cancel();
             goldScanTask = null;
         }
+        // 开局可能触发其他插件及会话回调，不能在遍历扫描任务时进行。
+        for (MurderMysteryArena arena : ready) {
+            inRoom(arena.roomKey(), () -> beginRound(arena));
+        }
     }
 
-    /** 场地被编辑后要重新扫（金块位置可能变了）。 */
+    /** 场地被编辑后要重新扫。已有房间的开局请求跟随原实例。 */
     private void invalidateGoldScan() {
         goldBlocks.clear();
         goldCursor.clear();
@@ -5629,16 +5659,17 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             goldScanTask.cancel();
             goldScanTask = null;
         }
+        pendingStarts.forEach(this::startGoldScan);
     }
 
     /** 金块扫描状态描述（/mm goldblocks 用）。 */
     public String goldScanStatus(MurderMysteryArena a) {
-        List<Location> done = goldBlocks.get(a.getName());
+        List<Location> done = goldBlocks.get(a.roomKey());
         if (done != null) {
             return "&a已扫描完成：&e" + done.size() + " &a个金块，补货指针在 &e#"
                     + goldCursor.getOrDefault(a.roomKey(), 0);
         }
-        GoldScan scan = goldScans.get(a.getName());
+        GoldScan scan = goldScans.get(a.roomKey());
         if (scan != null) {
             return "&e正在扫描：&f" + scan.progressText() + "&e，暂时找到 &f"
                     + scan.found.size() + " &e个";
@@ -5648,7 +5679,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 已扫描到的金块坐标（还没扫完就是空表）。 */
     public List<Location> goldBlockList(MurderMysteryArena a) {
-        return goldBlocks.getOrDefault(a.getName(), List.of());
+        return goldBlocks.getOrDefault(a.roomKey(), List.of());
     }
 
     /**
@@ -5665,7 +5696,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         }
         // items.yml 与售货机登记随时可以重载，进行中的对局也会立刻用上新配置
         boolean running = false;
-        for (MurderMysteryArena a : arenas.values()) {
+        for (MurderMysteryArena a : liveArenas.values()) {
             if (a.getState() == MurderMysteryArena.State.RUNNING) {
                 running = true;
                 break;
@@ -5686,6 +5717,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             startGoldScan(a);
             count++;
         }
+        for (MurderMysteryArena live : liveArenas.values()) {
+            startGoldScan(live);
+        }
         return count;
     }
 
@@ -5703,6 +5737,8 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         private final int maxY;
         /** 当前区块里待逐格检查的列。 */
         private final List<int[]> pendingColumns = new ArrayList<>();
+        private static final int MAX_IN_FLIGHT = 4;
+        private final ArrayDeque<CompletableFuture<Chunk>> loading = new ArrayDeque<>();
         private int chunkIndex;
         private int columnIndex;
 
@@ -5750,27 +5786,28 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             return new GoldScan(w, chunks, minX, maxX, minZ, maxZ, minY, maxY);
         }
 
-        /**
-         * 推进扫描。**每 tick 最多加载 1 个区块**（这是最贵的操作），
-         * 然后把该区块的列按 {@code budgetColumns} 逐格检查。
-         */
+        /** 只在主线程检查已完成的区块，未就绪就让出本 tick。 */
         void step(int budgetColumns) {
+            while (loading.size() < MAX_IN_FLIGHT && chunkIndex + loading.size() < chunks.size()) {
+                int[] coords = chunks.get(chunkIndex + loading.size());
+                loading.add(world.getChunkAtAsync(coords[0], coords[1], true));
+            }
             int done = 0;
-            int chunkLoads = 0;
             while (done < budgetColumns) {
                 if (columnIndex >= pendingColumns.size()) {
+                    if (loading.isEmpty() || !loading.peek().isDone()) {
+                        return;
+                    }
+                    Chunk chunk = loading.remove().getNow(null);
+                    if (chunk == null || chunk.getWorld() != world) {
+                        throw new IllegalStateException("金块扫描区块加载失败");
+                    }
+                    chunkIndex++;
                     pendingColumns.clear();
                     columnIndex = 0;
-                    if (chunkIndex >= chunks.size()) {
-                        return;                        // 全部扫完
-                    }
-                    if (chunkLoads >= 1) {
-                        return;                        // 这一 tick 已经加载过一个区块了，剩下的下次再说
-                    }
-                    chunkLoads++;
-                    loadColumnsOf(chunks.get(chunkIndex++));
+                    loadColumnsOf(chunk);
                     if (pendingColumns.isEmpty()) {
-                        continue;                      // 该区块没有金块，接着看下一个（但受 chunkLoads 限制）
+                        continue;
                     }
                 }
                 int[] c = pendingColumns.get(columnIndex++);
@@ -5783,11 +5820,10 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             }
         }
 
-        /** 加载一个区块并用调色板判定是否有金块；有则填出该区块内与选区相交的列。 */
-        private void loadColumnsOf(int[] chunkCoords) {
-            int cx = chunkCoords[0];
-            int cz = chunkCoords[1];
-            org.bukkit.Chunk chunk = world.getChunkAt(cx, cz);   // ← 唯一的同步加载点，已分帧
+        /** 先查调色板，只逐格检查可能包含金块的区块。 */
+        private void loadColumnsOf(Chunk chunk) {
+            int cx = chunk.getX();
+            int cz = chunk.getZ();
             if (!chunk.contains(Material.GOLD_BLOCK.createBlockData())) {
                 return;                                          // 调色板里没有金块 → 不用逐格扫
             }

@@ -46,7 +46,8 @@ public final class FireJumperManager {
 
     /** D22：会话层按场地键索引（单图游戏只有一个键）。 */
     private final java.util.Map<String, FireJumperSession> sessions = new java.util.LinkedHashMap<>();
-    private boolean pendingTimeUp;
+    private Boolean pendingTimeUp;
+    private BukkitTask endTask;
     private FireJumperSession session;
 
     private FireJumperSession ensureSession() {
@@ -374,6 +375,11 @@ public final class FireJumperManager {
     }
 
     public void shutdown() {
+        countdown.cancel();
+        if (endTask != null) {
+            endTask.cancel();
+            endTask = null;
+        }
         if (gameTask != null) {
             gameTask.cancel();
             gameTask = null;
@@ -902,22 +908,32 @@ public final class FireJumperManager {
     private void endGame(boolean timeUp) {
         pendingTimeUp = timeUp;
         if (session == null || session.state().isFinal()) {
-            doEndGame();
+            doEndGame(EndReason.ROUND_END);
             return;
         }
         session.end(EndReason.ROUND_END);
     }
 
     /** 真正的收场逻辑。timeUp 透传。 */
-    void doEndGame() {
-        boolean timeUp = pendingTimeUp;
-        pendingTimeUp = false;
-        endGame(timeUp, true);
+    void doEndGame(EndReason endReason) {
+        boolean scored = endReason.recordsScore() && pendingTimeUp != null;
+        boolean timeUp = Boolean.TRUE.equals(pendingTimeUp);
+        pendingTimeUp = null;
+        countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancel(roomKey);
+        }
+        if (state != State.RUNNING) {
+            plugin.rooms().release(this);
+            return;
+        }
+        endGame(timeUp, scored);
     }
 
-    /** 管理员强制结束：不记录胜场，通知街机派对本局中止。 */
     public void abortGame() {
-        endGame(false, false);
+        if (state == State.RUNNING && session != null && !session.state().isClosed()) {
+            session.end(EndReason.ADMIN_STOP);
+        }
     }
 
     private void endGame(boolean timeUp, boolean award) {
@@ -937,7 +953,9 @@ public final class FireJumperManager {
         }
         if (!award) {
             broadcastGame("&e本局已被管理员结束。");
-            ArcadeBridge.aborted("firejumper");
+            if (session != null && session.parent() != null && session.parent().endReason() == null) {
+                ArcadeBridge.aborted("firejumper");
+            }
         } else if (winners.isEmpty()) {
             broadcastGame("&e所有人都被淘汰了，本局平局。");
         } else if (timeUp) {
@@ -964,7 +982,12 @@ public final class FireJumperManager {
             ArcadeBridge.report("firejumper", new ArrayList<>(winners), seconds, thirds);
         }
         updateSidebar();
-        Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, endDelayTicks());
+        // 派对下一 tick 即可切关，不能把上一局的回城留到下一局。独立静态场保留结算展示。
+        if (!award || (session != null && (session.parent() != null || session.roomId() != null))) {
+            finishEnd();
+        } else {
+            endTask = Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, endDelayTicks());
+        }
     }
 
     private String winnerNames() {
@@ -977,6 +1000,7 @@ public final class FireJumperManager {
     }
 
     private void finishEnd() {
+        endTask = null;
         for (UUID id : allPlayers()) {
             Player player = Bukkit.getPlayer(id);
             if (player != null && player.isOnline()) {
@@ -996,6 +1020,7 @@ public final class FireJumperManager {
         liveSidebar.hide(sidebarKey);
         countdown.update();
         reportArena();
+        plugin.rooms().release(this);
     }
 
     private void recordFirst(UUID id) {

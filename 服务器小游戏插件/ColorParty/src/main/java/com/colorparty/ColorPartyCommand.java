@@ -114,33 +114,15 @@ public class ColorPartyCommand implements CommandExecutor, TabCompleter {
                 return true;
             }
             case "start" -> {
-                Player player0 = sender instanceof Player p0 ? p0 : null;
-                // D21：开始权在主持人手上；主持人不能突破 min-players（管理员可以）
-                if (!admin) {
-                    String tryArena = args.length >= 2 ? args[1]
-                            : (player0 == null ? null : editing.get(player0.getUniqueId()));
-                    if (player0 == null || tryArena == null || !m.isHostOf(player0, tryArena)) {
-                        noPerm(sender);
-                        return true;
-                    }
-                    if (m.waitingCountOf(tryArena) < m.minPlayersOf(tryArena)) {
-                        Chat.send(sender, "&c人数还没达到 &f" + m.minPlayersOf(tryArena)
-                                + " 人&c，主持人也不能开始（管理员可以强制开始）。");
-                        return true;
-                    }
+                Player player = sender instanceof Player p ? p : null;
+                String arenaName = args.length >= 2 ? args[1]
+                        : (player == null ? null : m.arenaOf(player.getUniqueId()));
+                if (arenaName == null) {
+                    Chat.send(sender, "&c请指定本局场地：/cp start <场名>");
+                    return true;
                 }
-                Player player = player0;
-                String arenaName;
-                if (args.length >= 2) {
-                    arenaName = args[1];
-                } else if (player != null) {
-                    arenaName = editing.get(player.getUniqueId());
-                    if (arenaName == null) {
-                        Chat.send(sender, "&c请先 /cp edit <场名>。");
-                        return true;
-                    }
-                } else {
-                    Chat.send(sender, "&c控制台启动需要指定场地：/cp start <场名>");
+                if (!admin && !m.isHostOf(player, arenaName)) {
+                    noPerm(sender);
                     return true;
                 }
                 m.start(player, arenaName);

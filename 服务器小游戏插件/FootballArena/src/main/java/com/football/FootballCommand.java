@@ -138,7 +138,7 @@ public class FootballCommand implements CommandExecutor, TabCompleter {
                 }
                 // D21：开始权在主持人手上；主持人**不享受管理员特权**（人数不够不能开）
                 if (!admin) {
-                    String tryArena = editing.getOrDefault(p.getUniqueId(), null);
+                    String tryArena = m.keyOf(p.getUniqueId());
                     if (tryArena == null || !m.isHostOf(p, tryArena)) { noPerm(sender); return true; }
                     if (m.waitingCountOf(tryArena) < m.minPlayersOf(tryArena)) {
                         Chat.send(sender, "&c人数还没达到 &f" + m.minPlayersOf(tryArena)
@@ -146,9 +146,9 @@ public class FootballCommand implements CommandExecutor, TabCompleter {
                         return true;
                     }
                 }
-                String arenaName = editing.get(p.getUniqueId());
+                String arenaName = m.arenaOf(p.getUniqueId());
                 if (arenaName == null) {
-                    Chat.send(sender, "&c请先 /fb edit <场名>。");
+                    Chat.send(sender, "&c请先加入比赛。");
                     return true;
                 }
                 m.start(p, arenaName);

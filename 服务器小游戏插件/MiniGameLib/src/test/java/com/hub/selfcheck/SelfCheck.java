@@ -1,7 +1,16 @@
 package com.hub.selfcheck;
 
+import com.hub.api.CombatRule;
+import com.hub.api.CombatRules;
+import com.hub.api.Contract;
+import com.hub.api.HubAPI;
+import com.hub.api.HubService;
 import com.hub.diagnostics.Failures;
 import com.hub.diagnostics.TickWatchdog;
+import com.hub.data.PlayerStats;
+import com.hub.region.ArenaRegion;
+import com.hub.region.RegionRegistry;
+import com.hub.room.ArenaSessions;
 import com.hub.room.GameDelegation;
 import com.hub.room.GameMap;
 import com.hub.room.GameMaps;
@@ -13,7 +22,13 @@ import com.hub.room.RoomManager;
 import com.hub.room.RoomScoped;
 import com.hub.room.TemplateCropper;
 import com.hub.room.WorldTemplate;
+import com.hub.session.EndReason;
+import com.hub.session.GameSession;
+import com.hub.session.PlayerSessions;
+import com.hub.session.Sessions;
 import com.hub.session.SessionState;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
 
 import java.io.IOException;
 import java.lang.reflect.Proxy;
@@ -51,8 +66,16 @@ public final class SelfCheck {
     private SelfCheck() {
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws IOException {
         checkTransitionTable();
+        checkSessionChain();
+        checkArenaSessions();
+        checkRoomClaims();
+        checkCombatRules();
+        if (args.length == 2 && args[0].equals("--isolated")) {
+            checkPlayerStats();
+            checkResources(Path.of(args[1]));
+        }
         checkRoomContext();
         checkRoomScoped();
         checkDelegationSlots();
@@ -61,6 +84,7 @@ public final class SelfCheck {
         checkCropSpecAndRegions();
         checkBinaryMcaAndTemplateCropper();
         checkRoomCreateMetrics();
+        checkTickWatchdogStartup();
         checkTickWatchdogRing();
         checkCopyOptionGuards();
         checkShutdownNoLockDeadlock();
@@ -76,6 +100,244 @@ public final class SelfCheck {
     }
 
     // ---------- I5：状态转移表 ----------
+
+    private static void checkRoomClaims() {
+        String world = "room_test_1";
+        ArenaRegion map = new ArenaRegion("gtb", "糖果屋", world, -30, 69, 4, -4, 70, 30);
+        ArenaRegion floor = new ArenaRegion("gtb", "room_test", world, -30, 69, 4, -4, 69, 30);
+        RegionRegistry.clear();
+        RegionRegistry.register(floor);
+        RegionRegistry.registerRoom("room_test", map);
+        RegionRegistry.register(floor);
+        RegionRegistry.register(new ArenaRegion("gtb", "糖果屋", world, 0, 0, 0, 1, 1, 1));
+        ok("房间地图优先于场地名和房间名两种补充声明，注册顺序无关",
+                RegionRegistry.all().equals(List.of(map)) && RegionRegistry.conflicts().isEmpty());
+        RegionRegistry.register(new ArenaRegion("gtb", "room_test", "room_other", -30, 69, 4, -4, 69, 30));
+        RegionRegistry.register(new ArenaRegion("gtb", "另一场地", world, -5, 69, 8, 0, 69, 20));
+        ok("同名异世界互不影响，同游戏其他场地重叠仍报警",
+                RegionRegistry.size() == 3 && RegionRegistry.conflicts().size() == 1);
+        ok("游戏重载及按槽撤销都不能删除房间声明", RegionRegistry.unregisterGame("gtb") == 2
+                && !RegionRegistry.unregister("gtb", "糖果屋", world)
+                && RegionRegistry.all().equals(List.of(map)));
+        RegionRegistry.register(new ArenaRegion("other", "room_test", world, -5, 69, 8, 0, 69, 20));
+        ok("不同游戏同一房间名的重叠仍报警", RegionRegistry.crossGameConflicts().size() == 1);
+        RegionRegistry.unregisterWorld(world);
+        RegionRegistry.register(floor);
+        ok("实例卸载释放全部槽位，同名新世界可以独立声明", RegionRegistry.all().equals(List.of(floor)));
+        RegionRegistry.clear();
+    }
+
+    private static void checkSessionChain() {
+        System.out.println("== I1 / I4：嵌套会话 ==");
+        class Match extends GameSession {
+            int ends;
+            Player returnee;
+            Match(String name, GameSession parent) {
+                super(name, name, parent, null);
+                enterWaiting();
+            }
+            @Override protected void onStart() {}
+            @Override protected void onEnd(EndReason reason) {
+                ends++;
+                if (returnee != null) HubAPI.teleportToLobby(returnee);
+            }
+        }
+        UUID id = UUID.randomUUID();
+        Player player = (Player) Proxy.newProxyInstance(SelfCheck.class.getClassLoader(), new Class<?>[]{Player.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> id;
+                    case "getName" -> "SelfCheck";
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
+        Match party = new Match("party", null);
+        CombatRules.setDefaults(Map.of("party", "legacy-1.8"));
+        party.bindRoom("room_party");
+        CombatRules.setDefaults(Map.of());
+        Match first = new Match("first", party);
+        Match next = new Match("next", null);
+        Match foreign = new Match("foreign", null);
+        foreign.bindRoom("room_other");
+        bad("不同房间的子局不能挂入本局", foreign.adoptUnder(party));
+        foreign.end(EndReason.ABORT);
+        bad("收养祖先形成环", party.adoptUnder(first));
+        ok("子对局构造时双向挂接", party.children().equals(List.of(first)) && first.parent() == party);
+        ok("直接创建的子局继承房间及建房时的战斗规则", "room_party".equals(first.roomId())
+                && first.combatRule() == CombatRule.LEGACY_1_8);
+        ok("从派对下钻到子局", party.join(player) && first.join(player)
+                && PlayerSessions.chainOf(id).equals(List.of(party, first)));
+        List<Player> returned = new ArrayList<>();
+        HubService hub = (HubService) Proxy.newProxyInstance(SelfCheck.class.getClassLoader(), new Class<?>[]{HubService.class},
+                (proxy, method, args) -> {
+                    if (!method.getName().equals("teleportToLobby")) throw new UnsupportedOperationException(method.getName());
+                    returned.add((Player) args[0]);
+                    return null;
+                });
+        HubAPI.register(hub);
+        try {
+            first.returnee = player;
+            first.end(EndReason.ROUND_END);
+            ok("子局收场的回城请求不能踢出仍在派对的玩家", returned.isEmpty());
+            HubAPI.teleportToLobby(player);
+            ok("子局收场后恢复普通回城路径", returned.size() == 1 && returned.getFirst() == player);
+        } finally {
+            HubAPI.unregister(hub);
+        }
+        ok("子局自然结束后保留派对归属", PlayerSessions.sessionOf(id) == party && party.has(id));
+        ok("派对继续委派下一局", next.adoptUnder(party) && next.join(player) && PlayerSessions.sessionOf(id) == next);
+        ok("后挂载的子局也继承房间及战斗规则", "room_party".equals(next.roomId())
+                && next.combatRule() == CombatRule.LEGACY_1_8);
+        party.end(EndReason.ADMIN_STOP);
+        ok("父局只结束活跃子局，且玩家彻底摘链", next.ends == 1 && next.endReason() == EndReason.ADMIN_STOP
+                && first.ends == 1 && first.endReason() == EndReason.ROUND_END && PlayerSessions.isInLobby(id));
+        Match other = new Match("other", null);
+        bad("已结束的会话接收新子局", other.adoptUnder(party));
+        ok("退出后可加入另一个游戏", other.join(player));
+        PlayerSessions.quitToLobby(player);
+        ok("主动回城后清空最后一条归属", other.ends == 1 && PlayerSessions.isInLobby(id) && PlayerSessions.audit().isEmpty());
+        Sessions.purge();
+    }
+
+    private static void checkArenaSessions() {
+        System.out.println("== D22：同图多房间 ==");
+        class Arena implements ArenaSessions.Arena {
+            String key;
+            public String getName() { return "玻璃"; }
+            public String roomKey() { return key; }
+            public void setRoomKey(String key) { this.key = key; }
+        }
+        ArenaSessions<Arena, GameSession> rooms = new ArenaSessions<>();
+        class Match extends GameSession {
+            final Arena arena;
+            Match(Arena arena) {
+                super("colorparty", arena.getName(), null, null);
+                this.arena = arena;
+                enterWaiting();
+            }
+            @Override protected void onStart() {}
+            @Override protected void onEnd(EndReason reason) { rooms.finish(arena, this); }
+        }
+        java.util.function.Supplier<Player> makePlayer = () -> {
+            UUID id = UUID.randomUUID();
+            return (Player) Proxy.newProxyInstance(SelfCheck.class.getClassLoader(), new Class<?>[]{Player.class},
+                    (proxy, method, args) -> switch (method.getName()) {
+                        case "getUniqueId" -> id;
+                        case "getName" -> "Guest";
+                        default -> throw new UnsupportedOperationException(method.getName());
+                    });
+        };
+        Player a = makePlayer.get(), b = makePlayer.get();
+        Arena first = rooms.prepare("room_a", "玻璃", Arena::new);
+        Arena second = rooms.prepare("room_b", "玻璃", Arena::new);
+        ok("准备场地不占房或登记玩家", rooms.active().isEmpty() && !rooms.hasPlayers());
+        ok("不同玩家可在同图两房各自开局", rooms.join(a, first, () -> new Match(first))
+                && rooms.join(b, second, () -> new Match(second)) && rooms.active().size() == 2);
+        bad("已有归属的玩家不能再加入第二间", rooms.join(a, second, () -> new Match(second)));
+        ok("场名有歧义时不选房间", rooms.find("玻璃") == null);
+        RoomContext.pushRoom("room_b");
+        try {
+            ok("控制台只匹配当前房间和指定场名", rooms.find("玻璃") == second && rooms.find("其他") == null);
+        } finally {
+            RoomContext.popRoom();
+        }
+        GameSession ended = rooms.session(first);
+        ended.end(EndReason.ADMIN_STOP);
+        ok("删房不影响其他房间与成员", rooms.ofPlayer(a.getUniqueId()) == null
+                && rooms.ofPlayer(b.getUniqueId()) == second && rooms.find("玻璃") == second);
+        Arena replacement = rooms.prepare("room_a", "玻璃", Arena::new);
+        ok("同名重建不复用已结束的场地", replacement != first && rooms.join(a, replacement, () -> new Match(replacement)));
+        ok("旧回调不能结束或清除同名新房", !rooms.finish(first, ended) && !rooms.detach(a.getUniqueId(), first)
+                && rooms.session(first) == null && rooms.session(replacement).has(a.getUniqueId()));
+        rooms.shutdown();
+        ok("关服后释放每个场地和会话", !rooms.hasPlayers() && rooms.active().isEmpty() && PlayerSessions.size() == 0);
+        Sessions.purge();
+    }
+
+    private static void checkPlayerStats() throws IOException {
+        System.out.println("== R2：玩家记录保护 ==");
+        // 只允许使用全新工作目录。误在服务器根目录执行时，遇到现有 plugins 立即中止。
+        Files.createDirectory(Path.of("plugins"));
+        Path path = PlayerStats.file().toPath();
+        YamlConfiguration first = new YamlConfiguration();
+        first.set("wins.alpha", 3);
+        PlayerStats.save("a", first);
+        YamlConfiguration second = new YamlConfiguration();
+        second.set("wins.beta", 7);
+        PlayerStats.save("b", second);
+        first.set("wins.alpha", 4);
+        PlayerStats.save("a", first);
+        ok("交错保存只替换自己的记录", PlayerStats.load("a", null).getInt("wins.alpha") == 4
+                && PlayerStats.load("b", null).getInt("wins.beta") == 7);
+        for (String invalid : List.of("games: [bad", "games: 7", "games: {a: 7}")) {
+            Files.writeString(path, invalid);
+            boolean rejected = false;
+            try {
+                PlayerStats.save("a", first);
+            } catch (IOException expected) {
+                rejected = true;
+            }
+            ok("拒绝覆盖损坏的记录 " + invalid, rejected && Files.readString(path).equals(invalid));
+        }
+    }
+
+    private static void checkCombatRules() {
+        System.out.println("== 游戏、地图和单房战斗规则 ==");
+        var legacy = CombatRule.LEGACY_1_8;
+        GameMap normal = new GameMap("practice", "A", List.of(), null, Map.of("mode", "duo"));
+        GameMap game = new GameMap("bridge", "B", List.of(), null);
+        CombatRules.setDefaults(Map.of("bridge", "legacy-1.8"));
+        try {
+            ok("未声明的游戏沿用原生战斗", normal.combatRule() == CombatRule.DEFAULT);
+            ok("游戏可声明旧版战斗", game.combatRule() == legacy);
+            GameMap map = game.withCombatRule(CombatRule.DEFAULT);
+            GameMap room = map.withCombatRule(legacy);
+            ok("地图显式选择原生规则，不修改游戏默认值", map.combatRule() == CombatRule.DEFAULT
+                    && game.combatRule() == legacy);
+            ok("单房覆盖不修改地图，其他策略保留", room.combatRule() == legacy
+                    && normal.withCombatRule(legacy).policy("mode", "").equals("duo"));
+            var wrapped = GameMaps.wrapAsParty(game);
+            ok("子游戏打包成单局派对时保留规则", wrapped.combatRule() == legacy);
+            ok("指定子游戏的键独立于地图显示名", game.game().equals(wrapped.policy("single-game", ""))
+                    && "single".equals(wrapped.policy("flow", "")) && !game.policy().containsKey("single-game"));
+            ok("未加载战斗插件时仅原生规则可用", CombatRules.available(CombatRule.DEFAULT)
+                    && !CombatRules.available(legacy));
+            boolean rejected = false;
+            try {
+                CombatRule.parse("legcy-1.8");
+            } catch (IllegalArgumentException expected) {
+                rejected = true;
+            }
+            ok("拼写错误不能悄悄切换到其他规则", rejected);
+            CombatRules.setDefaults(Map.of());
+            ok("重载清除旧声明，不改变已覆盖的请求", game.combatRule() == CombatRule.DEFAULT
+                    && room.combatRule() == legacy);
+        } finally {
+            CombatRules.setDefaults(Map.of());
+        }
+    }
+
+    private static void checkResources(Path plugins) throws IOException {
+        var options = new org.yaml.snakeyaml.LoaderOptions();
+        options.setAllowDuplicateKeys(false);
+        var yaml = new org.yaml.snakeyaml.Yaml(options);
+        int count = 0;
+        try (var paths = Files.list(plugins)) {
+            for (Path module : paths.toList()) {
+                Path resources = module.resolve("src/main/resources");
+                if (!Files.isDirectory(resources)) continue;
+                try (var files = Files.newDirectoryStream(resources, "*.yml")) {
+                    for (Path file : files) {
+                        try {
+                            yaml.load(Files.readString(file));
+                        } catch (org.yaml.snakeyaml.error.YAMLException ex) {
+                            throw new IOException("配置有重复键或无法解析 " + file, ex);
+                        }
+                        count++;
+                    }
+                }
+            }
+        }
+        ok("检查 " + count + " 份默认配置，不允许重复键静默覆盖", count > 0);
+    }
 
     private static void checkTransitionTable() {
         // 合法的五级链路
@@ -108,6 +370,28 @@ public final class SelfCheck {
 
     private static void checkRoomContext() {
         ok("初始无上下文", RoomContext.currentRoomId() == null);
+        try {
+            var constructor = RoomManager.Room.class.getDeclaredConstructor(String.class, WorldTemplate.class);
+            constructor.setAccessible(true);
+            var first = constructor.newInstance("room_a", null);
+            var second = constructor.newInstance("room_b", null);
+            RoomContext.bind("duel", first);
+            RoomContext.bind("duel", second);
+            ok("双房无上下文不猜最后一个房间", RoomContext.roomOf("duel") == null);
+            RoomContext.pushRoom("room_a");
+            ok("上下文 A 在 B 进人后仍解析到 A", RoomContext.roomOf("duel") == first);
+            RoomContext.pushRoom("room_b");
+            ok("嵌套上下文 B 独立", RoomContext.roomOf("duel") == second);
+            RoomContext.unbind("room_b");
+            ok("已删除的上下文不会回退到另一个活动房间", RoomContext.roomOf("duel") == null);
+            RoomContext.popRoom();
+            RoomContext.popRoom();
+            ok("删除 B 后无上下文可以回退唯一房 A", RoomContext.roomOf("duel") == first);
+        } catch (ReflectiveOperationException ex) {
+            throw new AssertionError("无法构造离线房间", ex);
+        } finally {
+            RoomContext.clear();
+        }
 
         RoomContext.pushRoom("room_a");
         ok("push 后可读", "room_a".equals(RoomContext.currentRoomId()));
@@ -233,6 +517,13 @@ public final class SelfCheck {
         ok("describe(未声明)", com.hub.api.Contract.describe(-1).contains("未声明"));
         ok("describe(不一致) 带期望值",
                 com.hub.api.Contract.describe(com.hub.api.Contract.VERSION + 7).contains("不一致"));
+        Map<String, Integer> declared = new java.util.HashMap<>(Map.of("duel", Contract.VERSION, "tntbattle", 7));
+        Contract.setDeclarations(declared);
+        declared.clear();
+        ok("目录查询复用注册表已解析的契约快照", Contract.declaredByKey("Duel") == Contract.VERSION
+                && Contract.declaredByKey("tntbattle") == 7 && Contract.declaredByKey(null) == -1);
+        Contract.setDeclarations(Map.of());
+        ok("重扫后旧契约声明不残留", Contract.declaredByKey("duel") == -1);
     }
 
     // ---------- MCA 负坐标 floorDiv 换算与文件名解析 ----------
@@ -654,6 +945,37 @@ public final class SelfCheck {
         RoomCreateMetrics.reset();
         TickWatchdog.reset();
         ok("reset 清空后 count=0", RoomCreateMetrics.summarize().count() == 0);
+    }
+
+    private static void checkTickWatchdogStartup() {
+        TickWatchdog.reset();
+        long errors = Failures.total();
+        long base = System.nanoTime();
+        long ms = 1_000_000L;
+        try {
+            var tick = TickWatchdog.class.getDeclaredMethod("tick", long.class);
+            tick.setAccessible(true);
+            tick.invoke(null, base);
+            ok("首次调度不把插件初始化时间计为慢 tick",
+                    TickWatchdog.maxTickMs(base - 3000 * ms, base) == 0
+                            && TickWatchdog.totalStalls() == 0 && Failures.total() == errors);
+            tick.invoke(null, base + 50 * ms);
+            tick.invoke(null, base + 400 * ms);
+            ok("正常 tick 后的真实 350ms 卡顿仍登记并可查",
+                    TickWatchdog.totalStalls() == 1 && TickWatchdog.worstMs() == 350
+                            && TickWatchdog.maxTickMs(base, base + 400 * ms) == 350
+                            && Failures.total() == errors + 1);
+            TickWatchdog.stop();
+            tick.invoke(null, base + 1100 * ms);
+            ok("看门狗重启后首条采样与旧序列隔离",
+                    TickWatchdog.totalStalls() == 1 && TickWatchdog.worstMs() == 350);
+        } catch (ReflectiveOperationException ex) {
+            throw new AssertionError("无法模拟主线程调度", ex);
+        } finally {
+            TickWatchdog.stop();
+            TickWatchdog.reset();
+            Failures.clear();
+        }
     }
 
     // ---------- TickWatchdog 环形缓冲 maxTickMs ----------

@@ -90,7 +90,15 @@ public final class GameMaps {
                         policy.put(pk, String.valueOf(polSec.get(pk)));
                     }
                 }
-                byName.put(mapName, new GameMap(game, mapName, plans, entry, policy));
+                if (policy.containsKey("combat")) {
+                    try {
+                        com.hub.api.CombatRule.parse(policy.get("combat"));
+                    } catch (IllegalArgumentException ex) {
+                        com.hub.diagnostics.Failures.recordAndWarn("GameMaps.战斗规则/" + game + "/" + mapName, ex);
+                        continue;
+                    }
+                }
+                byName.put(mapName, new GameMap(game, mapName, plans, entry, Map.copyOf(policy)));
             }
             if (!byName.isEmpty()) {
                 BY_GAME.put(game, byName);
@@ -155,7 +163,9 @@ public final class GameMaps {
             }
         }
         Map<String, String> policy = new LinkedHashMap<>(src.policy());
+        policy.put("combat", src.combatRule().id());
         policy.put("flow", "single");
+        policy.put("single-game", src.game());
         return new GameMap("arcadeparty", src.game() + ":" + src.name(), worlds, entry, policy);
     }
 

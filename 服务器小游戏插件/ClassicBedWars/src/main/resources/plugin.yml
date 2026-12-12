@@ -1,0 +1,28 @@
+name: ClassicBedWars
+version: '0.1.0'
+main: com.classicbedwars.ClassicBedWarsPlugin
+api-version: '1.21'
+description: 传统起床战争，原 1.8 PvP 服的单挑、双人和四人场地
+depend: [MiniGameLib, HubCore]
+softdepend: [MiniGameCombat]
+
+minigame-game: true
+minigame:
+  contract: 1
+  combat: legacy-1.8
+  key: classicbedwars
+  name: 传统起床战争
+  icon: RED_BED
+  color: 'c'
+
+commands:
+  classicbedwars:
+    description: 传统起床战争、组队、战绩与重连
+    aliases: [bw, bedwars, cbw]
+  shout:
+    description: 向本场传统起床战争的所有队伍发言
+  rejoin:
+    description: 回到最近掉线的传统起床战争房间
+permissions:
+  classicbedwars.admin:
+    default: op

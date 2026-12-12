@@ -6,7 +6,7 @@
 
     <groupId>com.archery</groupId>
     <artifactId>archery-master</artifactId>
-    <version>1.2.0</version>
+    <version>1.2.1</version>
     <packaging>jar</packaging>
 
     <name>ArcheryMaster</name>
@@ -34,7 +34,7 @@
         <dependency>
             <groupId>com.hub</groupId>
             <artifactId>minigame-lib</artifactId>
-            <version>1.47.1</version>
+            <version>1.48.0</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>

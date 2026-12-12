@@ -1,7 +1,9 @@
 package com.hub.data;
 
+import com.hub.diagnostics.Failures;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.InvalidConfigurationException;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.plugin.Plugin;
 
@@ -60,13 +62,11 @@ public final class PlayerStats {
     /** server/plugins/MiniGameLib/players.yml */
     public static File file() {
         File dir = null;
-        try {
+        if (Bukkit.getServer() != null) {
             Plugin lib = Bukkit.getPluginManager().getPlugin("MiniGameLib");
             if (lib != null) {
                 dir = lib.getDataFolder();
             }
-        } catch (Throwable ignored) {
-            // 没有跑在服务端里（离线自检 / 单元测试）：退回工作目录
         }
         if (dir == null) {
             dir = new File("plugins", "MiniGameLib");
@@ -81,9 +81,15 @@ public final class PlayerStats {
      * @param legacyFile 老 data.yml；仅在自己那块还不存在时用来做一次性迁移，可为 null
      * @return 该插件的独立视图（改它不影响别的插件；落盘请调 {@link #save}）
      */
-    public static YamlConfiguration load(String namespace, File legacyFile) {
+    public static synchronized YamlConfiguration load(String namespace, File legacyFile) {
         YamlConfiguration view = new YamlConfiguration();
-        YamlConfiguration root = readRoot();
+        YamlConfiguration root;
+        try {
+            root = readRoot();
+        } catch (IOException ex) {
+            Failures.recordAndWarn("PlayerStats.加载/" + namespace, ex);
+            throw new IllegalStateException("玩家记录无法读取，已停止迁移和加载 " + namespace, ex);
+        }
 
         ConfigurationSection sec = root.getConfigurationSection(ROOT + namespace);
         if (sec != null) {
@@ -92,7 +98,13 @@ public final class PlayerStats {
         }
 
         if (legacyFile != null && legacyFile.isFile()) {
-            YamlConfiguration old = YamlConfiguration.loadConfiguration(legacyFile);
+            YamlConfiguration old;
+            try {
+                old = readYaml(legacyFile);
+            } catch (IOException ex) {
+                Failures.recordAndWarn("PlayerStats.读取旧记录/" + namespace, ex);
+                throw new IllegalStateException("旧记录无法读取，已停止迁移 " + namespace, ex);
+            }
             if (!old.getKeys(false).isEmpty()) {
                 copy(old, view);
                 try {
@@ -102,7 +114,7 @@ public final class PlayerStats {
                     log("已迁移 " + legacyFile.getName() + " -> " + FILE_NAME + " [" + namespace + "]："
                             + old.getValues(true).size() + " 条记录（旧文件保留，之后不再读取）");
                 } catch (IOException ex) {
-                    log("迁移 " + legacyFile.getName() + " 失败（本次仍读到旧数据，稍后保存会再写一次）：" + ex.getMessage());
+                    Failures.recordAndWarn("PlayerStats.迁移/" + namespace, ex);
                 }
             }
         }
@@ -114,7 +126,7 @@ public final class PlayerStats {
      *
      * @throws IOException 写盘失败时抛出，调用方照旧 catch 打警告即可
      */
-    public static void save(String namespace, ConfigurationSection view) throws IOException {
+    public static synchronized void save(String namespace, ConfigurationSection view) throws IOException {
         YamlConfiguration root = readRoot();
         root.set(ROOT + namespace, null);
         ConfigurationSection target = root.createSection(ROOT + namespace);
@@ -126,7 +138,13 @@ public final class PlayerStats {
     /** 每个命名空间的玩家数（按 UUID 去重），用于启动日志 / 排障。 */
     public static Map<String, Integer> playerCounts() {
         Map<String, Integer> out = new LinkedHashMap<>();
-        YamlConfiguration root = readRoot();
+        YamlConfiguration root;
+        try {
+            root = readRoot();
+        } catch (IOException ex) {
+            Failures.recordAndWarn("PlayerStats.统计", ex);
+            return out;
+        }
         ConfigurationSection games = root.getConfigurationSection("games");
         if (games == null) {
             return out;
@@ -167,11 +185,31 @@ public final class PlayerStats {
 
     // ---------- 内部 ----------
 
-    private static YamlConfiguration readRoot() {
+    // loadConfiguration(File) 遇到 YAML 解析错误会打印日志后返回空配置，继续保存会覆盖全服战绩。
+    private static YamlConfiguration readYaml(File file) throws IOException {
+        YamlConfiguration config = new YamlConfiguration();
+        try {
+            config.load(file);
+        } catch (InvalidConfigurationException ex) {
+            throw new IOException("无法解析 " + file, ex);
+        }
+        return config;
+    }
+
+    private static YamlConfiguration readRoot() throws IOException {
         File f = file();
-        YamlConfiguration root = (f.isFile())
-                ? YamlConfiguration.loadConfiguration(f)
-                : new YamlConfiguration();
+        YamlConfiguration root = Files.notExists(f.toPath()) ? new YamlConfiguration() : readYaml(f);
+        if (root.contains("games") && !root.isConfigurationSection("games")) {
+            throw new IOException("玩家记录 games 不是配置段，拒绝覆盖 " + f);
+        }
+        ConfigurationSection games = root.getConfigurationSection("games");
+        if (games != null) {
+            for (String key : games.getKeys(false)) {
+                if (!games.isConfigurationSection(key)) {
+                    throw new IOException("玩家记录 games." + key + " 不是配置段，拒绝覆盖 " + f);
+                }
+            }
+        }
         root.options().setHeader(java.util.List.of(
                 "服务器唯一的玩家记录文件（战绩 / 击杀 / 玩家名）—— 由 MiniGameLib 统一读写。",
                 "备份或换服：保存/还原这一个文件即可（仓库根目录 players-backup.ps1）。",
@@ -203,9 +241,9 @@ public final class PlayerStats {
     }
 
     private static void log(String msg) {
-        try {
+        if (Bukkit.getServer() != null) {
             Bukkit.getLogger().info("[MiniGameLib] " + msg);
-        } catch (Throwable ignored) {
+        } else {
             // 离线自检（没有服务端实例）时退回标准输出
             System.out.println("[MiniGameLib] " + msg);
         }

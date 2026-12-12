@@ -9,6 +9,8 @@
   * 按真实协议登录（离线模式，无加密），停在某个点不动；
   * 应答 keep-alive / ping（不然 30 秒被踢）；
   * 按时间表发聊天命令、选择快捷栏格子或重连（如 `arcade join;12:@slot=9;5:@reconnect`）。
+  * 可按脚本发送场景加载完成通知（@loaded），向同组假玩家发送近战请求（@hit=名字），
+    并记录自己收到的速度、血量与冷却（@combat）。示例见 tools/smoke-knockback.sh。
 
 协议号/包 ID 不是猜的：从 `server.jar` 里 `net/minecraft/network/protocol/**` 的
 `*Protocols.class` 按注册顺序读出来（见 AGENTS.md 硬规则第 6 条"机制不确定就读字节码"）。
@@ -100,19 +102,25 @@ SB_CFG_SELECT_KNOWN_PACKS = 0x07
 SB_CFG_ACCEPT_CODE_OF_CONDUCT = 0x09
 
 # 游戏阶段 服务端 → 客户端
+CB_PLAY_COOLDOWN = 0x16
 CB_PLAY_DISCONNECT = 0x20
 CB_PLAY_KEEPALIVE = 0x2C
+CB_PLAY_LOGIN = 0x31
 CB_PLAY_OPEN_SCREEN = 0x3B
 CB_PLAY_PING = 0x3D
 CB_PLAY_PLAYER_POSITION = 0x48
+CB_PLAY_ENTITY_MOTION = 0x65
+CB_PLAY_HEALTH = 0x68
 CB_PLAY_START_CONFIGURATION = 0x76
 # 游戏阶段 客户端 → 服务端
 SB_PLAY_ACCEPT_TELEPORTATION = 0x00
+SB_PLAY_ATTACK = 0x01
 SB_PLAY_CHAT_COMMAND = 0x07
 SB_PLAY_CONFIG_ACK = 0x10
 SB_PLAY_KEEPALIVE = 0x1C
 SB_PLAY_MOVE_PLAYER_POS = 0x1E
 SB_PLAY_PLAYER_ACTION = 0x29
+SB_PLAY_PLAYER_LOADED = 0x2C
 SB_PLAY_PONG = 0x2D
 SB_PLAY_SET_CARRIED_ITEM = 0x35
 SB_PLAY_USE_ITEM_ON = 0x42
@@ -175,6 +183,21 @@ def write_string(text):
 def read_string(buf, pos=0):
     length, pos = read_varint(buf, pos)
     return buf[pos:pos + length].decode("utf-8", "replace"), pos + length
+
+
+def read_motion(buf, pos):
+    """26.2 LpVec3。低 3 位为缩放与续位标记，后面是三个 15 位分量。"""
+    if buf[pos] == 0:
+        return 0.0, 0.0, 0.0
+    low, = struct.unpack_from("<H", buf, pos)
+    high, = struct.unpack_from(">I", buf, pos + 2)
+    bits = low | (high << 16)
+    scale = bits & 3
+    if bits & 4:
+        extra, _ = read_varint(buf, pos + 6)
+        scale |= extra << 2
+    return tuple((min((bits >> shift) & 0x7fff, 32766) / 16383 - 1) * scale
+                 for shift in (3, 18, 33))
 
 
 def reason_text(payload, pos=0):
@@ -319,6 +342,8 @@ class Bot:
         self.last_rx = 0.0
         self.login_started = 0.0
         self.action_sequence = 0
+        self.entity_id = None
+        self.watch_combat = False
 
     # ---- 连接 ----
     def open(self):
@@ -334,6 +359,7 @@ class Bot:
         log(f"[{self.name}] 已连接 {self.args.host}:{self.args.port}")
 
     def close(self):
+        self.entity_id = None
         if self.conn is not None:
             self.conn.close()
 
@@ -418,7 +444,21 @@ class Bot:
             raise Retryable(f"被踢（配置阶段）：{reason_text(payload)}")
 
     def _on_play(self, pid, payload):
-        if pid == CB_PLAY_KEEPALIVE:
+        if pid == CB_PLAY_LOGIN:
+            self.entity_id, = struct.unpack_from(">i", payload)
+        elif self.watch_combat and pid == CB_PLAY_HEALTH:
+            health, = struct.unpack_from(">f", payload)
+            log(f"[{self.name}] health {health:.3f}")
+        elif self.watch_combat and pid == CB_PLAY_COOLDOWN:
+            group, pos = read_string(payload)
+            ticks, _ = read_varint(payload, pos)
+            log(f"[{self.name}] cooldown {group} {ticks}")
+        elif self.watch_combat and pid == CB_PLAY_ENTITY_MOTION:
+            entity_id, pos = read_varint(payload)
+            if entity_id == self.entity_id:
+                x, y, z = read_motion(payload, pos)
+                log(f"[{self.name}] motion {x:.3f} {y:.3f} {z:.3f}")
+        elif pid == CB_PLAY_KEEPALIVE:
             self.conn.send(SB_PLAY_KEEPALIVE, payload[:8])
         elif pid == CB_PLAY_PING:
             self.conn.send(SB_PLAY_PONG, payload[:4])
@@ -487,14 +527,15 @@ class Gate:
 
     def __init__(self, names):
         self.total = len(names)
-        self.present = set()
+        self.present = {}
         self.opened_at = None
         self.announced = False
         self._lock = threading.Lock()
 
-    def arrive(self, name):
+    def arrive(self, bot):
+        name = bot.name
         with self._lock:
-            self.present.add(name)
+            self.present[name] = bot
             count = len(self.present)
             if self.opened_at is None and count >= self.total:
                 self.opened_at = time.monotonic()
@@ -509,7 +550,12 @@ class Gate:
 
     def leave(self, name):
         with self._lock:
-            self.present.discard(name)
+            self.present.pop(name, None)
+
+    def entity_id(self, name):
+        with self._lock:
+            peer = self.present.get(name)
+            return peer.entity_id if peer else None
 
     def is_open(self):
         with self._lock:
@@ -522,7 +568,7 @@ class Gate:
 
 # ---------------- 主循环 ----------------
 
-def run_schedule(args, bot, t0, actions):
+def run_schedule(args, bot, t0, actions, gate=None):
     """按 t0 起算的时间表发命令，期间一直读包（应答心跳）。"""
     end = t0 + (actions[-1][0] if actions else args.delay) + args.stay
     idx = 0
@@ -536,6 +582,17 @@ def run_schedule(args, bot, t0, actions):
                 bot.move(tuple(map(float, action.removeprefix("@move=").split(","))))
             elif action == "@use":
                 bot.use_item()
+            elif action == "@loaded":
+                bot.conn.send(SB_PLAY_PLAYER_LOADED)
+            elif action == "@combat":
+                bot.watch_combat = True
+            elif action.startswith("@hit="):
+                peer = action.removeprefix("@hit=")
+                target = gate.entity_id(peer) if gate else None
+                if target is None or peer == bot.name:
+                    raise Fatal(f"目标 {peer} 不是同组已登录的其他假玩家")
+                bot.conn.send(SB_PLAY_ATTACK, write_varint(target))
+                log(f"[{bot.name}] 近战命中请求 {peer}")
             elif action.startswith(("@place=", "@break=")):
                 command, _, coordinates = action.partition("=")
                 bot.use_block(tuple(map(int, coordinates.split(","))), breaking=command == "@break")
@@ -615,7 +672,7 @@ def run_one(args, name, actions, gate):
             log("== ALL READY (1/1) ==")
             break
 
-        opened = gate.arrive(name)
+        opened = gate.arrive(bot)
         if opened is not None:
             t0 = opened
             break
@@ -660,7 +717,7 @@ def run_one(args, name, actions, gate):
         break
 
     try:
-        run_schedule(args, bot, t0, actions)
+        run_schedule(args, bot, t0, actions, gate)
         log(f"[{name}] 正常退出")
         return 0 if ready else 1
     except ServerStopped as exc:

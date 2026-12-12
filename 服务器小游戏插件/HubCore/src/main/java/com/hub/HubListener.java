@@ -32,7 +32,12 @@ public class HubListener implements Listener {
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             if (p.isOnline()) {
                 plugin.getManager().sendTabLayout(p);
-                plugin.getManager().teleportToLobby(p);
+                // 已有对局可在 PlayerJoinEvent 中恢复席位。延迟的首次回城不能覆盖这次重连。
+                var id = p.getUniqueId();
+                if (com.hub.session.PlayerSessions.isInLobby(id) && !com.hub.api.HubAPI.isSpectating(id)
+                        && !RoomActions.isJoining(id) && !com.hub.gui.RoomGui.isCreating(id)) {
+                    plugin.getManager().teleportToLobby(p);
+                }
             }
         }, 1L);
     }

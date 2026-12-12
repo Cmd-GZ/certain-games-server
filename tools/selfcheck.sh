@@ -20,8 +20,9 @@ if [ ! -d "$CLASSES/com/hub" ]; then
     exit 2
 fi
 
-PAPER="$(ls "$REPO"/io/papermc/paper/paper-api/*/paper-api-*.jar 2>/dev/null | sort | tail -1)"
-if [ -z "$PAPER" ]; then
+PAPER_VERSION="$(awk '/<artifactId>paper-api<\/artifactId>/ {getline; gsub(/.*<version>|<\/version>.*/, ""); print; exit}' "$LIB/pom.xml")"
+PAPER="$REPO/io/papermc/paper/paper-api/$PAPER_VERSION/paper-api-$PAPER_VERSION.jar"
+if [ ! -f "$PAPER" ]; then
     echo "找不到 paper-api jar（$REPO/io/papermc/paper/paper-api/）" >&2
     exit 2
 fi
@@ -32,6 +33,8 @@ EXTRA="$(ls "$REPO"/net/kyori/adventure-api/*/adventure-api-*.jar \
              "$REPO"/net/kyori/adventure-text-minimessage/*/adventure-text-minimessage-*.jar \
              "$REPO"/net/kyori/adventure-key/*/adventure-key-*.jar \
              "$REPO"/net/kyori/examination-api/*/examination-api-*.jar \
+             "$REPO"/net/md-5/bungeecord-chat/*/bungeecord-chat-*.jar \
+             "$REPO"/org/yaml/snakeyaml/*/snakeyaml-*.jar \
              "$REPO"/org/jetbrains/annotations/*/annotations-*.jar \
              "$REPO"/com/google/guava/guava/*/guava-*.jar 2>/dev/null | grep -v sources | grep -v javadoc | tr '\n' ':')"
 CP="$CLASSES:$PAPER:$EXTRA"
@@ -40,16 +43,29 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 echo "== 编译自检 =="
-javac -nowarn -encoding UTF-8 -proc:none -cp "$CP" -d "$OUT" \
-    $(find "$LIB/src/test/java" -name '*.java') 2>&1 | grep -v "^注:" | head -20
-if [ ! -d "$OUT/com/hub/selfcheck" ]; then
+if ! find "$LIB/src/test/java" -name '*.java' -print0 | xargs -0 \
+     javac -nowarn -encoding UTF-8 -proc:none -cp "$CP" -d "$OUT"; then
     echo "自检编译失败" >&2
     exit 2
 fi
 
 echo "== 运行自检 =="
-java -cp "$OUT:$CP" com.hub.selfcheck.SelfCheck
+# PlayerStats 离线时固定使用工作目录下的 plugins，必须与运行服隔离。
+(cd "$OUT" && java -cp "$OUT:$CP" com.hub.selfcheck.SelfCheck --isolated "$ROOT/服务器小游戏插件")
 rc=$?
+
+echo "== 旧版战斗和传统起床 =="
+ENGINE="$ROOT/服务器小游戏插件/MiniGameCombat/src"
+BED="$ROOT/服务器小游戏插件/ClassicBedWars/src"
+if ! javac -nowarn -encoding UTF-8 -proc:none -cp "$CP" -d "$OUT" \
+    "$ENGINE/main/java/com/minigamecombat/LegacyDamage.java" \
+    "$ENGINE/test/java/com/minigamecombat/LegacyDamageCheck.java" \
+    "$BED/main/java/com/classicbedwars/Rules.java" \
+    "$BED/test/java/com/classicbedwars/RulesCheck.java"; then
+    exit 2
+fi
+java -cp "$OUT:$CP" com.minigamecombat.LegacyDamageCheck || rc=1
+java -cp "$OUT:$CP" com.classicbedwars.RulesCheck "$BED/main/resources/config.yml" || rc=1
 
 # 【I3】事件桥接体检：游戏侧 instanceof 的事件，框架必须真的派发
 # （2026-11-07 那批"机制莫名其妙丢了"的根因：游戏写了处理器，框架根本没派发）

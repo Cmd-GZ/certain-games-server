@@ -511,7 +511,10 @@ public final class AnimalSlaughterManager {
         cancelTasks();
         removeMobs();
         removeDrops();
-        saveAll();
+        countdown.cancel();
+        if (ARENA.equals(roomKey)) {
+            saveAll();
+        }
     }
 
     /** 声明地盘（{@code docs/框架不变量.md} 的 I2）。 */
@@ -904,17 +907,20 @@ public final class AnimalSlaughterManager {
     private void endGame(String reason) {
         pendingEndMessage = reason;
         if (session == null || session.state().isFinal()) {
-            doEndGame();
+            doEndGame(EndReason.ROUND_END);
             return;
         }
         session.end(EndReason.ROUND_END);
     }
 
     /** 真正的收场逻辑（由 session.onEnd 回调）。文案沿用 endGame 传下来的那句。 */
-    void doEndGame() {
+    void doEndGame(EndReason endReason) {
         String reason = pendingEndMessage != null ? pendingEndMessage : "&7对局结束。";
+        boolean scored = endReason.recordsScore() && pendingEndMessage != null;
         pendingEndMessage = null;
+        countdown.cancel();
         if (state != State.RUNNING && state != State.COUNTDOWN) {
+            plugin.rooms().release(this);
             return;
         }
         cancelTasks();
@@ -923,6 +929,30 @@ public final class AnimalSlaughterManager {
         state = State.WAITING;
         secondsLeft = 0;
 
+        if (scored) {
+            award(reason);
+        }
+        clearSidebar();
+        for (UUID id : new ArrayList<>(playing)) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline()) {
+                if (scored) {
+                    Chat.title(p, "&6&l游戏结束", "&f你的得分：" + score(id), 2);
+                }
+                restorePlayer(p);
+                HubAPI.teleportToLobby(p);
+            }
+            HubAPI.clearGame(id);
+        }
+        playing.clear();
+        scores.clear();
+        kills.clear();
+        updateCountdown();
+        reportArena();
+        plugin.rooms().release(this);
+    }
+
+    private void award(String reason) {
         broadcast("&6&l========== 游戏结束 ==========");
         if (reason != null && !reason.isBlank()) {
             broadcast(reason);
@@ -956,22 +986,6 @@ public final class AnimalSlaughterManager {
             broadcast("&7本局无人得分。");
         }
         broadcast("&6===============================");
-
-        clearSidebar();
-        for (UUID id : new ArrayList<>(playing)) {
-            Player p = Bukkit.getPlayer(id);
-            if (p != null && p.isOnline()) {
-                Chat.title(p, "&6&l游戏结束", "&f你的得分：" + score(id), 2);
-                restorePlayer(p);
-                HubAPI.teleportToLobby(p);
-            }
-            HubAPI.clearGame(id);
-        }
-        playing.clear();
-        scores.clear();
-        kills.clear();
-        updateCountdown();
-        reportArena();
     }
 
     // ---------- 每局循环 ----------

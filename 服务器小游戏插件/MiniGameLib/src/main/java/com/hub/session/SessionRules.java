@@ -34,6 +34,9 @@ package com.hub.session;
  */
 public final class SessionRules {
 
+    /** 由游戏声明及建房快照确定，游戏自身不可在对局中更改。 */
+    com.hub.api.CombatRule combat = com.hub.api.CombatRule.DEFAULT;
+
     /** 局内不掉饥饿（默认开：与重构前 25 处逐字重复的处理器保持一致）。 */
     private boolean noHunger = true;
 
@@ -62,6 +65,7 @@ public final class SessionRules {
 
     /** 一行摘要：启动审计 / {@code /hub doctor} 里看得见"这局到底开没开规则"。 */
     public String describe() {
-        return "不掉饥饿=" + (noHunger ? "开" : "关") + " 不掉落=" + (noItemDrop ? "开" : "关");
+        return "不掉饥饿=" + (noHunger ? "开" : "关") + " 不掉落=" + (noItemDrop ? "开" : "关")
+                + " 战斗=" + combat.id();
     }
 }

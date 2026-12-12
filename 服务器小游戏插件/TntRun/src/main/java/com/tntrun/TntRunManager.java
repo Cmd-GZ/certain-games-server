@@ -1,6 +1,9 @@
 package com.tntrun;
 
 import com.hub.session.EndReason;
+import com.hub.room.ArenaSessions;
+import com.hub.room.RoomContext;
+import com.hub.room.RoomManager;
 
 import com.hub.api.GameState;
 import com.hub.data.PlayerStats;
@@ -49,84 +52,8 @@ public class TntRunManager {
     private final TntRunPlugin plugin;
     private final LiveSidebar liveSidebar;
     private final Map<String, TntRunArena> arenas = new LinkedHashMap<>();
+    private final ArenaSessions<TntRunArena, TntRunSession> matches = new ArenaSessions<>();
 
-    /**
-     * 每个场地一个会话（多场地游戏：不同场地可以同时各开一局）。
-     *
-     * <p>会话是**一次性**的：end() 之后必须换新的，所以取值时用 ensureSession 保证可用。
-     */
-    private final Map<String, TntRunSession> sessions = new LinkedHashMap<>();
-
-    /** 玩家 → 房间键；房间键 → 场地名；每房间一份运行时场地实例（D22）。 */
-    private final java.util.Map<UUID, String> playerKey = new LinkedHashMap<>();
-    private final java.util.Map<String, String> keyArena = new LinkedHashMap<>();
-    private final Map<String, TntRunArena> liveArenas = new LinkedHashMap<>();
-
-    public String keyOf(UUID id) {
-        String k = playerKey.get(id);
-        if (k != null) {
-            return k;
-        }
-        String name = playerArena.get(id);
-        return name == null ? null : name;
-    }
-
-    public String arenaNameOfKey(String key) {
-        return keyArena.getOrDefault(key, key);
-    }
-
-    /** 该房间的运行时场地实例；首次使用时从配置模板克隆（坐标 + 共享快照，本局状态全新）。 */
-    public TntRunArena liveArena(String key) {
- if (key == null) {
-     // **静默 null 是最难查的 bug**：join() 里 key 还没算出来就调 liveArena
-     // 会得到 null → 上层"场不存在"→ 命令返回 true、控制台无日志。
-     throw new IllegalStateException("TntRun: liveArena(null) —— 调用点没有先算房间键");
- }
-        TntRunArena live = liveArenas.get(key);
-        if (live != null) {
-            return live;
-        }
-        TntRunArena tpl = arenas.get(arenaNameOfKey(key));
-        if (tpl == null) {
-            return null;
-        }
-        TntRunArena copy = tpl.copyConfig();
-        copy.setRoomKey(key);
-        liveArenas.put(key, copy);
-        return copy;
-    }
-
-    /** 只按场地名找（无玩家上下文的只读路径；多房间时是模糊的）。 */
-    /** 控制台开局用：房间上下文优先，其次按场地名找活实例（多房间时不要用 arenas 模板）。 */
-    private TntRunArena liveArenaInRoom(String arenaName) {
-        String ctx = com.hub.room.RoomContext.currentRoomId();
-        if (ctx != null) {
-            TntRunArena live = liveArenas.get(ctx);
-            if (live != null) {
-                return live;
-            }
-        }
-        return arenaByName(arenaName);
-    }
-
-    private TntRunArena arenaByName(String arenaName) {
-        for (TntRunArena live : liveArenas.values()) {
-            if (arenaName.equals(live.getName())) {
-                return live;
-            }
-        }
-        return arenas.get(arenaName);
-    }
-
-    private TntRunSession ensureSession(String key) {
-        TntRunSession s = sessions.get(key);
-        if (s == null || s.state().isFinal()) {
-            s = new TntRunSession(this, arenaNameOfKey(key));
-            sessions.put(key, s);
-        }
-        return s;
-    }
-    private final Map<UUID, String> playerArena = new LinkedHashMap<>();
     /** 每个场一个等待倒计时实例（公共库 com.hub.util.WaitCountdown）。 */
     private final Map<String, WaitCountdown> waits = new LinkedHashMap<>();
     /** 防蹲人定时检测任务（站着不动也会触发踩雪）。 */
@@ -154,7 +81,7 @@ public class TntRunManager {
 
     /** 有没有玩家在场（等待室也算）—— /tr reload 的判定。 */
     public boolean hasPlayers() {
-        return !playerArena.isEmpty();
+        return matches.hasPlayers();
     }
 
     /** reload：重读 config.yml 的数值项；场地 / 告示牌等结构仍以启动时载入的为准。 */
@@ -225,7 +152,7 @@ public class TntRunManager {
     private void startCampTask() {
         int ticks = Math.max(1, plugin.getConfig().getInt("camp-check-ticks", 20));
         campTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            for (TntRunArena a : arenas.values()) {
+            for (TntRunArena a : matches.active()) {
                 if (a.getState() != TntRunArena.State.RUNNING) {
                     continue;
                 }
@@ -239,19 +166,22 @@ public class TntRunManager {
                         checkFade(p, a);
                     }
                 }
-                updateLiveBoard(a);
+                if (a.getState() == TntRunArena.State.RUNNING && matches.session(a) != null) {
+                    updateLiveBoard(a);
+                }
             }
         }, ticks, ticks);
     }
 
     /** 停止定时检测并还原所有场地地板（插件卸载时调用）。 */
     public void shutdown() {
-        liveSidebar.hideAll();
+        matches.shutdown();
+        if (startCountdown != null) startCountdown.cancelAll();
+        liveSidebar.dispose();
         if (campTask != null) {
             campTask.cancel();
             campTask = null;
         }
-        restoreAllBlocks();
         setup.exitAll(); // 兜底：还在配置模式的玩家恢复背包（公共库关服时也会统一还原）
     }
 
@@ -275,8 +205,8 @@ public class TntRunManager {
                         Block b = w.getBlockAt(Integer.parseInt(parts[0]),
                                 Integer.parseInt(parts[1]), Integer.parseInt(parts[2]));
                         b.setType(e.getValue());
-                    } catch (NumberFormatException ignored) {
-                        // 脏数据：跳过这一格
+                    } catch (NumberFormatException ex) {
+                        com.hub.diagnostics.Failures.recordAndWarn("TntRun.恢复雪块/" + e.getKey(), ex);
                     }
                 }
             }
@@ -326,16 +256,6 @@ public class TntRunManager {
     }
 
     /**
-     * 关服兜底：所有场地踩掉的方块全部还原。
-     * broken 只存在内存里，不还原就会在世界里留下永久空洞。
-     */
-    public void restoreAllBlocks() {
-        for (TntRunArena a : arenas.values()) {
-            restoreBlocks(a);
-        }
-    }
-
-    /**
      * 声明地盘（{@code docs/框架不变量.md} 的 I2）：把每个场地的边界报给框架。
      * 只在内存里读字段，不碰配置；还没建场的场地会被 {@code Regions} 静默跳过。
      */
@@ -346,15 +266,9 @@ public class TntRunManager {
     }
 
     public void saveAll() {
-                    // **未就绪的场地跳过回写**：世界缺失/没加载成功时，内存里的坐标是空的，
-            // 写回去等于把磁盘上的场地坐标抹掉（真实事故：删了 world_tr 后 TntRun 的场地被清空）。
-            // 房间只替换"世界"，坐标仍以这里为准，所以绝不能丢。
-publishRegions();   // 场地可能刚被改过，重新声明（I2）
-        // R2 单一写者（docs/框架不变量.md）：先把磁盘上的当前值读进内存，再只重写自己负责的段。
-        // 否则关服时（onDisable -> saveAll -> saveConfig）会用内存里的旧值整份覆盖 config.yml：
-        // 线上手改了别的键，传上去又被旧值写回去，表现为"改了配置没生效"（和 BuildRun 同一个坑）。
         plugin.reloadConfig();
-
+        publishRegions();
+        // 不回写未就绪的场地，避免世界尚未加载时丢失磁盘上的坐标。
         ConfigurationSection sec = com.hub.world.Worlds.getOrCreate(plugin.getConfig(), "arenas");
         for (Map.Entry<String, TntRunArena> e : arenas.entrySet()) {
             if (!e.getValue().isReady()) {
@@ -405,7 +319,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (a == null) {
             return false;
         }
-        if (a.getState() != TntRunArena.State.WAITING || !a.getPlayers().isEmpty() || !a.getEliminated().isEmpty()) {
+        if (matches.inUse(name)) {
             return false;
         }
         arenas.remove(name);
@@ -429,7 +343,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             return false;
         }
         TntRunArena a = arenas.get(oldName);
-        if (a == null || a.getState() == TntRunArena.State.RUNNING) {
+        if (a == null || matches.inUse(oldName)) {
             return false;
         }
         arenas.remove(oldName);
@@ -444,11 +358,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             }
         }
         // 玩家 / 配置模式 / 待绑定告示牌引用同步
-        for (Map.Entry<UUID, String> e : playerArena.entrySet()) {
-            if (e.getValue().equals(oldName)) {
-                e.setValue(newName);
-            }
-        }
         // 配置模式：公共库内部按玩家记录场名，没有改名接口 → 退场再进场（背包快照内容不变，工具重新发放）
         for (Player editing : Bukkit.getOnlinePlayers()) {
             if (oldName.equals(setup.editingArena(editing))) {
@@ -462,10 +371,6 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             }
         }
         // 倒计时实例按新名重挂（实例内闭包持有的是同一个 arena 对象，getName() 已返回新名）
-        WaitCountdown wc = waits.remove(oldName);
-        if (wc != null) {
-            waits.put(newName, wc);
-        }
         // 加入告示牌：重挂并刷新文字
         List<Location> locs = joinSigns.remove(oldName);
         if (locs != null) {
@@ -501,35 +406,42 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     }
 
     public String arenaOf(UUID id) {
-        return playerArena.get(id);
+        TntRunArena arena = matches.ofPlayer(id);
+        return arena == null ? null : arena.getName();
     }
 
     // ---------- 会话 ----------
 
     public boolean join(Player p, String arenaName) {
-        TntRunArena a = arenas.get(arenaName);   // 模板：坐标来自配置（别用 liveArena(keyOf(p))，那时还没有键）
-        if (a == null) {
+        TntRunArena template = arenas.get(arenaName);
+        if (template == null) {
             msg(p, "&c场 &e" + arenaName + "&c 不存在。");
             return false;
         }
         UUID id = p.getUniqueId();
-        if (playerArena.containsKey(id)) {
+        if (matches.ofPlayer(id) != null) {
             msg(p, "&c你已在其他场。");
             return false;
         }
-        // D22：键 = 房间 id（有房间时）；本局状态落在"本房间的"运行时场地实例上
-        String key = com.hub.room.RoomContext.roomKeyFor(p, GAME, arenaName);
-        keyArena.put(key, arenaName);
-        TntRunArena live = liveArena(key);
-        if (live != null) {
-            a = live;
-        }
-        if (a.getState() == TntRunArena.State.RUNNING) {
-            msg(p, "&c该场正在游戏中。");
+        String key = RoomContext.roomKeyFor(p, "tntrun", arenaName);
+        TntRunArena a = matches.prepare(key, arenaName, () -> {
+            if (RoomManager.room(key) == null) {
+                return template.copyConfig();
+            }
+            ConfigurationSection sec = plugin.getConfig().getConfigurationSection("arenas." + arenaName);
+            if (sec == null) {
+                return null;
+            }
+            TntRunArena copy = TntRunArena.load(arenaName, sec);
+            copy.copySnapshotFrom(template);
+            return copy;
+        });
+        if (a == null || !a.isReady()) {
+            msg(p, "&c场地未配置完成，或与当前房间不匹配。");
             return false;
         }
-        if (!a.isReady()) {
-            msg(p, "&c该场未配置完成。");
+        if (a.getState() != TntRunArena.State.WAITING) {
+            msg(p, "&c该场正在游戏中。");
             return false;
         }
         int max = plugin.getConfig().getInt("max-players", 12);
@@ -537,14 +449,12 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             msg(p, "&c人数已满（&e" + max + "&c）。");
             return false;
         }
-        playerArena.put(id, arenaName);
-        playerKey.put(id, key);
-        a.getPlayers().add(id);
-        a.recordJoin(id);   // D21：记下加入 tick + 随机名次（同 tick 随机选主持人）
-        TntRunSession sess = ensureSession(key);
-        if (!sess.join(p)) {
-            plugin.getLogger().warning("[TntRun] " + p.getName() + " 加入归属链失败（场 " + arenaName + "）");
+        if (!matches.join(p, a, () -> new TntRunSession(this, a))) {
+            msg(p, "&c你已在其他对局，请先退出。");
+            return false;
         }
+        a.getPlayers().add(id);
+        a.recordJoin(id);
         p.getInventory().clear();
         p.setGameMode(GameMode.SURVIVAL);
         p.setHealth(20);
@@ -575,39 +485,51 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
      * 否则每个注册了 lobby handler 的游戏插件都会各喊一句"你不在任何场中"，进服一次刷三行。
      */
     public void leave(Player p, boolean silent) {
-        UUID id = p.getUniqueId();
-        String name = playerArena.remove(id);
-        if (name == null) {
+        if (!depart(p)) {
             if (!silent) {
                 msg(p, "&c你不在任何场中。");
             }
             return;
         }
-        TntRunArena a = liveArena(keyOf(p.getUniqueId()));
-        if (a != null) {
-            a.getPlayers().remove(id);
-            a.getEliminated().remove(id);
-            // I1：摘掉该场的会话归属（注意要放在下面"人走空自动收场"之前，
-            // 否则 session.leave 的自动 end(ABORT) 会和那套逻辑撞车）
-            TntRunSession sess = sessions.get(name);
-            if (sess != null && !sess.state().isFinal()) {
-                sess.leave(p);
-            }
-            HubAPI.clearGame(id);
-            broadcast(a, "&e" + p.getName() + "&f 离开了（剩 &e" + a.getPlayers().size() + "&f 人）");
-            if (a.getState() == TntRunArena.State.RUNNING && a.getPlayers().size() <= 1) {
-                endGame(a, a.getPlayers().isEmpty() ? null : a.getPlayers().get(0));
-            }
-            reportArena(a);
-        }
         p.setGameMode(GameMode.SURVIVAL);
         if (!silent) {
-            HubAPI.teleportToLobby(p); // 回主城并拿菜单道具
+            HubAPI.teleportToLobby(p);
             msg(p, "&7你已离开。");
         }
-        if (a != null && a.getState() == TntRunArena.State.WAITING) {
-            updateWaitCountdown(a);
+    }
+
+    public void handleQuit(Player p) {
+        depart(p);
+    }
+
+    private boolean depart(Player p) {
+        UUID id = p.getUniqueId();
+        TntRunArena a = matches.ofPlayer(id);
+        if (a == null) {
+            return false;
         }
+        matches.detach(id, a);
+        a.getPlayers().remove(id);
+        a.getEliminated().remove(id);
+        HubAPI.clearGame(id);
+        TntRunSession session = matches.session(a);
+        if (session != null) {
+            session.leave(p); // 最后一人离开会同步触发 onEnd
+        }
+        if (matches.session(a) == null) {
+            return true;
+        }
+        broadcast(a, "&e" + p.getName() + "&f 离开了（剩 &e" + a.getPlayers().size() + "&f 人）");
+        reportArena(a);
+        if (a.getState() == TntRunArena.State.WAITING) {
+            if (a.getPlayers().size() < plugin.getConfig().getInt("min-players", 2)) {
+                startCountdown().cancel(a.roomKey());
+            }
+            updateWaitCountdown(a);
+        } else if (a.getPlayers().size() <= 1) {
+            endGame(a, a.getPlayers().isEmpty() ? null : a.getPlayers().get(0));
+        }
+        return true;
     }
 
     // ---------- 流程 ----------
@@ -622,33 +544,35 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     }
 
     public boolean start(Player op, String arenaName) {
-        // **控制台开局**（派对用 `dispatchCommand(控制台,"<game> start <场地>")`）时 op 是 null，
-        // 以前的 `keyOf(op.getUniqueId())` 直接 NPE → 子游戏永远停在 WAITING（2026-11-05 verify-round 抓到）。
-        // 没有玩家时按"房间上下文 + 场地名"找**这一间的活实例**。
-        TntRunArena a = op != null ? liveArena(keyOf(op.getUniqueId()))
-                : (arenaName == null ? null : liveArenaInRoom(arenaName));
-        if (a == null) {
-            msg(op, "&c场不存在。");
+        TntRunArena a = op == null ? matches.find(arenaName) : matches.ofPlayer(op.getUniqueId());
+        if (a == null || !a.getName().equals(arenaName)) {
+            if (op != null) {
+                msg(op, "&c找不到当前房间的场地。");
+            } else {
+                plugin.getLogger().warning("未能唯一定位雪塔大作战房间：" + arenaName);
+            }
+            return false;
+        }
+        return start(a, op);
+    }
+
+    private boolean start(TntRunArena a, Player op) {
+        TntRunSession session = matches.session(a);
+        if (session == null || session.state().isClosed() || a.getState() != TntRunArena.State.WAITING) {
             return false;
         }
         int min = plugin.getConfig().getInt("min-players", 2);
         if (a.getPlayers().size() < min) {
-            msg(op, "&c人数不足（至少 &e" + min + "&c 人）。");
+            if (op != null) {
+                msg(op, "&c人数不足（至少 &e" + min + "&c 人）。");
+            }
             return false;
         }
-        if (startCountdown().begin(arenaName, new ArrayList<>(a.getPlayers()), () -> start(op, arenaName))) {
+        if (startCountdown().begin(a.roomKey(), new ArrayList<>(a.getPlayers()), () -> start(a, op))) {
             return true;
         }
         a.setState(TntRunArena.State.RUNNING);
-        // I5：场地进入 RUNNING 时**把会话也推进到 RUNNING**。
-        // 以前没人调 session.start() → 会话永远停在 WAITING，end() 会跳过 ENDING 阶段，
-        // doctor 里也一直显示 [WAITING]（2026-11-05 审计发现，7 个游戏都有这个问题）。
-        {
-            var sess = sessions.get(a.roomKey());
-            if (sess != null && sess.state() == com.hub.session.SessionState.WAITING) {
-                sess.start();
-            }
-        }
+        session.start();
         a.nextRound(); // 新局次：上一局残留的"延迟消失"任务由此失效，不会再改已经重置的地图
         // 开局保护期：派对过渡的「游戏即将开始」字幕会持续到开局后约 1 秒，
         // 这段时间里脚下的雪先不消失，避免"倒计时还没结束人就掉下去"。
@@ -743,11 +667,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 玩家右键开始纸。 */
     public void handleStartPaper(Player p) {
-        String arenaName = playerArena.get(p.getUniqueId());
-        if (arenaName == null) {
-            return;
-        }
-        TntRunArena a = liveArena(keyOf(p.getUniqueId()));
+        TntRunArena a = matches.ofPlayer(p.getUniqueId());
         if (a == null || a.getState() != TntRunArena.State.WAITING) {
             return;
         }
@@ -755,7 +675,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             msg(p, "&c只有管理员（OP 或 tr.admin）可以开始。");
             return;
         }
-        start(p, arenaName);
+        start(p, a.getName());
     }
 
     /** 人数变化后刷新该场的等待倒计时（内部交给公共库 WaitCountdown，保留原方法名给各调用点用）。 */
@@ -765,26 +685,16 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 取（或创建）该场的等待倒计时实例：每个场一个，规则（OP 暂停 / 人数不足取消 / 满人 3s / 达标 30s）在库里。 */
     /** 某场地当前等待人数。 */
-    public int waitingCountOf(String arenaName) {
-        TntRunArena a = arenaByName(arenaName);
-        return a == null ? 0 : a.getPlayers().size();
-    }
-
-    /** 某场地的最小开局人数。 */
-    public int minPlayersOf(String arenaName) {
-        return plugin.getConfig().getInt("min-players", 2);
-    }
-
-    /** 发送者是否是某场地当前的主持人（D21；仅 flow: host 时成立）。 */
     public boolean isHostOf(Player p, String arenaName) {
         if (!"host".equalsIgnoreCase(plugin.getConfig().getString("flow", "upstream"))) {
             return false;
         }
-        TntRunArena a = liveArena(keyOf(p.getUniqueId()));
-        if (a == null || p == null) {
+        TntRunArena a = p == null ? null : matches.ofPlayer(p.getUniqueId());
+        if (a == null || !a.getName().equals(arenaName)) {
             return false;
         }
-        UUID host = wait(a).currentHost();
+        WaitCountdown wc = waits.get(a.roomKey());
+        UUID host = wc == null ? null : wc.currentHost();
         return host != null && host.equals(p.getUniqueId());
     }
 
@@ -857,8 +767,8 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 Player p = Bukkit.getPlayer(host);
                 String name = p == null ? host.toString() : p.getName();
                 a.getPlayers().remove(host);
-                playerArena.remove(host);
-                TntRunSession sess = sessionOf(a);
+                matches.detach(host, a);
+                TntRunSession sess = matches.session(a);
                 if (sess != null && p != null && !sess.state().isFinal()) {
                     sess.leave(p);
                 }
@@ -869,7 +779,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
                 plugin.getLogger().info("[TntRun] 场 " + a.getName() + "：主持人 " + name
                         + " 超时未开始，已移出（剩余 " + a.getPlayers().size() + " 人）");
                 broadcast(a, "&e主持人 &f" + name + " &e超时未开始，已移出本局。");
-                updateWaitCountdown(a);
+                if (matches.session(a) != null) updateWaitCountdown(a);
             }
 
             @Override
@@ -886,11 +796,11 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     /** 移动事件：踩雪检测 + 淘汰线检测。 */
     public void handleMove(Player p) {
         UUID id = p.getUniqueId();
-        String arenaName = playerArena.get(id);
+        String arenaName = arenaOf(id);
         if (arenaName == null) {
             return;
         }
-        TntRunArena a = liveArena(keyOf(p.getUniqueId()));
+        TntRunArena a = matches.ofPlayer(p.getUniqueId());
         if (a == null || a.getState() != TntRunArena.State.RUNNING) {
             return;
         }
@@ -902,11 +812,11 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** 该玩家是否正在对局中（RUNNING）且这一格在他的场地范围内 —— 挖雪 / 砸雪块 / 给雪球都先过这一关。 */
     public boolean isPlayingIn(Player p, Location loc) {
-        String arenaName = playerArena.get(p.getUniqueId());
+        String arenaName = arenaOf(p.getUniqueId());
         if (arenaName == null) {
             return false;
         }
-        TntRunArena a = liveArena(keyOf(p.getUniqueId()));
+        TntRunArena a = matches.ofPlayer(p.getUniqueId());
         return a != null && a.getState() == TntRunArena.State.RUNNING
                 && a.getPlayers().contains(p.getUniqueId())
                 && loc != null && a.contains(loc);
@@ -919,7 +829,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
     public void breakSnow(Player p, Block block) {
         String key = TntRunArena.blockKey(block.getX(), block.getY(), block.getZ());
         block.setType(Material.AIR, false);
-        TntRunArena a = liveArena(keyOf(p.getUniqueId()));
+        TntRunArena a = matches.ofPlayer(p.getUniqueId());
         if (a != null) {
             a.getBroken().put(key, Material.SNOW_BLOCK);
         }
@@ -931,7 +841,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
      * 不在任何人场地内、或那一格不是雪块时什么都不做——所以别人的世界/场地不会被误伤。
      */
     public void breakSnowByBall(Block block) {
-        for (TntRunArena a : arenas.values()) {
+        for (TntRunArena a : matches.active()) {
             if (a.getState() != TntRunArena.State.RUNNING || !a.contains(block.getLocation())) {
                 continue;
             }
@@ -1042,35 +952,55 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         for (UUID id : online) {
             lines.add(new LiveSidebar.Line("§e" + nameOf(id), 0));
         }
-        liveSidebar.update("tntrun:" + a.getName(), "&b&l雪塔大作战 · 存活", online, lines);
+        liveSidebar.update("tntrun:" + a.roomKey(), "&b&l雪塔大作战 · 存活", online, lines);
     }
 
     /** 收场入口（I4）：先让该场地的会话 end()，再由 onEnd 回到 {@link #doEndGame} 干活。 */
     private void endGame(TntRunArena a, UUID winner) {
-        TntRunSession sess = sessionOf(a);
-        if (sess == null || sess.state().isFinal()) {
-            pendingWinner.put(a.getName(), winner);
-            doEndGame(a.getName());
-            return;
+        TntRunSession session = matches.session(a);
+        if (session != null && !session.state().isClosed()) {
+            session.finish(winner);
         }
-        pendingWinner.put(a.getName(), winner);
-        sess.end(EndReason.ROUND_END);
     }
 
-    /** 各场地的"赢家"暂存，供 doEndGame 使用（endGame 与 onEnd 之间传递）。 */
-    private final Map<String, UUID> pendingWinner = new java.util.LinkedHashMap<>();
-
-    /** 真正的收场逻辑（由 session.onEnd 回调，也可在没有会话时直接调用）。 */
-    void doEndGame(String arenaName) {
-        TntRunArena a = arenaByName(arenaName);
-        if (a == null) {
+    /** 只清理结束的实例。被父局终止时没有比赛结果，不能发奖或上报。 */
+    void doEndGame(TntRunSession session, TntRunArena a, boolean scored, UUID winner) {
+        if (!matches.finish(a, session)) {
             return;
         }
-        UUID winner = pendingWinner.remove(arenaName);
-        liveSidebar.hide("tntrun:" + a.getName());
+        String key = a.roomKey();
+        WaitCountdown wait = waits.remove(key);
+        if (wait != null) {
+            wait.cancel();
+        }
+        startCountdown().cancel(key);
+        liveSidebar.hide("tntrun:" + key);
+        boolean running = a.getState() == TntRunArena.State.RUNNING;
         a.setState(TntRunArena.State.WAITING);
+        a.nextRound();
         a.setFadeGraceUntil(0);
+        if (running) {
+            restoreBlocks(a);
+        }
+        if (scored) {
+            award(a, winner);
+        }
+        for (List<UUID> group : List.of(a.getPlayers(), a.getEliminated())) {
+            for (UUID id : new ArrayList<>(group)) {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null && p.isOnline()) {
+                    p.setGameMode(GameMode.SURVIVAL);
+                    HubAPI.teleportToLobby(p);
+                } else {
+                    HubAPI.clearGame(id);
+                }
+            }
+            group.clear();
+        }
         reportArena(a);
+    }
+
+    private void award(TntRunArena a, UUID winner) {
         broadcast(a, "&b&l========== 雪塔大作战 结束 ==========");
         List<UUID> firsts = new ArrayList<>();
         List<UUID> seconds = new ArrayList<>();
@@ -1091,55 +1021,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         ArcadeBridge.report("tntrun", firsts, seconds, thirds);
         Top3.award(data, firsts, seconds, thirds);
         saveData();
-        // 恢复方块
-        restoreBlocks(a);
-        broadcast(a, "&7场地已恢复。");
-        // 恢复玩家：自动回主城并拿菜单道具
-        for (UUID id : new ArrayList<>(a.getPlayers())) {
-            Player pp = Bukkit.getPlayer(id);
-            if (pp != null && pp.isOnline()) {
-                pp.setGameMode(GameMode.SURVIVAL);
-                HubAPI.teleportToLobby(pp); // 清状态 + 回主城 + 菜单道具
-            } else {
-                HubAPI.clearGame(id);
-            }
-            playerArena.remove(id);
-        }
-        for (UUID id : new ArrayList<>(a.getEliminated())) {
-            Player pp = Bukkit.getPlayer(id);
-            if (pp != null && pp.isOnline()) {
-                pp.setGameMode(GameMode.SURVIVAL);
-                HubAPI.teleportToLobby(pp); // 清状态 + 回主城 + 菜单道具
-            } else {
-                HubAPI.clearGame(id);
-            }
-            playerArena.remove(id);
-        }
-        a.getPlayers().clear();
-        a.getEliminated().clear();
-        a.getElimOrder().clear();
     }
-
-    public void handleQuit(Player p) {
-        UUID id = p.getUniqueId();
-        String name = playerArena.remove(id);
-        if (name == null) {
-            return;
-        }
-        TntRunArena a = liveArena(keyOf(p.getUniqueId()));
-        if (a == null) {
-            return;
-        }
-        a.getPlayers().remove(id);
-        a.getEliminated().remove(id);
-        HubAPI.clearGame(id);
-        reportArena(a);
-        if (a.getState() == TntRunArena.State.RUNNING && a.getPlayers().size() <= 1) {
-            endGame(a, a.getPlayers().isEmpty() ? null : a.getPlayers().get(0));
-        }
-    }
-
-    // ---------- 战绩（第一名次数） ----------
 
     /** 玩家获得一次第一（每场冠军 +1）。 */
     public void recordFirst(UUID id) {
@@ -1178,7 +1060,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
     /** OP 进入某场的配置模式：清背包并发配置工具（备份/发放/识别都在公共库 SetupMode 里）。 */
     public boolean enterSetup(Player p, String arenaName) {
-        TntRunArena a = liveArena(keyOf(p.getUniqueId()));
+        TntRunArena a = matches.ofPlayer(p.getUniqueId());
         if (a == null) {
             msg(p, "&c场 &e" + arenaName + "&c 不存在。");
             return false;
@@ -1223,7 +1105,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         return new SetupMode.Handler() {
             @Override
             public void onTool(Player p, String arenaName, String toolId, Action action, Block clicked) {
-                TntRunArena a = liveArena(keyOf(p.getUniqueId()));
+                TntRunArena a = matches.ofPlayer(p.getUniqueId());
                 if (a == null) {
                     exitSetup(p);
                     return;
@@ -1270,7 +1152,7 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
 
             @Override
             public void onSave(Player p, String arenaName) {
-                TntRunArena a = liveArena(keyOf(p.getUniqueId()));
+                TntRunArena a = matches.ofPlayer(p.getUniqueId());
                 if (a == null) {
                     return;
                 }
@@ -1339,7 +1221,8 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         if (locs == null) {
             return;
         }
-        TntRunArena a = arenaByName(arenaName);
+        TntRunArena a = matches.find(arenaName);
+        if (a == null) a = arenas.get(arenaName);
         int waiting = a == null ? 0 : a.getPlayers().size();
         boolean running = a != null && a.getState() == TntRunArena.State.RUNNING;
         for (Location loc : locs) {
@@ -1403,23 +1286,4 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
         return p == null ? id.toString().substring(0, 6) : p.getName();
     }
 
-    /**
-     * 取某个场地的会话：**先按房间键、再退回场地名**。
-     *
-     * <p>为什么需要：D22 之后会话键是**房间 id**，但不少地方仍写 `sessions.get(a.getName())` ——
-     * 于是拿到 null，`session.start()` / `end()` / `leave()` 全被静默跳过（实测：BuildRun 的会话
-     * 永远停在 WAITING，doctor 里看不到 RUNNING）。这里两种键都试，迁移期最稳。
-     */
-    private TntRunSession sessionOf(TntRunArena a) {
-        if (a == null) {
-            return null;
-        }
-        TntRunSession s = sessions.get(a.roomKey());
-        return s != null ? s : sessions.get(a.getName());
-    }
-
-    /** 场地对应的会话键（房间键优先，没有就退回场地名）。 */
-    private String sessionKeyOf(TntRunArena a) {
-        return a == null ? null : a.roomKey();
-    }
 }

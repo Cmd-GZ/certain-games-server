@@ -2,42 +2,46 @@ package com.tntrun;
 
 import com.hub.session.EndReason;
 import com.hub.session.GameSession;
-import org.bukkit.entity.Snowball;
-import org.bukkit.block.Sign;
-import org.bukkit.event.entity.ProjectileHitEvent;
-import org.bukkit.event.player.PlayerSignOpenEvent;
+import java.util.UUID;
+import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.inventory.ItemStack;
 import org.bukkit.block.Block;
-import org.bukkit.event.block.Action;
+import org.bukkit.block.Sign;
+import org.bukkit.entity.Player;
+import org.bukkit.entity.Snowball;
 import org.bukkit.event.Event;
-import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
-import org.bukkit.event.block.BlockPlaceEvent;
+import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.ProjectileHitEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.Location;
-import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.event.player.PlayerSignOpenEvent;
+import org.bukkit.inventory.ItemStack;
 
-/**
- * 雪塔大作战的对局会话 —— **第一个多场地游戏**接入 {@code com.hub.session}。
- *
- * <p>和单场地的 HillKing / MemoryFlip 不同：这个游戏每个场地可以**同时各开一局**，
- * 所以**一个场地一个会话**（`Sessions` 天然支持，`activeByGame()` 会显示成 `tntrun=2`）。
- * 会话名里带上场地名，doctor 里能一眼区分是哪一块场地。
- */
+/** 雪塔大作战每个房间一个会话，同名场地可在多个房间同时开局。 */
 final class TntRunSession extends GameSession {
 
     private final TntRunManager manager;
+    private final TntRunArena arena;
+    private boolean completed;
+    private UUID winner;
 
-    TntRunSession(TntRunManager manager, String arenaName) {
-        super("tntrun", arenaName);
+    TntRunSession(TntRunManager manager, TntRunArena arena) {
+        super("tntrun", arena.getName(), null,
+                com.hub.room.RoomManager.room(arena.roomKey()) == null ? null : arena.roomKey());
+        this.arena = arena;
         this.manager = manager;
         enterWaiting();
     }
 
-    /** WAITING → RUNNING（状态只能由会话自己推进，见 I5）。 */
+    void finish(UUID winner) {
+        this.winner = winner;
+        completed = true;
+        end(EndReason.ROUND_END);
+    }
+
     void start() {
         enterRunning();
     }
@@ -49,10 +53,8 @@ final class TntRunSession extends GameSession {
 
     @Override
     protected void onEnd(EndReason reason) {
-        manager.doEndGame(arenaName());
+        manager.doEndGame(this, arena, completed && reason.recordsScore(), winner);
     }
-
-    // ---------- I3 A 批：从 listener 搬过来的处理器 ----------
 
     @Override
     protected void onPlayerQuit(Player player) {
@@ -62,11 +64,7 @@ final class TntRunSession extends GameSession {
     @Override
     protected void onPlayerRespawn(PlayerRespawnEvent event) {
         Player p = event.getPlayer();
-        String arenaName = manager.arenaOf(p.getUniqueId());
-        if (arenaName == null) {
-            return;
-        }
-        TntRunArena a = manager.getArena(arenaName);
+        TntRunArena a = arena;
         if (a == null) {
             return;
         }
@@ -82,102 +80,62 @@ final class TntRunSession extends GameSession {
         }
     }
 
-    // ---------- I3：由 listener 机械搬迁过来的处理器（按事件类型分派） ----------
+    @Override
+    protected void onGameEvent(Event event) {
+        if (event instanceof PlayerMoveEvent e) {
+            manager.handleMove(e.getPlayer());
+        } else if (event instanceof EntityDamageEvent e && e.getEntity() instanceof Player
+                && e.getCause() == EntityDamageEvent.DamageCause.FALL
+                && arena.getState() == TntRunArena.State.RUNNING) {
+            e.setCancelled(true);
+        } else if (event instanceof BlockBreakEvent e && e.getBlock().getType() == Material.SNOW_BLOCK
+                && manager.isPlayingIn(e.getPlayer(), e.getBlock().getLocation())) {
+            e.setDropItems(false);
+            manager.breakSnow(e.getPlayer(), e.getBlock());
+        } else if (event instanceof ProjectileHitEvent e && e.getEntity() instanceof Snowball) {
+            Block hit = e.getHitBlock();
+            if (hit != null && hit.getType() == Material.SNOW_BLOCK) {
+                manager.breakSnowByBall(hit);
+            }
+        } else if (event instanceof PlayerSignOpenEvent e && e.getSign() != null
+                && manager.isJoinSign(e.getSign().getLocation())) {
+            e.setCancelled(true);
+            manager.onSignClick(e.getPlayer(), e.getSign().getLocation());
+        }
+    }
 
     @Override
-    protected void onGameEvent(org.bukkit.event.Event event) {
-        if (event instanceof PlayerMoveEvent e) {
-        manager.plugin().getManager().handleMove(e.getPlayer());
+    protected void onPlayerInteract(PlayerInteractEvent event) {
+        Player player = event.getPlayer();
+        if (manager.isInSetup(player.getUniqueId())
+                && manager.handleSetupTool(player, event.getAction(), event.getClickedBlock())) {
+            event.setCancelled(true);
+            return;
+        }
+        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) {
+            return;
+        }
+        if (event.getClickedBlock() != null && event.getClickedBlock().getState() instanceof Sign sign) {
+            if (manager.handleSignBind(player, sign.getLocation())) {
+                event.setCancelled(true);
                 return;
-        }
-        if (event instanceof EntityDamageEvent e) {
-        if (!(e.getEntity() instanceof Player p)) {
-            return;
-        }
-        if (e.getCause() != EntityDamageEvent.DamageCause.FALL) {
-            return;
-        }
-        String arenaName = manager.plugin().getManager().arenaOf(p.getUniqueId());
-        if (arenaName == null) {
-            return;
-        }
-        TntRunArena a = manager.plugin().getManager().getArena(arenaName);
-        if (a != null && a.getState() == TntRunArena.State.RUNNING) {
-            e.setCancelled(true);
-        }
-                return;
-        }
-        if (event instanceof BlockBreakEvent e) {
-        Player p = e.getPlayer();
-        if (!manager.plugin().getManager().isPlayingIn(p, e.getBlock().getLocation())) {
-            return;
-        }
-        if (e.getBlock().getType() != Material.SNOW_BLOCK) {
-            return;
-        }
-        e.setDropItems(false);
-        manager.plugin().getManager().breakSnow(p, e.getBlock());
-                return;
-        }
-        if (event instanceof ProjectileHitEvent e) {
-        if (!(e.getEntity() instanceof Snowball)) {
-            return;
-        }
-        Block hit = e.getHitBlock();
-        if (hit == null || hit.getType() != Material.SNOW_BLOCK) {
-            return;
-        }
-        manager.plugin().getManager().breakSnowByBall(hit);
-                return;
-        }
-        if (event instanceof PlayerInteractEvent e) {
-        if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) {
-            return;
-        }
-        ItemStack item = e.getItem();
-        if (item == null) return;
-        if (item.getType() == Material.PAPER) {
-            manager.plugin().getManager().handleStartPaper(e.getPlayer());
-            return;
-        }
-        if (item.getType() == Material.RED_BED) {
-            manager.plugin().getManager().handleLeaveBed(e.getPlayer());
-        }
-                return;
-        }
-        if (event instanceof PlayerInteractEvent e) {
-        Player p = e.getPlayer();
-        // 配置模式：工具交互
-        if (manager.plugin().getManager().isInSetup(p.getUniqueId())) {
-            if (manager.plugin().getManager().handleSetupTool(p, e.getAction(), e.getClickedBlock())) {
-                e.setCancelled(true);
+            }
+            if (manager.isJoinSign(sign.getLocation())) {
+                event.setCancelled(true);
+                manager.onSignClick(player, sign.getLocation());
                 return;
             }
         }
-        if (e.getAction() != Action.RIGHT_CLICK_BLOCK || e.getClickedBlock() == null) {
+        ItemStack item = event.getItem();
+        if (item == null) {
             return;
         }
-        if (!(e.getClickedBlock().getState() instanceof Sign)) {
-            return;
-        }
-        // 待绑定加入牌
-        if (manager.plugin().getManager().handleSignBind(p, e.getClickedBlock().getLocation())) {
-            e.setCancelled(true);
-            return;
-        }
-        // 点击加入牌 → 直接加入
-        if (manager.plugin().getManager().isJoinSign(e.getClickedBlock().getLocation())) {
-            e.setCancelled(true);
-            manager.plugin().getManager().onSignClick(p, e.getClickedBlock().getLocation());
-        }
-                return;
-        }
-        if (event instanceof PlayerSignOpenEvent e) {
-        if (e.getSign() != null && manager.plugin().getManager().isJoinSign(e.getSign().getLocation())) {
-            e.setCancelled(true);
-            manager.plugin().getManager().onSignClick(e.getPlayer(), e.getSign().getLocation());
-        }
-                return;
+        if (item.getType() == Material.PAPER) {
+            event.setCancelled(true);
+            manager.handleStartPaper(player);
+        } else if (item.getType() == Material.RED_BED) {
+            event.setCancelled(true);
+            manager.handleLeaveBed(player);
         }
     }
 }

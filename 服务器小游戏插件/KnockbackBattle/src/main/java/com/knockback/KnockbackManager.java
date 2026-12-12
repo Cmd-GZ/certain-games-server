@@ -68,21 +68,15 @@ public final class KnockbackManager {
     private final java.util.Map<UUID, Long> joinSeed = new java.util.HashMap<>();
 
     private State state = State.WAITING;
-    /** D22：会话层统一按场地键索引（单图游戏只有一个键）。 */
-    private final java.util.Map<String, KnockbackSession> sessions = new java.util.LinkedHashMap<>();
-    private java.util.Set<UUID> pendingWinners;
+    private Set<UUID> pendingWinners;
     private String pendingEndMessage;
     private KnockbackSession session;
 
     private KnockbackSession ensureSession() {
-        String key = roomKey;   // D22：每房间一个会话（否则两场派对共用同一份会话）
-        KnockbackSession s = sessions.get(key);
-        if (s == null || s.state().isFinal()) {
-            s = new KnockbackSession(this, key);
-            sessions.put(key, s);
+        if (session == null || session.state().isFinal()) {
+            session = new KnockbackSession(this, roomKey);
         }
-        session = s;
-        return s;
+        return session;
     }
 
     private final Set<UUID> waiting = new LinkedHashSet<>();
@@ -260,7 +254,15 @@ public final class KnockbackManager {
     }
 
     public void shutdown() {
+        if (session != null && !session.state().isClosed()) {
+            session.end(EndReason.ADMIN_STOP);
+        }
         countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancel(roomKey);
+        }
+        joinTick.clear();
+        joinSeed.clear();
         cancelGameTask();
         clearWindCharges();
         restoreWorldPvp();
@@ -477,8 +479,8 @@ public final class KnockbackManager {
         // I1（D23）：先挂会话再入队；冲突直接拒绝
         KnockbackSession sess = ensureSession();
         if (!sess.join(player)) {
-            if (sess.players().isEmpty()) {
-                sessions.remove(roomKey);
+            if (sess.players().isEmpty() && !sess.state().isClosed()) {
+                sess.end(EndReason.ABORT);
             }
             return false;
         }
@@ -499,11 +501,6 @@ public final class KnockbackManager {
     }
 
     public void leave(Player player, boolean silent) {
-        // I1：从归属链上摘掉自己 —— 漏了这行，玩家会卡在"已在等待中"，
-        // 之后点任何别的游戏都会被拒绝（只剩重启服务器能救）。
-        if (session != null && !session.state().isFinal()) {
-            session.leave(player);
-        }
         UUID id = player.getUniqueId();
         boolean wasWaiting = waiting.remove(id);
         boolean wasPlaying = playing.remove(id);
@@ -513,6 +510,12 @@ public final class KnockbackManager {
                 Chat.send(player, "&e你不在等待队列或对局中。");
             }
             return;
+        }
+        // 最后一名玩家摘链会同步结束会话，应先保存本人的退出状态。
+        joinTick.remove(id);
+        joinSeed.remove(id);
+        if (session != null && !session.state().isClosed()) {
+            session.leave(player);
         }
         clearGameState(player);
         HubAPI.clearGame(id);
@@ -530,6 +533,9 @@ public final class KnockbackManager {
 
     public void handleQuit(Player player) {
         UUID id = player.getUniqueId();
+        plugin.rooms().detach(player, this);
+        joinTick.remove(id);
+        joinSeed.remove(id);
         boolean wasWaiting = waiting.remove(id);
         boolean wasPlaying = playing.remove(id);
         boolean wasEliminated = eliminated.remove(id);
@@ -635,22 +641,37 @@ public final class KnockbackManager {
 
     /** 收场入口（I4）：先让会话 end()，再由 onEnd 回到 doEndGame。 */
     public void endGame(Set<UUID> winners, String reason) {
-        pendingWinners = winners;
-        pendingEndMessage = reason;
-        if (session == null || session.state().isFinal()) {
-            doEndGame();
+        if (session == null || session.state().isClosed()) {
             return;
         }
+        pendingWinners = winners;
+        pendingEndMessage = reason;
         session.end(EndReason.ROUND_END);
     }
 
     /** 真正的收场逻辑。赢家与文案透传，玩家看到的结算不变。 */
-    void doEndGame() {
+    void doEndGame(EndReason endReason) {
+        try {
+            finishRound(endReason);
+        } finally {
+            joinTick.clear();
+            joinSeed.clear();
+            plugin.rooms().release(this);
+        }
+    }
+
+    private void finishRound(EndReason endReason) {
         Set<UUID> winners = pendingWinners;
         String reason = pendingEndMessage != null ? pendingEndMessage : "&7对局结束。";
         pendingWinners = null;
         pendingEndMessage = null;
+        countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancel(roomKey);
+        }
         if (state != State.RUNNING) {
+            returnPlayers(Set.of());
+            waiting.clear();
             return;
         }
         cancelGameTask();
@@ -665,6 +686,20 @@ public final class KnockbackManager {
         if (reason != null && !reason.isBlank()) {
             broadcast(reason);
         }
+
+        // 父派对强停或删房时没有本局结果。清理玩家，跳过排名、加分和向派对上报。
+        if (endReason.recordsScore() && winners != null) {
+            finishScoredRound(winners);
+        } else {
+            returnPlayers(Set.of());
+        }
+        playing.clear();
+        eliminated.clear();
+        waiting.clear();
+        updateCountdown();
+    }
+
+    private void finishScoredRound(Set<UUID> winners) {
         List<String> names = new ArrayList<>();
         for (UUID id : winners) {
             names.add(nameOf(id));
@@ -690,8 +725,11 @@ public final class KnockbackManager {
         Top3.award(data, firsts, seconds, thirds);
         saveData();
         broadcast("&6===============================");
+        returnPlayers(winners);
+    }
 
-        Set<UUID> all = new LinkedHashSet<>();
+    private void returnPlayers(Set<UUID> winners) {
+        Set<UUID> all = new LinkedHashSet<>(waiting);
         all.addAll(playing);
         all.addAll(eliminated);
         for (UUID id : all) {
@@ -704,10 +742,6 @@ public final class KnockbackManager {
             }
             HubAPI.clearGame(id);
         }
-        playing.clear();
-        eliminated.clear();
-        waiting.clear();
-        updateCountdown();
     }
 
     private void updateCountdown() {

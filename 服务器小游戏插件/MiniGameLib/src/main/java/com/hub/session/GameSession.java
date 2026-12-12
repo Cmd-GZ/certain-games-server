@@ -1,6 +1,9 @@
 package com.hub.session;
 
+import com.hub.api.CombatRule;
+import com.hub.api.CombatRules;
 import com.hub.diagnostics.Failures;
+import com.hub.room.RoomManager;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -44,6 +47,7 @@ public abstract class GameSession {
     private GameSession parent;
     private final List<GameSession> children = new ArrayList<>();
     private final Set<UUID> players = new LinkedHashSet<>();
+    private Set<UUID> returning = Set.of();
     private final Set<BukkitTask> tasks = new LinkedHashSet<>();
     /** 环境规则开关（I3 的"环境类"部分），由子类在构造里声明，见 {@link SessionRules}。 */
     private final SessionRules rules = new SessionRules();
@@ -82,7 +86,14 @@ public abstract class GameSession {
         this.gameKey = gameKey;
         this.arenaName = arenaName == null ? "" : arenaName;
         this.parent = parent;
-        this.roomId = roomId;
+        this.roomId = parent != null && parent.roomId != null ? parent.roomId : roomId;
+        rules.combat = parent != null && parent.roomId != null ? parent.combatRule() : resolveCombat(roomId);
+        if (parent != null) {
+            if (parent.endReason != null || parent.state.isClosed()) {
+                throw new IllegalStateException("不能在已结束的会话下创建子局");
+            }
+            parent.children.add(this);
+        }
         Sessions.track(this);
     }
 
@@ -96,8 +107,41 @@ public abstract class GameSession {
     /** 框架盖章（游戏一般不需要调用）。 */
     public final void bindRoom(String id) {
         if (id != null && !id.isBlank()) {
+            if (state == SessionState.CREATED || state == SessionState.WAITING) {
+                rules.combat = resolveCombat(id);
+            }
             this.roomId = id;
         }
+    }
+
+    private CombatRule resolveCombat(String id) {
+        RoomManager.Room room = RoomManager.room(id);
+        return room == null || room.game().isBlank() ? CombatRules.resolve(gameKey, null) : room.combatRule();
+    }
+
+    public final CombatRule combatRule() {
+        return rules.combat;
+    }
+
+    /** 等待、旁观、结束阶段及离开房间世界后都不应用额外机制。 */
+    public final boolean isCombatant(Player p) {
+        if (state != SessionState.RUNNING || endReason != null || !has(p.getUniqueId())
+                || PlayerSessions.sessionOf(p.getUniqueId()) != this || p.isDead()
+                || p.getGameMode() == org.bukkit.GameMode.SPECTATOR) {
+            return false;
+        }
+        if (roomId != null) {
+            RoomManager.Room room = RoomManager.room(p.getWorld().getName());
+            if (room == null || !room.roomId.equals(roomId)) {
+                return false;
+            }
+        }
+        return participatesInCombat(p);
+    }
+
+    /** 有独立待复活或淘汰状态的玩法在这里声明，不必在各处手动开关战斗插件。 */
+    protected boolean participatesInCombat(Player p) {
+        return true;
     }
 
     public final String gameKey() {
@@ -118,11 +162,20 @@ public abstract class GameSession {
      * @return 是否挂上了（已经有父级 / 不是空会话时返回 false，幂等且不覆盖）
      */
     public final boolean adoptUnder(GameSession newParent) {
-        if (newParent == null || newParent == this || this.parent != null) {
+        if (newParent == null || newParent == this || this.parent != null || endReason != null
+                || state.isClosed() || newParent.endReason != null || newParent.state.isClosed()
+                || isAncestorOrDescendant(newParent)) {
             return false;
         }
         if (!players.isEmpty()) {
             return false;   // 已经有人了再改父子关系会打乱归属链，宁可不挂
+        }
+        if (newParent.roomId != null) {
+            if (roomId != null && !newParent.roomId.equals(roomId)) {
+                return false;
+            }
+            roomId = newParent.roomId;
+            rules.combat = newParent.combatRule();
         }
         this.parent = newParent;
         newParent.children.add(this);
@@ -164,6 +217,19 @@ public abstract class GameSession {
         return Collections.unmodifiableSet(players);
     }
 
+    /** 仅在子局的 onEnd 内有效。玩家仍有父局席位时，回城调用只做子局清理。 */
+    public static boolean returningToParent(UUID id) {
+        GameSession owner = PlayerSessions.sessionOf(id);
+        if (owner != null && owner.endReason == null && owner.has(id)) {
+            for (GameSession child : owner.children) {
+                if (child.returning.contains(id)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** 给人看的一行描述：{@code hillking @world_mini_game [RUNNING] 3 人}。 */
     public String describe() {
         return gameKey + (arenaName.isEmpty() ? "" : "/" + arenaName)
@@ -192,7 +258,11 @@ public abstract class GameSession {
         }
         transition(SessionState.RUNNING);
         try {
+            if (!CombatRules.available(combatRule())) {
+                throw new IllegalStateException("战斗规则不可用 " + combatRule().id());
+            }
             onStart();
+            players.forEach(CombatRules::refresh);
         } catch (RuntimeException ex) {
             Failures.recordAndWarn(gameKey + ".onStart/" + arenaName, ex);
             end(EndReason.ERROR);
@@ -202,6 +272,7 @@ public abstract class GameSession {
     /** RUNNING → ENDING。 */
     protected final void enterEnding() {
         transition(SessionState.ENDING);
+        players.forEach(CombatRules::refresh);
     }
 
     /** 转移表：不在表里的转移抛异常（I5）。 */
@@ -260,8 +331,12 @@ public abstract class GameSession {
         arbiter.clear();
 
         // 3) 摘归属链
+        if (parent != null) {
+            returning = Set.copyOf(players);
+        }
         for (UUID id : new ArrayList<>(players)) {
-            PlayerSessions.detach(id, why);
+            PlayerSessions.detachMember(id, this);
+            CombatRules.refresh(id);
         }
         players.clear();
 
@@ -270,9 +345,11 @@ public abstract class GameSession {
             state = SessionState.ENDING;
         }
         try {
-            onEnd(why);
+            com.hub.room.RoomContext.runIn(roomId, () -> onEnd(why));
         } catch (RuntimeException ex) {
             Failures.recordAndWarn(gameKey + ".onEnd/" + arenaName, ex);
+        } finally {
+            returning = Set.of();
         }
 
         // 5) **销毁对局房间**（D25）：这是"房间与对局 1:1"的唯一出口。
@@ -615,14 +692,15 @@ public abstract class GameSession {
         // **父级委派**：子游戏被派对叫起来时，先把自己的会话挂到派对会话下，
         // 这样归属链是"派对 ⊃ 子游戏"（I1 允许嵌套），下面的并列检查才不会误杀。
         com.hub.room.GameDelegation.Task task = com.hub.room.GameDelegation.forPlayer(p.getUniqueId());
-        if (task != null && gameKey.equals(task.game()) && task.parentSession() != null) {
-            boolean adopted = adoptUnder(task.parentSession());
-            // R3 失败可见：委派链没能挂上时，玩家会被下面的并列检查拒绝，
-            // 而"为什么被拒"只有这一行日志能说清（真实排查：HillKing 被派对委派后卡在这）。
+        if (task != null && gameKey.equals(task.game()) && task.parentSession() != null
+                && parent != task.parentSession()) {
+            if (!adoptUnder(task.parentSession())) {
+                org.bukkit.Bukkit.getLogger().info("[" + gameKey + "] 委派加入：" + p.getName()
+                        + " 无法绑定该派对，已拒绝加入");
+                return false;
+            }
             org.bukkit.Bukkit.getLogger().info("[" + gameKey + "] 委派加入：" + p.getName()
-                    + (adopted
-                        ? " 会话已挂到父对局 " + task.parentSession().gameKey() + " 下"
-                        : " 会话未挂到父对局（已有父级或已有人）"));
+                    + " 会话已挂到父对局 " + parent.gameKey() + " 下");
         }
         List<GameSession> chain = PlayerSessions.chainOf(p.getUniqueId());
         for (GameSession other : chain) {
@@ -640,6 +718,7 @@ public abstract class GameSession {
             return false;
         }
         players.add(p.getUniqueId());
+        CombatRules.refresh(p);
         return true;
     }
 
@@ -654,7 +733,8 @@ public abstract class GameSession {
         if (!players.remove(id)) {
             return;
         }
-        PlayerSessions.detach(id, EndReason.PLAYER_QUIT);
+        PlayerSessions.detachMember(id, this);
+        CombatRules.refresh(p);
         if (players.isEmpty() && !state.isClosed() && endWhenEmpty()) {
             end(EndReason.ABORT);
         }
@@ -663,6 +743,11 @@ public abstract class GameSession {
     /** 保留掉线席位的对局可以自行管理空房间超时。 */
     protected boolean endWhenEmpty() {
         return true;
+    }
+
+    /** 默认进行中的房间仅供观战。允许补位的游戏可以判断这个玩家是否还有席位。 */
+    public boolean acceptsLateJoin(Player player) {
+        return false;
     }
 
     /** 参与者是否在本局（含等待室阶段）里。 */
@@ -694,10 +779,10 @@ public abstract class GameSession {
 
     // ---------- 子对局 ----------
 
-    /** 登记一个子对局（不负责创建，由编排器 new 出来后调这里挂上）。 */
+    /** 兼容原编排接口，和 adoptUnder 一样双向登记，拒绝环和重复挂载。 */
     protected final void adopt(GameSession child) {
-        if (child != null && !children.contains(child)) {
-            children.add(child);
+        if (child != null && child.parent() != this && !child.adoptUnder(this)) {
+            throw new IllegalStateException("无法挂载子会话 " + child.describe());
         }
     }
 

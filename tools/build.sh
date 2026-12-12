@@ -6,7 +6,7 @@
 #
 # 用法:
 #   tools/build.sh              # 只构建
-#   tools/build.sh --deploy     # 构建后把 jar 复制到 .server/smoke/plugins/
+#   tools/build.sh --deploy     # 构建后把 jar 复制到 .server/deploy/plugins/
 #   tools/build.sh --smoke      # 构建 + 部署 + 起服冒烟（需要 --server 指向服务器目录）
 #
 # 环境变量:
@@ -52,12 +52,11 @@ MG_VER=$(sed -n 's|.*<version>\(.*\)</version>.*|\1|p' "$ROOT/服务器小游戏
 if [ -n "$MG_VER" ]; then
   VENDOR="$ROOT/服务器小游戏插件/libs/m2/com/hub/minigame-lib/$MG_VER"
   mkdir -p "$VENDOR"
-  cp "$ROOT/.server/m2repo/com/hub/minigame-lib/$MG_VER/minigame-lib-$MG_VER.jar" "$VENDOR/" 2>/dev/null
-  cp "$ROOT/.server/m2repo/com/hub/minigame-lib/$MG_VER/minigame-lib-$MG_VER.pom" "$VENDOR/" 2>/dev/null
+  cp "$M2_REPO/com/hub/minigame-lib/$MG_VER/minigame-lib-$MG_VER."{jar,pom} "$VENDOR/" || exit 1
   echo "== vendor 副本已同步：libs/m2 ... minigame-lib $MG_VER"
 fi
 
-echo "== [2/3] 其余 25 个模块 package"
+echo "== [2/3] 其余模块 clean package"
 fail=0
 for pom in */pom.xml; do
   case "$pom" in MiniGameLib/pom.xml) continue ;; esac
@@ -80,24 +79,21 @@ done
 if [ "$fail" = 1 ]; then echo "有模块构建失败，日志：/tmp/mg-build.log"; exit 1; fi
 
 echo "== [3/3] 独立插件"
-( cd "$ROOT/PlayerTitles" && "$MVN" "${COMMON[@]}" install -DskipTests >> /tmp/mg-build.log 2>&1 ) \
+( cd "$ROOT/PlayerTitles" && "$MVN" "${COMMON[@]}" clean install -DskipTests >> /tmp/mg-build.log 2>&1 ) \
   || { echo "PlayerTitles 失败"; tail -30 /tmp/mg-build.log; exit 1; }
-( cd "$ROOT/JoinQuitBroadcast" && "$MVN" "${COMMON[@]}" package -DskipTests >> /tmp/mg-build.log 2>&1 ) \
+( cd "$ROOT/JoinQuitBroadcast" && "$MVN" "${COMMON[@]}" clean package -DskipTests >> /tmp/mg-build.log 2>&1 ) \
   || { echo "JoinQuitBroadcast 失败"; tail -30 /tmp/mg-build.log; exit 1; }
 
-jars=$(find "$ROOT/服务器小游戏插件" "$ROOT/PlayerTitles" "$ROOT/JoinQuitBroadcast" \
-        -name '*.jar' -path '*/target/*' | wc -l)
-echo "== 构建 OK，产出 $jars 个 jar"
+shopt -s nullglob
+jars=("$ROOT/服务器小游戏插件"/*/target/*.jar "$ROOT/PlayerTitles"/target/*.jar "$ROOT/JoinQuitBroadcast"/target/*.jar)
+if (( ${#jars[@]} == 0 )); then echo "找不到构建产物" >&2; exit 1; fi
+echo "== 构建 OK，产出 ${#jars[@]} 个 jar"
 
 if [ "$DEPLOY" = 1 ]; then
   DEST="$ROOT/.server/deploy/plugins"
-  mkdir -p "$DEST"
-  n=0
-  for j in $(find "$ROOT/服务器小游戏插件" "$ROOT/PlayerTitles" "$ROOT/JoinQuitBroadcast" \
-              -name '*.jar' -path '*/target/*'); do
-    cp "$j" "$DEST/"; n=$((n+1))
-  done
-  echo "== 已复制 $n 个 jar 到 $DEST"
+  mkdir -p "$DEST" || exit 1
+  cp -- "${jars[@]}" "$DEST/" || exit 1
+  echo "== 已复制 ${#jars[@]} 个 jar 到 $DEST"
 fi
 
 if [ "$SMOKE" = 1 ]; then

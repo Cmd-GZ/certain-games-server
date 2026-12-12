@@ -544,6 +544,11 @@ public final class RegionEvents implements Listener {
         bridgeLocation(event, event.getEntity().getLocation());
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onEntityTarget(org.bukkit.event.entity.EntityTargetLivingEntityEvent event) {
+        bridgeLocation(event, event.getEntity().getLocation());
+    }
+
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPlayerJoin(org.bukkit.event.player.PlayerJoinEvent event) {
         // 刚进服还没有归属 —— 派发给**所有**活动会话，各自判断要不要管（每人自己看条件）

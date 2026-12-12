@@ -341,8 +341,7 @@ public final class GTBRooms {
      * 重载：默认实例与各房间实例都按新配置重建场地，并各把自己的地盘**重新声明一次**
      * （同一 {@code gameKey+名+世界} 是覆盖，不是新增）。
      *
-     * <p>**故意不调 {@code Regions.begin("gtb")}**：那会连框架（{@code RoomManager}）为房间地图声明的那块
-     * 一起清掉，而我们只该管自己声明的槽位（回收时 {@link #retract} 会精确撤销）。
+     * <p>回收时 {@link #retract} 只撤销本实例自己的槽位，地图声明由房间统一管理。
      */
     public void reloadAll() {
         defaultManager.reloadArena();

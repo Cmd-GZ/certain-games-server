@@ -4,25 +4,8 @@ import com.hub.session.EndReason;
 import com.hub.session.GameSession;
 
 /**
- * 一次「派对」= 一个对局会话（对应 {@code docs/框架不变量.md} 的 I1 / I4 / I5）。
- *
- * <p><b>为什么只有一个 session、没有 children（决策 D17）</b>：
- * 判断只有一条 —— <b>父 session 是否必须比子 session 活得久</b>。
- * <ul>
- *   <li>{@code flow: single}（<b>PARTY_OF_ONE</b>，单局包装成派对）：只打一个小游戏，
- *       游戏结束 = 整局结束 → <b>一个 session，和单局小游戏完全同一条路径</b>，
- *       差别只在展示层（没有领奖台、没有"下一局"）。</li>
- *   <li>{@code flow: party}（多局串烧）：结构上最终会变成 COMPOSITE（父 + 每局一个子），
- *       但那是**阶段二**的事：要等被包装的小游戏自己接入 {@code GameSession} 之后，
- *       父才能 {@code adopt} 它们。在那之前这里只建根会话、children 恒为空。</li>
- * </ul>
- *
- * <p>所以本类在阶段一只做三件事：把状态机接上、把参与者挂到归属链上（I1）、
- * 并把收场收敛到唯一的 {@link #end(EndReason)}。玩法流程仍留在 {@link ArcadePartyManager}
- * （这一轮不改玩法，只换生命周期外壳 —— 与 HillKing 的迁法一致）。
- *
- * <p>注意：{@code end()} 是 {@code final} 且幂等，收场顺序由框架写死；
- * 本类只能实现 {@link #onStart()} / {@link #onEnd(EndReason)}。
+ * 一个街机房间对应一个父会话。单项和多轮派对都以当前小游戏作为子会话，
+ * 由父会话保留玩家归属并统一收场。仅多轮派对执行轮间切换和领奖台流程。
  */
 final class ArcadePartySession extends GameSession {
 
@@ -57,6 +40,11 @@ final class ArcadePartySession extends GameSession {
     }
 
     /** 收场：把控制权交回 manager 的唯一收场逻辑，由框架保证只执行一次。 */
+    @Override
+    protected void onPlayerQuit(org.bukkit.entity.Player player) {
+        manager.handleQuit(party, player);
+    }
+
     @Override
     protected void onEnd(EndReason reason) {
         manager.endSession(party, reason);

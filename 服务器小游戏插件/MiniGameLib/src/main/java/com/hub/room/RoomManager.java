@@ -1,10 +1,13 @@
 package com.hub.room;
 
+import com.hub.api.CombatRule;
+import com.hub.api.CombatRules;
 import com.hub.diagnostics.Failures;
 import com.hub.diagnostics.TickWatchdog;
 import com.hub.region.ArenaRegion;
 import com.hub.region.RegionRegistry;
 import com.hub.world.WorldNames;
+import io.papermc.paper.math.Position;
 import org.bukkit.Bukkit;
 import org.bukkit.Difficulty;
 import org.bukkit.GameRule;
@@ -14,6 +17,7 @@ import org.bukkit.WorldCreator;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
+import org.bukkit.generator.ChunkGenerator;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
@@ -97,6 +101,7 @@ public final class RoomManager {
         private String game = "";
         private String map = "";
         private Map<String, String> policy = Map.of();
+        private CombatRule combatRule = CombatRule.DEFAULT;
         private final List<WorldInstance> instances = new ArrayList<>();
         private Location entry;
         private volatile RoomCreateTrace createTrace;
@@ -116,8 +121,18 @@ public final class RoomManager {
             return policy == null ? fallback : policy.getOrDefault(key, fallback);
         }
 
-        void setPolicy(Map<String, String> p) {
-            this.policy = p == null ? Map.of() : Map.copyOf(p);
+        public CombatRule combatRule() {
+            return combatRule;
+        }
+
+        void setPolicy(Map<String, String> p, CombatRule combatRule) {
+            this.combatRule = combatRule;
+            Map<String, String> copy = new LinkedHashMap<>();
+            if (p != null) {
+                copy.putAll(p);
+            }
+            copy.put("combat", combatRule.id());
+            this.policy = Map.copyOf(copy);
         }
 
         void setArena(String arenaName) {
@@ -257,7 +272,7 @@ public final class RoomManager {
                     + " [" + (world == null ? "未加载" : world.getName()) + "]"
                     + (arena() == null || arena().isBlank() ? "" : " 地图=" + arena())
                     + " 人=" + playerCount() + " 年龄=" + ageSeconds() + "s 空置=" + idleSeconds() + "s"
-                    + sg;
+                    + " 战斗=" + combatRule.id() + sg;
         }
     }
 
@@ -283,6 +298,7 @@ public final class RoomManager {
     /** 地图建房的主线程预检 + 预留结果。 */
     private record MapReservation(
             String roomId,
+            CombatRule combatRule,
             List<String> worldNames,
             List<PlannedWorld> plannedWorlds,
             List<ArenaRegion> regions,
@@ -290,7 +306,7 @@ public final class RoomManager {
             String failureReason
     ) {
         static MapReservation error(String reason) {
-            return new MapReservation(null, List.of(), List.of(), List.of(), null, reason);
+            return new MapReservation(null, null, List.of(), List.of(), List.of(), null, reason);
         }
 
         boolean ok() {
@@ -1018,6 +1034,16 @@ public final class RoomManager {
             if (map == null || map.worlds().isEmpty()) {
                 return MapReservation.error(failReason("地图没有声明任何世界"));
             }
+            // 保存预检时的值。后台复制期间即使重载目录，已经接受的建房请求也不能换规则。
+            CombatRule combat;
+            try {
+                combat = map.combatRule();
+            } catch (IllegalArgumentException ex) {
+                return MapReservation.error(failReason(ex.getMessage()));
+            }
+            if (!CombatRules.available(combat)) {
+                return MapReservation.error(failReason("战斗规则 " + combat.id() + " 不可用，请检查 MiniGameCombat"));
+            }
             ExecutorService exec = null;
             if (needAsyncExecutor) {
                 exec = copyExecutor;
@@ -1093,7 +1119,7 @@ public final class RoomManager {
             PENDING_ROOMS.put(roomId, new PendingRoom(
                     roomId, map.game(), map.name(), worldNames, System.currentTimeMillis()));
             PENDING_WORLDS.addAll(worldNames);
-            return new MapReservation(roomId, worldNames, plannedWorlds, regions, exec, null);
+            return new MapReservation(roomId, combat, worldNames, plannedWorlds, regions, exec, null);
         }
     }
 
@@ -1133,7 +1159,7 @@ public final class RoomManager {
         Room room = new Room(res.roomId(), null);
         room.setGameAndMap(gameKey, mapName);
         room.setArena(firstArenaOf(map));
-        room.setPolicy(map.policy());
+        room.setPolicy(map.policy(), res.combatRule());
 
         long totalLoadNanos = 0L;
         long totalRulesNanos = 0L;
@@ -1145,7 +1171,18 @@ public final class RoomManager {
             long wl0 = System.nanoTime();
             World w = null;
             try {
-                w = Bukkit.createWorld(new WorldCreator(pw.worldName()));
+                WorldCreator creator = new WorldCreator(pw.worldName());
+                // 虚空地图没有可供原版搜索的地表。使用已声明的入口，避免主线程随机探查远处区块。
+                // 未声明 void-world 的地图（包括依赖自然生成的死亡交换）保持模板本来的生成规则。
+                if (Boolean.parseBoolean(map.policy("void-world", "false"))) {
+                    creator.generator(new VoidGenerator()).generateStructures(false);
+                    GameMap.Entry entry = map.entry();
+                    if (entry != null && pw.plan().templateKey().equals(entry.templateKey())) {
+                        creator.forcedSpawnPosition(Position.fine(entry.x(), entry.y(), entry.z()),
+                                entry.yaw(), entry.pitch());
+                    }
+                }
+                w = Bukkit.createWorld(creator);
             } catch (RuntimeException ex) {
                 Failures.recordAndWarn("RoomManager.load/" + pw.worldName(), ex);
             }
@@ -1216,7 +1253,7 @@ public final class RoomManager {
         room.setEntryOnce(resolveEntry(room, map));
 
         long reg0 = System.nanoTime();
-        res.regions().forEach(RegionRegistry::register);
+        res.regions().forEach(r -> RegionRegistry.registerRoom(res.roomId(), r));
         long regionNanos = System.nanoTime() - reg0;
 
         boolean published;
@@ -1260,6 +1297,11 @@ public final class RoomManager {
         log("已创建房间 " + room.describe() + "（" + room.instances().size() + " 个世界 / 地图 "
                 + mapName + "，总耗时 " + totalNanos / 1_000_000L + "ms）");
         invokeCallback(done, room, null, res.roomId());
+    }
+
+    /** Bukkit 的各阶段默认不生成地形。未随模板提供的区块保持为空。 */
+    private static final class VoidGenerator extends ChunkGenerator {
+        @Override public boolean isParallelCapable() { return true; }
     }
 
     /** 把 map 的入口点解析成 Location（找不到就退回第一块区域中心）。 */
@@ -1643,7 +1685,7 @@ public final class RoomManager {
 
     // ---------- 删除与空置回收 ----------
 
-    /** 删一个房间：疏散 → 卸载 → 撤销区域 → 异步删目录（DELETING_WORLDS 保护）。 */
+    /** 删一个房间：结束会话 → 疏散 → 卸载 → 撤销区域 → 异步删目录。 */
     public static synchronized boolean delete(String roomId) {
         Room room = ROOMS.get(roomId);
         if (room == null || room.deleting) {
@@ -1651,6 +1693,18 @@ public final class RoomManager {
         }
         room.deleting = true;
         try {
+            // 管理员也能直接删房。只疏散世界内的在线玩家会留下正在等重连的
+            // 空会话、倒计时和按房间名登记的旧对局，下一间同名房会接错人。
+            // end() 会递归结束子局。正常 D25 收场时当前所有者已有 endReason。
+            var attached = com.hub.session.Sessions.all().stream()
+                    .filter(s -> roomId.equals(s.roomId()) && s.isActive() && s.endReason() == null)
+                    .sorted(java.util.Comparator.comparing(s -> s.parent() != null))
+                    .toList();
+            for (var session : attached) {
+                if (session.endReason() == null) {
+                    session.end(com.hub.session.EndReason.ADMIN_STOP);
+                }
+            }
             return deleteInstances(room);
         } finally {
             room.deleting = false;
@@ -1693,6 +1747,7 @@ public final class RoomManager {
 
         ROOMS.remove(roomId);
         RoomContext.unbind(roomId);
+        com.hub.api.HubAPI.forgetRoom(roomId);
         File dimDir = worldDimDir();
         for (World world : worlds) {
             String wName = world.getName();
@@ -1760,9 +1815,16 @@ public final class RoomManager {
         if (room.game() == null || !room.game().equalsIgnoreCase(owner)) {
             return false;
         }
+        if (room.deleting) {
+            return true; // 管理员删房已触发 end()，由外层继续卸载世界。
+        }
         room.closing = true;
         if (Bukkit.isTickingWorlds() && plugin != null && plugin.isEnabled()) {
-            Bukkit.getScheduler().runTask(plugin, () -> deleteOwnedBy(roomId, gameKey));
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (room(roomId) == room) {
+                    deleteOwnedBy(roomId, gameKey);
+                }
+            });
             return true;
         }
         boolean ok = delete(roomId);

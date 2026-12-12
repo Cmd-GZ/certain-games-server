@@ -626,17 +626,7 @@ public final class SnakePartyManager {
             HubAPI.teleportToLobby(player);
             Chat.send(player, "&e你已离开" + GAME + "。");
         }
-        if (state == State.RUNNING && wasPlaying && playing.isEmpty()) {
-            endGame(new LinkedHashSet<>(), "&7所有人都离开了，本局结束。");
-        } else if (state == State.COUNTDOWN && playing.isEmpty()) {
-            cancelTasks();
-            restorePlates();
-            state = State.WAITING;
-            secondsLeft = 0;
-        } else if (state == State.WAITING) {
-            updateCountdown();
-        }
-        reportArena();
+        afterDeparture(wasPlaying);
     }
 
     public void handleQuit(Player player) {
@@ -650,8 +640,16 @@ public final class SnakePartyManager {
         clearGameState(player);
         HubAPI.clearGame(id);
         removePlayerState(id);
-        if (state == State.RUNNING && wasPlaying && playing.isEmpty()) {
-            endGame(new LinkedHashSet<>(), "&7所有人都离开了，本局结束。");
+        afterDeparture(wasPlaying);
+    }
+
+    private void afterDeparture(boolean wasPlaying) {
+        if (state == State.RUNNING && wasPlaying) {
+            if (playing.isEmpty()) {
+                endGame(new LinkedHashSet<>(), "&7所有人都离开了，本局结束。");
+            } else {
+                checkWin();
+            }
         } else if (state == State.COUNTDOWN && playing.isEmpty()) {
             cancelTasks();
             restorePlates();
@@ -857,18 +855,19 @@ public final class SnakePartyManager {
         pendingWinners = winners;
         pendingEndMessage = reason;
         if (session == null || session.state().isFinal()) {
-            doEndGame();
+            doEndGame(EndReason.ROUND_END);
             return;
         }
         session.end(EndReason.ROUND_END);
     }
 
     /** 真正的收场逻辑。赢家与文案透传，玩家看到的结算不变。 */
-    void doEndGame() {
+    void doEndGame(EndReason endReason) {
         Set<UUID> winners = pendingWinners;
         String reason = pendingEndMessage != null ? pendingEndMessage : "&7对局结束。";
         pendingWinners = null;
         pendingEndMessage = null;
+        countdown.cancel();
         if (state != State.RUNNING && state != State.COUNTDOWN) {
             return;
         }
@@ -883,6 +882,24 @@ public final class SnakePartyManager {
             broadcast(reason);
         }
 
+        // 父派对强停或删房时没有本局结果。清理玩家，跳过排名、加分和向派对上报。
+        if (endReason.recordsScore() && winners != null) {
+            finishScoredRound(winners);
+        } else {
+            returnPlayers(Set.of());
+        }
+        playing.clear();
+        eliminated.clear();
+        elimOrder.clear();
+        waiting.clear();
+        colors.clear();
+        lastFloor.clear();
+        pendingPlates.clear();
+        updateCountdown();
+        reportArena();
+    }
+
+    private void finishScoredRound(Set<UUID> winners) {
         // 前三名：获胜者并列第一；被淘汰的按淘汰顺序倒序补第二、第三
         List<UUID> firsts = new ArrayList<>(winners);
         List<UUID> seconds = new ArrayList<>();
@@ -922,7 +939,10 @@ public final class SnakePartyManager {
         // 不管有没有人获胜都要上报，否则街机派对会一直等不到本局结束
         ArcadeBridge.report("snakeparty", firsts, seconds, thirds);
         broadcast("&6===============================");
+        returnPlayers(winners);
+    }
 
+    private void returnPlayers(Set<UUID> winners) {
         Set<UUID> all = new LinkedHashSet<>();
         all.addAll(playing);
         all.addAll(eliminated);
@@ -936,15 +956,6 @@ public final class SnakePartyManager {
             }
             HubAPI.clearGame(id);
         }
-        playing.clear();
-        eliminated.clear();
-        elimOrder.clear();
-        waiting.clear();
-        colors.clear();
-        lastFloor.clear();
-        pendingPlates.clear();
-        updateCountdown();
-        reportArena();
     }
 
     // ---------- 每局循环 ----------

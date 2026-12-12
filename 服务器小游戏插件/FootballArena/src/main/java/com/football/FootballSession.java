@@ -29,8 +29,8 @@ final class FootballSession extends GameSession {
 
     private final FootballManager manager;
 
-    FootballSession(FootballManager manager, String arenaName) {
-        super("football", arenaName);
+    FootballSession(FootballManager manager, String key) {
+        super("football", key, null, com.hub.room.RoomManager.room(key) == null ? null : key);
         this.manager = manager;
         // I3 C1：禁破坏本场范围内的方块（`onPlace` 是"足球道具不能当方块放"，属玩法，留在 listener）
         arbiter().on(com.hub.session.EventKind.BLOCK_BREAK, ctx -> {
@@ -41,7 +41,7 @@ final class FootballSession extends GameSession {
             if (name == null) {
                 return;
             }
-            FootballArena a = manager.getArena(name);
+            FootballArena a = manager.liveArena(arenaName());
             if (a == null || !a.isReady()) {
                 return;
             }
@@ -155,7 +155,7 @@ final class FootballSession extends GameSession {
         if (name == null) {
             return;
         }
-        FootballArena a = manager.plugin().getManager().getArena(name);
+        FootballArena a = manager.liveArena(arenaName());
         if (a != null) {
             e.setCancelled(true);
         }

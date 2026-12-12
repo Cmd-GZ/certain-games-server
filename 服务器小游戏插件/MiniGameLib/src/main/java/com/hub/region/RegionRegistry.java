@@ -43,26 +43,52 @@ public final class RegionRegistry {
         }
     }
 
-    private static final Map<String, ArenaRegion> REGIONS = new LinkedHashMap<>();
+    private record Slot(String game, String arena, String world) {
+        Slot(ArenaRegion r) {
+            this(r.gameKey(), r.arenaName(), r.world());
+        }
+    }
+
+    private record Claim(ArenaRegion region, String roomId) {
+        // 地图按场地名登记；部分旧管理器会再按房间名发布同一场地的地板或近似外接盒。
+        // 只合并这两种别名。其他场地即使游戏相同，也必须继续参与冲突检查。
+        boolean covers(ArenaRegion other) {
+            return roomId != null && (region.sameSlot(other)
+                    || roomId.equals(other.arenaName()) && region.gameKey().equals(other.gameKey())
+                    && region.intersects(other));
+        }
+    }
+
+    private static final Map<Slot, Claim> REGIONS = new LinkedHashMap<>();
     private static volatile boolean summaryPrinted;
 
     private RegionRegistry() {
     }
 
-    private static String slotKey(ArenaRegion r) {
-        return r.gameKey() + "|" + r.arenaName() + "|" + r.world();
+    /** 房间地图的范围由建房时的配置决定，寿命与实例世界一致，游戏重载不能改写它。 */
+    public static synchronized void registerRoom(String roomId, ArenaRegion r) {
+        if (roomId == null || roomId.isBlank() || r == null) {
+            throw new IllegalArgumentException("房间区域必须有房间名和范围");
+        }
+        Claim official = new Claim(r, roomId);
+        REGIONS.values().removeIf(c -> c.roomId() == null && official.covers(c.region()));
+        REGIONS.put(new Slot(r), official);
+        summaryPrinted = false;
     }
 
     /**
      * 登记一块区域。同一 {@code gameKey+arenaName+world} 会被覆盖（重载友好）。
      *
-     * @return 之前是否已存在同槽位（true = 覆盖，false = 新增）
+     * @return 是否覆盖过旧的游戏声明。新增或已有房间地图负责时返回 false。
      */
     public static synchronized boolean register(ArenaRegion r) {
         if (r == null) {
             return false;
         }
-        boolean replaced = REGIONS.put(slotKey(r), r) != null;
+        if (REGIONS.values().stream().anyMatch(c -> c.covers(r))) {
+            return false;
+        }
+        boolean replaced = REGIONS.put(new Slot(r), new Claim(r, null)) != null;
         summaryPrinted = false;   // 有变化，允许重新打印一次汇总
         return replaced;
     }
@@ -73,15 +99,16 @@ public final class RegionRegistry {
             return 0;
         }
         int before = REGIONS.size();
-        REGIONS.keySet().removeIf(k -> k.startsWith(gameKey + "|"));
+        REGIONS.values().removeIf(c -> c.roomId() == null && gameKey.equals(c.region().gameKey()));
         summaryPrinted = false;
         return before - REGIONS.size();
     }
 
     /** 撤销某个游戏在某世界的一块场地。 */
     public static synchronized boolean unregister(String gameKey, String arenaName, String world) {
-        boolean removed = REGIONS.remove(gameKey + "|" + (arenaName == null ? "" : arenaName)
-                + "|" + world) != null;
+        Slot slot = new Slot(gameKey, arenaName == null ? "" : arenaName, world);
+        Claim claim = REGIONS.get(slot);
+        boolean removed = claim != null && claim.roomId() == null && REGIONS.remove(slot, claim);
         if (removed) {
             summaryPrinted = false;
         }
@@ -90,7 +117,7 @@ public final class RegionRegistry {
 
     /** 撤销房间实例世界内的区域，包括游戏在运行时补充的声明。 */
     public static synchronized void unregisterWorld(String world) {
-        if (REGIONS.values().removeIf(region -> region.world().equals(world))) {
+        if (REGIONS.keySet().removeIf(s -> s.world().equals(world))) {
             summaryPrinted = false;
         }
     }
@@ -110,7 +137,8 @@ public final class RegionRegistry {
             return null;
         }
         ArenaRegion best = null;
-        for (ArenaRegion r : REGIONS.values()) {
+        for (Claim c : REGIONS.values()) {
+            ArenaRegion r = c.region();
             if (!r.contains(loc)) {
                 continue;
             }
@@ -131,7 +159,8 @@ public final class RegionRegistry {
             return null;
         }
         ArenaRegion best = null;
-        for (ArenaRegion r : REGIONS.values()) {
+        for (Claim c : REGIONS.values()) {
+            ArenaRegion r = c.region();
             if (!r.contains(loc)) {
                 continue;
             }
@@ -143,7 +172,9 @@ public final class RegionRegistry {
     }
 
     public static synchronized List<ArenaRegion> all() {
-        return new ArrayList<>(REGIONS.values());
+        List<ArenaRegion> result = new ArrayList<>(REGIONS.size());
+        REGIONS.values().forEach(c -> result.add(c.region()));
+        return result;
     }
 
     public static synchronized int size() {
@@ -152,7 +183,7 @@ public final class RegionRegistry {
 
     /** 已声明区域的游戏数（用于 doctor 里显示迁移进度）。 */
     public static synchronized int owners() {
-        return (int) REGIONS.values().stream().map(ArenaRegion::gameKey).distinct().count();
+        return (int) REGIONS.keySet().stream().map(Slot::game).distinct().count();
     }
 
     /**
@@ -161,7 +192,7 @@ public final class RegionRegistry {
      * <p>注意：同游戏的场地**允许**相邻、但重叠通常也是错，所以单独归为 {@code SAME_GAME}。
      */
     public static synchronized List<Conflict> conflicts() {
-        List<ArenaRegion> list = new ArrayList<>(REGIONS.values());
+        List<ArenaRegion> list = all();
         List<Conflict> out = new ArrayList<>();
         for (int i = 0; i < list.size(); i++) {
             for (int j = i + 1; j < list.size(); j++) {
@@ -187,8 +218,8 @@ public final class RegionRegistry {
     /** 空行分隔的区域表（纯文本，给控制台/日志用）。 */
     public static synchronized List<String> tableLines() {
         List<String> out = new ArrayList<>();
-        for (ArenaRegion r : REGIONS.values()) {
-            out.add("  " + r.describe());
+        for (Claim c : REGIONS.values()) {
+            out.add("  " + c.region().describe());
         }
         return out;
     }

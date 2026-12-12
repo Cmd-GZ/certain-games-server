@@ -26,7 +26,7 @@ import java.util.UUID;
  * {@code arena-<场名>.snap}；每局结束 {@link #restoreSnapshot()} 按它把地形重置回保存那一刻
  * （挖掉的雪补回、本局新放的方块清成空气）。快照格式与建筑猜猜乐一致（`x,y,z;blockdata` 每行一格）。
  */
-public class TntRunArena {
+public class TntRunArena implements com.hub.room.ArenaSessions.Arena {
 
     public enum State {
         WAITING, RUNNING
@@ -100,6 +100,18 @@ public class TntRunArena {
         this.name = name;
     }
 
+    void copySnapshotFrom(TntRunArena template) {
+        snapshot.putAll(template.snapshot);
+    }
+
+    // 运行时坐标已绑定实例世界。不要在延迟任务里再按当前命令上下文重定向。
+    private Location location(Location point) {
+        if (point == null) {
+            return null;
+        }
+        return roomKey == null ? com.hub.room.RoomBinding.apply("tntrun", point.clone()) : point.clone();
+    }
+
     public String getName() {
         return name;
     }
@@ -110,7 +122,7 @@ public class TntRunArena {
     }
 
     public Location getPos1() {
-        return  com.hub.room.RoomBinding.apply("tntrun", pos1);
+        return location(pos1);
     }
 
     public void setPos1(Location pos1) {
@@ -118,7 +130,7 @@ public class TntRunArena {
     }
 
     public Location getPos2() {
-        return  com.hub.room.RoomBinding.apply("tntrun", pos2);
+        return location(pos2);
     }
 
     public void setPos2(Location pos2) {
@@ -126,7 +138,7 @@ public class TntRunArena {
     }
 
     public Location getSpawn() {
-        return  com.hub.room.RoomBinding.apply("tntrun", spawn);
+        return location(spawn);
     }
 
     public void setSpawn(Location spawn) {
@@ -134,7 +146,7 @@ public class TntRunArena {
     }
 
     public Location getLobbyPoint() {
-        return  com.hub.room.RoomBinding.apply("tntrun", lobbyPoint);
+        return location(lobbyPoint);
     }
 
     public void setLobbyPoint(Location lobbyPoint) {
@@ -143,7 +155,7 @@ public class TntRunArena {
 
     /** 最上层中心（开局站位圆心）；没设置时返回 null，开局退回出生点。 */
     public Location getCenter() {
-        return  com.hub.room.RoomBinding.apply("tntrun", center);
+        return location(center);
     }
 
     public void setCenter(Location center) {

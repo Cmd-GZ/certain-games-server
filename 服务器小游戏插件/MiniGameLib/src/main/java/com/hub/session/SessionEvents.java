@@ -93,14 +93,16 @@ public final class SessionEvents implements Listener {
         com.hub.util.StartCountdown.playerQuit(id);
         int depth = PlayerSessions.chainOf(id).size();
         if (depth == 0) {
+            com.hub.room.RoomContext.clearPlayer(id);
             return;
         }
         try {
             PlayerSessions.quitToLobby(p);
-            com.hub.room.RoomContext.clearPlayer(p.getUniqueId());
             Bukkit.getLogger().info("[会话] " + p.getName() + " 下线 → 归属链已摘除（" + depth + " 层）");
         } catch (RuntimeException ex) {
             Failures.recordAndWarn("SessionEvents.下线摘链", ex);
+        } finally {
+            com.hub.room.RoomContext.clearPlayer(id);
         }
     }
 

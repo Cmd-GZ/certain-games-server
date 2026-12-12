@@ -123,7 +123,7 @@ public final class Worlds {
 
     /** 把一个坐标编码成 {@code token,x,y,z,yaw,pitch}。 */
     public static String encode(Location loc) {
-        if (loc == null || loc.getWorld() == null) {
+        if (loc == null || !loc.isWorldLoaded()) {
             return "";
         }
         return String.format(java.util.Locale.ROOT, "%s,%.2f,%.2f,%.2f,%.1f,%.1f",
@@ -249,7 +249,8 @@ public final class Worlds {
      * （"读不出来"必须表现为"不动它"）。
      */
     public static void writeLocation(ConfigurationSection sec, String key, Location loc) {
-        if (sec == null || loc == null || loc.getWorld() == null) {
+        // Location 对世界只持有弱引用。实例已回收时 getWorld() 会抛出 World unloaded。
+        if (sec == null || loc == null || !loc.isWorldLoaded()) {
             return;
         }
         // **一律写字符串**（`token, x, y, z[, yaw, pitch]`），不再写序列化 Location。

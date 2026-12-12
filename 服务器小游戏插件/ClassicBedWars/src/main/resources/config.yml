@@ -1,0 +1,20 @@
+# 与上游 BedWars1058 实际配置相同，时间单位为秒。
+waiting:
+  minimum: 2
+  regular: 40
+  half-full: 25
+  full: 5
+respawn: 5
+protection: 4
+rejoin: 300
+shout-cooldown: 30
+# 从开局起的绝对时间。
+events:
+  diamond-2: 360
+  emerald-2: 720
+  diamond-3: 1080
+  emerald-3: 1440
+  beds: 1800
+  dragons: 2400
+  finish: 2520
+ending: 45

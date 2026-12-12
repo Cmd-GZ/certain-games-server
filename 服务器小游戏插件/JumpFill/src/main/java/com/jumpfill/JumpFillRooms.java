@@ -152,6 +152,7 @@ public final class JumpFillRooms {
                 live.startGame(true);
                 return 1;
             }
+            return 0;
         }
         int started = 0;
         for (JumpFillManager manager : new ArrayList<>(liveArenas.values())) {
@@ -190,19 +191,27 @@ public final class JumpFillRooms {
         JumpFillManager manager = key == null ? defaultManager : liveArena(key);
         manager.leave(p, silent);
         if (key != null) {
-            playerKey.remove(p.getUniqueId());
-            if (!key.equals(JumpFillManager.ARENA) && manager.idle()) {
-                manager.shutdown();
-                liveArenas.remove(key);
-                keyArena.remove(key);
-                if (key.equals(lastJoinedKey)) {
-                    lastJoinedKey = null;
-                }
+            playerKey.remove(p.getUniqueId(), key);
+            if (manager.idle()) {
+                release(manager);
             }
         }
     }
 
-    /** 关服：所有房间的实例都收尾。 */
+    /** 只释放这一次会话的实例，同名重建后不能碰新房间。 */
+    void release(JumpFillManager manager) {
+        String key = manager.roomKey();
+        if (key.equals(JumpFillManager.ARENA) || !liveArenas.remove(key, manager)) {
+            return;
+        }
+        keyArena.remove(key);
+        playerKey.values().removeIf(key::equals);
+        if (key.equals(lastJoinedKey)) {
+            lastJoinedKey = null;
+        }
+        manager.shutdown();
+    }
+
     public void shutdownAll() {
         for (JumpFillManager manager : liveArenas.values()) {
             manager.shutdown();

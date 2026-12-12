@@ -61,7 +61,7 @@ public final class RoomBinding {
      * @return 换绑后的坐标；没有房间或 loc 为 null 时原样返回
      */
     public static Location apply(String gameKey, Location loc) {
-        if (loc == null) {
+        if (loc == null || !loc.isWorldLoaded()) {
             return null;
         }
         World w = worldFor(gameKey);

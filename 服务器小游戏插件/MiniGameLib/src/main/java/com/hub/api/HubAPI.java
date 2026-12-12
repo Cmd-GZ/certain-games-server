@@ -239,10 +239,27 @@ public final class HubAPI {
         }
     }
 
+    /** 房间名可以马上复用，不能等定时巡检来回收上一次的上报。 */
+    public static void forgetRoom(String roomId) {
+        HubService s = service;
+        if (s != null && roomId != null && !roomId.isBlank()) {
+            try {
+                s.forgetRoom(roomId);
+            } catch (RuntimeException ex) {
+                Failures.recordAndWarn("HubAPI.forgetRoom/" + roomId, ex);
+            }
+        }
+    }
+
     // ---------- 大厅 ----------
 
     /** 传送到大厅并给菜单道具。 */
     public static void teleportToLobby(Player player) {
+        // 子游戏主动结算时仍要释放各模块的玩家索引，但退出整个派对只能由父局或玩家决定。
+        if (player != null && com.hub.session.GameSession.returningToParent(player.getUniqueId())) {
+            notifyLobbyHandlers(player);
+            return;
+        }
         HubService s = service;
         if (s != null) {
             s.teleportToLobby(player);
@@ -280,7 +297,7 @@ public final class HubAPI {
     // ---------- 回主城联动（小游戏插件接入） ----------
 
     private static final List<Consumer<Player>> lobbyHandlers = new CopyOnWriteArrayList<>();
-    private static volatile boolean notifyingLobby = false;
+    private static final java.util.Set<UUID> notifyingLobby = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /**
      * 游戏插件注册"玩家回主城"回调：玩家执行 /hub 或右键回主城道具时，
@@ -295,10 +312,9 @@ public final class HubAPI {
 
     /** 内部：玩家回主城时通知所有已注册游戏插件（防递归）。 */
     public static void notifyLobbyHandlers(Player p) {
-        if (notifyingLobby) {
+        if (!notifyingLobby.add(p.getUniqueId())) {
             return;
         }
-        notifyingLobby = true;
         try {
             for (Consumer<Player> h : lobbyHandlers) {
                 try {
@@ -311,7 +327,7 @@ public final class HubAPI {
                 }
             }
         } finally {
-            notifyingLobby = false;
+            notifyingLobby.remove(p.getUniqueId());
         }
     }
 

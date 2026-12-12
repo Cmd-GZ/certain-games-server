@@ -135,7 +135,8 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             return forced;   // 调度回调显式指定的那一场
         }
         String roomId = com.hub.room.RoomContext.currentRoomId();
-        if (roomId == null) {
+        var room = com.hub.room.RoomManager.room(roomId);
+        if (room == null || !"arcadeparty".equals(room.game())) {
             return null;
         }
         final String key = roomId;
@@ -618,15 +619,36 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     }
 
     public boolean isWaiting(Player player) {
-        return party().waiting.contains(player.getUniqueId());
+        Party owner = partyOfPlayer(player.getUniqueId());
+        return owner != null && owner.waiting.contains(player.getUniqueId());
     }
 
     public boolean isPlaying(Player player) {
-        return party().playing.contains(player.getUniqueId());
+        Party owner = partyOfPlayer(player.getUniqueId());
+        return owner != null && owner.playing.contains(player.getUniqueId());
     }
 
     public boolean isInParty(Player player) {
-        return isWaiting(player) || isPlaying(player);
+        return stateOf(player) != null;
+    }
+
+    /** 玩家事件没有控制台命令的房间上下文，读状态时不能创建派对或落入别的房间。 */
+    State stateOf(Player player) {
+        UUID id = player.getUniqueId();
+        Party owner = partyOfPlayer(id);
+        return owner != null && (owner.playing.contains(id) || owner.waiting.contains(id)) ? owner.state : null;
+    }
+
+    void withPlayer(Player player, Runnable action) {
+        Party owner = partyOfPlayer(player.getUniqueId());
+        if (owner != null) {
+            withParty(owner, () -> com.hub.room.RoomContext.runIn(owner.roomId, action));
+        }
+    }
+
+    Location lobbyOf(Player player) {
+        Party owner = partyOfPlayer(player.getUniqueId());
+        return owner == null ? null : com.hub.room.RoomContext.callIn(owner.roomId, this::getLobby);
     }
 
     public boolean isAdmin(Player player) {
@@ -658,13 +680,18 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     }
 
     public List<String> enabledGameKeys() {
+        return playableGameKeys("");
+    }
+
+    /** enabled 决定随机池。单开子游戏时仍检查命令和可用场地，只选择玩家指定的游戏。 */
+    private List<String> playableGameKeys(String singleGame) {
         ConfigurationSection sec = plugin.getConfig().getConfigurationSection("games");
         List<String> out = new ArrayList<>();
         if (sec == null) {
             return out;
         }
         for (String key : sec.getKeys(false)) {
-            if (!sec.getBoolean(key + ".enabled", true)) {
+            if (singleGame.isEmpty() ? !sec.getBoolean(key + ".enabled", true) : !key.equals(singleGame)) {
                 continue;
             }
             String join = sec.getString(key + ".join-command", "");
@@ -883,6 +910,10 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
     }
 
     public void leave(Player player, boolean silent) {
+        withPlayer(player, () -> leaveCurrent(player, silent));
+    }
+
+    private void leaveCurrent(Player player, boolean silent) {
         UUID id = player.getUniqueId();
         boolean wasWaiting = party().waiting.remove(id);
         boolean wasPlaying = party().playing.remove(id);
@@ -927,16 +958,16 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
      * 是框架/游戏自己发的，不会走到这里，所以不会误伤"正常结算后回主城"。
      */
     public void handleHubCommand(Player player) {
-        if (!isInParty(player)) {
-            return;
+        if (isPlaying(player)) {
+            leave(player, true);
         }
-        if (party().state == State.WAITING) {
-            return;   // 等待阶段交给 lobby 回调统一处理
-        }
-        leave(player, true);
     }
 
-    public void handleQuit(Player player) {
+    void handleQuit(Party owner, Player player) {
+        withParty(owner, () -> com.hub.room.RoomContext.runIn(owner.roomId, () -> quitCurrent(player)));
+    }
+
+    private void quitCurrent(Player player) {
         UUID id = player.getUniqueId();
         boolean wasWaiting = party().waiting.remove(id);
         boolean wasPlaying = party().playing.remove(id);
@@ -1001,14 +1032,17 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             updateCountdown();
             return;
         }
-        List<String> pool = enabledGameKeys();
+        com.hub.room.RoomManager.Room roomNow = partyRoom();
+        String singleGame = roomNow != null && isPartyOfOne() ? roomNow.policy("single-game", "") : "";
+        List<String> pool = playableGameKeys(singleGame);
         if (pool.isEmpty()) {
-            broadcastWaiting("&c没有启用任何小游戏（config.yml 的 games 段或 /arcade menu）。");
+            broadcastWaiting(singleGame.isEmpty()
+                    ? "&c没有启用任何小游戏（config.yml 的 games 段或 /arcade menu）。"
+                    : "&c所选小游戏暂时不可用，请检查场地和配置的命令。");
             return;
         }
         // **房间模式**：只打这个房间里**真有场地**的子游戏（房间地图是事实源）。
         // 否则会出现"派对选了 4 个游戏、房间里只有 1 个"的情况——那些关卡根本没地方跑。
-        com.hub.room.RoomManager.Room roomNow = partyRoom();
         plugin.getLogger().info("[派对调试] partyRoom=" + (roomNow == null ? "null"
                 : roomNow.roomId + "/" + roomNow.game() + " 子游戏=" + roomNow.subGames()));
         if (roomNow != null) {
@@ -1893,7 +1927,8 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
 
     /** 颁奖台上还没揭晓的玩家不能移动。 */
     public boolean isPodiumFrozen(Player player) {
-        return player != null && party().podiumFrozen.contains(player.getUniqueId());
+        Party owner = player == null ? null : partyOfPlayer(player.getUniqueId());
+        return owner != null && owner.podiumFrozen.contains(player.getUniqueId());
     }
 
     // ---------- 冻结期间的临时飞行权限 ----------

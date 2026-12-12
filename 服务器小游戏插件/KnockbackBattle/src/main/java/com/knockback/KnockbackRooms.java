@@ -1,7 +1,10 @@
 package com.knockback;
 
+import com.hub.room.GameDelegation;
 import com.hub.room.RoomContext;
 import com.hub.room.RoomManager;
+import com.hub.session.PlayerSessions;
+import com.hub.util.Chat;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 
@@ -32,7 +35,7 @@ public final class KnockbackRooms {
     private final Map<String, KnockbackManager> liveArenas = new LinkedHashMap<>();
     /** 默认（没有房间上下文时）那一份。 */
     private final KnockbackManager defaultManager;
-    /** 最近一次有人 join 的房间键：控制台执行 {@code /race start} 时靠它找对房间。 */
+    /** 最近一次有人 join 的房间键：控制台执行 {@code /kb start} 时靠它找对房间。 */
     private String lastJoinedKey;
 
     public KnockbackRooms(KnockbackPlugin plugin) {
@@ -67,7 +70,8 @@ public final class KnockbackRooms {
         }
         KnockbackManager created = new KnockbackManager(plugin, key);
         RoomManager.Room room = RoomManager.room(key);
-        World roomWorld = room == null ? null : room.world;
+        World stage = RoomContext.callIn(key, () -> GameDelegation.worldFor(GAME_KEY));
+        World roomWorld = stage != null ? stage : (room == null ? null : room.world);
         if (roomWorld != null) {
             // 钉住房间世界：RoomBinding 是"按游戏一个槽"，两房间同时跑会互相覆盖
             created.arena().bindWorld(roomWorld);
@@ -102,16 +106,24 @@ public final class KnockbackRooms {
     /** 这个玩家所在房间的那一份状态；没有房间记录时就是默认那一份。 */
     public KnockbackManager forPlayer(Player p) {
         String key = p == null ? null : playerKey.get(p.getUniqueId());
-        return key == null ? defaultManager : liveArena(key);
+        return key == null ? defaultManager : liveArenas.getOrDefault(key, defaultManager);
     }
 
     /** 控制台/无玩家上下文：最近一个有人加入的房间；都没有时是默认实例。 */
     public KnockbackManager lastJoined() {
-        return lastJoinedKey == null ? defaultManager : liveArena(lastJoinedKey);
+        return liveArenas.getOrDefault(lastJoinedKey, defaultManager);
     }
 
     /** 玩家加入：先按房间算出键、拿到那一份状态，再让它自己走原逻辑。 */
     public boolean join(Player p) {
+        var owner = PlayerSessions.sessionOf(p.getUniqueId());
+        var task = GameDelegation.forPlayer(p.getUniqueId());
+        // 直接执行 /kb join 不应在别的游戏或派对的等待世界创建场地。
+        if (owner != null && !GAME_KEY.equals(owner.gameKey())
+                && (task == null || !GAME_KEY.equals(task.game()) || task.parentSession() != owner)) {
+            Chat.send(p, "&e你已在其他对局中，请先退出。");
+            return false;
+        }
         String key = RoomContext.roomKeyFor(p, GAME_KEY, KnockbackManager.ARENA);
         keyArena.put(key, KnockbackManager.ARENA);
         KnockbackManager manager = liveArena(key);
@@ -119,31 +131,46 @@ public final class KnockbackRooms {
         if (ok || manager.isInGame(p)) {
             playerKey.put(p.getUniqueId(), key);
             lastJoinedKey = key;
+        } else if (manager.idle()) {
+            release(manager);
         }
         return ok;
     }
 
     /** 玩家离开：按玩家记录路由到正确的那一份，然后摘掉记录。 */
     public void leave(Player p, boolean silent) {
-        String key = playerKey.get(p.getUniqueId());
-        KnockbackManager manager = key == null ? defaultManager : liveArena(key);
+        KnockbackManager manager = forPlayer(p);
         manager.leave(p, silent);
-        if (key != null) {
-            playerKey.remove(p.getUniqueId());
-            if (!key.equals(KnockbackManager.ARENA) && manager.idle()) {
-                manager.shutdown();
-                liveArenas.remove(key);
-                keyArena.remove(key);
-                if (key.equals(lastJoinedKey)) {
-                    lastJoinedKey = null;
-                }
-            }
+        detach(p, manager);
+        if (manager.idle()) {
+            release(manager);
         }
+    }
+
+    void detach(Player p, KnockbackManager manager) {
+        String key = manager.roomKey();
+        if (liveArenas.get(key) == manager) {
+            playerKey.remove(p.getUniqueId(), key);
+        }
+    }
+
+    /** 强制删房或掉线时不保证收到回城回调。只移除结束的那个实例，避免误删同名新房。 */
+    void release(KnockbackManager manager) {
+        String key = manager.roomKey();
+        if (key.equals(KnockbackManager.ARENA) || !liveArenas.remove(key, manager)) {
+            return;
+        }
+        keyArena.remove(key);
+        playerKey.values().removeIf(key::equals);
+        if (key.equals(lastJoinedKey)) {
+            lastJoinedKey = null;
+        }
+        manager.shutdown();
     }
 
     /** 关服：所有房间的实例都收尾。 */
     public void shutdownAll() {
-        for (KnockbackManager manager : liveArenas.values()) {
+        for (KnockbackManager manager : java.util.List.copyOf(liveArenas.values())) {
             manager.shutdown();
         }
         liveArenas.clear();
@@ -167,9 +194,7 @@ public final class KnockbackRooms {
         String ctx = com.hub.room.RoomContext.currentRoomId();
         if (ctx != null) {
             KnockbackManager live = liveArenas.get(ctx);
-            if (live != null) {
-                return live;
-            }
+            return live == null ? defaultManager : live;
         }
         return lastJoined();
     }

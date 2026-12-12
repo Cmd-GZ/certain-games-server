@@ -1,6 +1,8 @@
 package com.football;
 
 import com.hub.session.EndReason;
+import com.hub.room.RoomContext;
+import com.hub.room.RoomManager;
 
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
@@ -64,8 +66,7 @@ public class FootballManager {
 
     /** D22：每个场地一个会话（多图游戏）。 */
     private final Map<String, FootballSession> sessions = new LinkedHashMap<>();
-    private FootballArena.Team pendingWinner;
-    private boolean pendingHasWinner;
+    private final Map<String, FootballArena.Team> pendingWinners = new LinkedHashMap<>();
 
     private final Map<UUID, String> playerKey = new LinkedHashMap<>();
     private final Map<String, String> keyArena = new LinkedHashMap<>();
@@ -85,11 +86,9 @@ public class FootballManager {
     }
 
     public FootballArena liveArena(String key) {
- if (key == null) {
-     // **静默 null 是最难查的 bug**：join() 里 key 还没算出来就调 liveArena
-     // 会得到 null → 上层"场不存在"→ 命令返回 true、控制台无日志。
-     throw new IllegalStateException("FootballArena: liveArena(null) —— 调用点没有先算房间键");
- }
+        if (key == null) {
+            return null;
+        }
         FootballArena live = liveArenas.get(key);
         if (live != null) {
             return live;
@@ -98,7 +97,13 @@ public class FootballManager {
         if (tpl == null) {
             return null;
         }
-        FootballArena copy = tpl.copyConfig();
+        // 启动时 tpl: 坐标尚未解析。只在本房间的上下文中读本份场地。
+        var section = plugin.getConfig().getConfigurationSection("arenas." + tpl.getName());
+        FootballArena copy = section != null && RoomManager.room(key) != null
+                ? RoomContext.callIn(key, () -> FootballArena.load(tpl.getName(), section)) : tpl.copyConfig();
+        if (!copy.isReady()) {
+            return copy;
+        }
         copy.setRoomKey(key);
         liveArenas.put(key, copy);
         return copy;
@@ -108,10 +113,7 @@ public class FootballManager {
     private FootballArena liveArenaInRoom() {
         String ctx = com.hub.room.RoomContext.currentRoomId();
         if (ctx != null) {
-            FootballArena live = liveArenas.get(ctx);
-            if (live != null) {
-                return live;
-            }
+            return liveArenas.get(ctx);
         }
         return liveArenas.isEmpty() ? null : liveArenas.values().iterator().next();
     }
@@ -128,7 +130,7 @@ public class FootballManager {
     private FootballSession ensureSession(String key) {
         FootballSession s = sessions.get(key);
         if (s == null || s.state().isFinal()) {
-            s = new FootballSession(this, arenaNameOfKey(key));
+            s = new FootballSession(this, key);
             sessions.put(key, s);
         }
         return s;
@@ -213,6 +215,13 @@ public class FootballManager {
     }
 
     /** 关服兜底：清掉所有场的展示实体球（球实体 setPersistent(false) 不落盘，这里防热重载残留）。 */
+    void shutdown() {
+        List.copyOf(sessions.values()).forEach(s -> s.end(EndReason.ADMIN_STOP));
+        liveSidebar.dispose();
+        cleanupBalls();
+        saveData();
+    }
+
     public void cleanupBalls() {
         for (FootballBall ball : balls.values()) {
             ball.remove();
@@ -371,9 +380,11 @@ public class FootballManager {
     private void reportArena(FootballArena a) {
         boolean playing = a.getState() == FootballArena.State.RUNNING;
         String extra = playing ? "比分 " + a.getScoreRed() + ":" + a.getScoreBlue() : null;
-        HubAPI.setArena(GAME_NAME, a.getName(),
-                playing ? GameState.PLAYING : GameState.WAITING, a.getPlayers().size(), extra);
-        HubAPI.setArenaSpectator(GAME_NAME, a.getName(), a.getCenter());
+        RoomContext.runIn(a.roomKey(), () -> {
+            HubAPI.setArena(GAME_NAME, a.getName(),
+                    playing ? GameState.PLAYING : GameState.WAITING, a.getPlayers().size(), extra);
+            HubAPI.setArenaSpectator(GAME_NAME, a.getName(), a.getCenter());
+        });
     }
 
     // ---------- 玩家会话 ----------
@@ -393,12 +404,16 @@ public class FootballManager {
             msg(p, "&c你已在其他场。");
             return false;
         }
-        if (a.getState() == FootballArena.State.RUNNING) {
-            msg(p, "&c该场正在游戏中。");
+        String key = RoomContext.roomKeyFor(p, "football", arenaName);
+        keyArena.put(key, arenaName);
+        a = liveArena(key);
+        if (a == null || !a.isReady()) {
+            keyArena.remove(key);
+            msg(p, "&c该场未配置完成。" + (a == null ? "" : "还缺：" + String.join("、", a.missingPoints())));
             return false;
         }
-        if (!a.isReady()) {
-            msg(p, "&c该场未配置完成，还缺：" + String.join("、", a.missingPoints()));
+        if (a.getState() == FootballArena.State.RUNNING) {
+            msg(p, "&c该场正在游戏中。");
             return false;
         }
         int max = plugin.getConfig().getInt("max-players", 10);
@@ -406,22 +421,15 @@ public class FootballManager {
             msg(p, "&c人数已满（&e" + max + "&c）。");
             return false;
         }
-        // D22：键 = 房间 id（有房间时）；本局状态落在"本房间的"运行时场地实例上
-        String key = com.hub.room.RoomContext.roomKeyFor(p, "football", arenaName);
-        keyArena.put(key, arenaName);
-        FootballArena live = liveArena(key);
-        if (live != null) {
-            a = live;
-        }
-        playerArena.put(id, arenaName);
-        playerKey.put(id, key);
         FootballSession sess = ensureSession(key);
         if (!sess.join(p)) {
             if (sess.players().isEmpty()) {
-                sessions.remove(key);
+                sess.end(EndReason.ABORT);
             }
             return false;
         }
+        playerArena.put(id, arenaName);
+        playerKey.put(id, key);
         a.getPlayers().add(id);
         a.recordJoin(id);   // D21：记加入 tick + 随机名次（同 tick 随机选主持人）
         p.getInventory().clear();
@@ -449,10 +457,11 @@ public class FootballManager {
     /** silent=true 用于主城回主城回调（不在场中时别刷提示，见 docs/开发须知.md 第 5 节）。 */
     public void leave(Player p, boolean silent) {
         UUID id = p.getUniqueId();
+        String key = playerKey.remove(id);
         String name = playerArena.remove(id);
         // I1：从该场地的会话上摘掉自己（漏了会让玩家卡在"已在等待中"）
         if (name != null) {
-            FootballSession sess = sessions.get(name);
+            FootballSession sess = sessions.get(key);
             if (sess != null && !sess.state().isFinal()) {
                 sess.leave(p);
             }
@@ -463,7 +472,7 @@ public class FootballManager {
             }
             return;
         }
-        FootballArena a = liveArena(keyOf(p.getUniqueId()));
+        FootballArena a = liveArenas.get(key);
         if (a != null) {
             a.getPlayers().remove(id);
             a.removeFromTeams(id);
@@ -490,8 +499,10 @@ public class FootballManager {
         }
         p.setGameMode(GameMode.SURVIVAL);
         p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
-        HubAPI.teleportToLobby(p);
-        msg(p, "&7你已离开。");
+        if (!silent) {
+            HubAPI.teleportToLobby(p);
+            msg(p, "&7你已离开。");
+        }
     }
 
     /** 等待阶段选队（旗帜）。开赛后不可再选。 */
@@ -513,8 +524,8 @@ public class FootballManager {
     // ---------- 开赛 ----------
 
     public boolean start(Player op, String arenaName) {
-        FootballArena a = op != null ? liveArena(keyOf(op.getUniqueId()))
-                : liveArenaInRoom();   // 控制台开局时 op==null（以前这里直接 NPE）
+        FootballArena a = op != null && playerArena.containsKey(op.getUniqueId())
+                ? liveArena(keyOf(op.getUniqueId())) : liveArenaInRoom();   // 控制台开局时 op==null（以前这里直接 NPE）
         if (a == null) {
             msg(op, "&c场不存在。");
             return false;
@@ -546,21 +557,21 @@ public class FootballManager {
      * 不重建的话离场玩家回大厅后要一直冻到倒计时结束。
      */
     private void restartStartCountdown(FootballArena a) {
-        if (startCountdown == null || !startCountdown.isRunning(a.getName())) {
+        if (startCountdown == null || !startCountdown.isRunning(a.roomKey())) {
             return;
         }
-        startCountdown.cancel(a.getName());
+        startCountdown.cancel(a.roomKey());
         if (a.getState() != FootballArena.State.RUNNING || a.getPlayers().isEmpty()) {
             return;
         }
-        if (!startCountdown.begin(a.getName(), new ArrayList<>(a.getPlayers()), () -> launchMatch(a))) {
+        if (!startCountdown.begin(a.roomKey(), new ArrayList<>(a.getPlayers()), () -> launchMatch(a))) {
             launchMatch(a);
         }
     }
 
     /** 开赛倒计时（已分队、已传送、冻结中）：这期间不让提前用冲刺/高跳道具。 */
     private boolean inStartCountdown(FootballArena a) {
-        return startCountdown != null && startCountdown.isRunning(a.getName());
+        return startCountdown != null && startCountdown.isRunning(a.roomKey());
     }
 
     /**
@@ -575,7 +586,7 @@ public class FootballManager {
             return; // 已在倒计时/对局中，重复触发（连点开始纸）不再开第二次
         }
         prepareMatch(a);
-        if (startCountdown().begin(a.getName(), new ArrayList<>(a.getPlayers()), () -> launchMatch(a))) {
+        if (startCountdown().begin(a.roomKey(), new ArrayList<>(a.getPlayers()), () -> launchMatch(a))) {
             return;
         }
         launchMatch(a); // 倒计时被关掉（countdown.enabled=false）或全局抑制时直接开球
@@ -717,7 +728,7 @@ public class FootballManager {
             material = Material.WHITE_CONCRETE;
         }
         double scale = plugin.getConfig().getDouble("ball.scale", 0.9);
-        FootballBall ball = balls.computeIfAbsent(a.getName(), n -> new FootballBall(plugin));
+        FootballBall ball = balls.computeIfAbsent(a.roomKey(), n -> new FootballBall(plugin));
         ball.spawn(at, material, scale);
     }
 
@@ -728,7 +739,7 @@ public class FootballManager {
         cancelPause(a);
         a.setPhase(FootballArena.Phase.KICKOFF);
         a.setLastTouch(null, null);
-        FootballBall ball = balls.get(a.getName());
+        FootballBall ball = balls.get(a.roomKey());
         Location spot = a.getCenter();
         if (ball != null && spot != null) {
             ball.freeze(spot);
@@ -746,7 +757,7 @@ public class FootballManager {
         }
         broadcast(a, kt.display() + "&e 开球！球在中央，等待 "
                 + KICKOFF_TIMEOUT_S + " 秒内不开自动开出。");
-        kickoffDeadline.put(a.getName(), System.currentTimeMillis() + KICKOFF_TIMEOUT_S * 1000L);
+        kickoffDeadline.put(a.roomKey(), System.currentTimeMillis() + KICKOFF_TIMEOUT_S * 1000L);
     }
 
     /** 开球被踢出（或超时自动开出）后的收尾：换回普通装备、阶段切 PLAY。 */
@@ -755,7 +766,7 @@ public class FootballManager {
             return;
         }
         a.setPhase(FootballArena.Phase.PLAY);
-        kickoffDeadline.remove(a.getName());
+        kickoffDeadline.remove(a.roomKey());
         for (UUID id : a.getPlayers()) {
             Player p = Bukkit.getPlayer(id);
             if (p != null) {
@@ -780,7 +791,7 @@ public class FootballManager {
         if (a == null || a.getState() != FootballArena.State.RUNNING) {
             return;
         }
-        FootballBall ball = balls.get(name);
+        FootballBall ball = balls.get(a.roomKey());
         if (ball == null || !ball.isAlive()) {
             return;
         }
@@ -910,11 +921,11 @@ public class FootballManager {
 
     private void tickAll() {
         updateLiveBoards();
-        for (FootballArena a : arenas.values()) {
+        for (FootballArena a : new ArrayList<>(liveArenas.values())) {
             if (a.getState() != FootballArena.State.RUNNING) {
                 continue;
             }
-            FootballBall ball = balls.get(a.getName());
+            FootballBall ball = balls.get(a.roomKey());
             if (ball == null || !ball.isAlive()) {
                 continue;
             }
@@ -942,8 +953,8 @@ public class FootballManager {
             }
             recoverIfFellOutOfWorld(a, ball);
             if (a.getPhase() == FootballArena.Phase.KICKOFF
-                    && kickoffDeadline.containsKey(a.getName())
-                    && System.currentTimeMillis() > kickoffDeadline.get(a.getName())) {
+                    && kickoffDeadline.containsKey(a.roomKey())
+                    && System.currentTimeMillis() > kickoffDeadline.get(a.roomKey())) {
                 autoKickoff(a);
             }
             if (Bukkit.getCurrentTick() % 20 == 0) {
@@ -989,7 +1000,7 @@ public class FootballManager {
     private void handleGoal(FootballArena a, FootballArena.Team side) {
         FootballArena.Team scorer = side.other();
         a.addScore(scorer);
-        FootballBall ball = balls.get(a.getName());
+        FootballBall ball = balls.get(a.roomKey());
         if (ball != null) {
             Location l = ball.location();
             if (l != null) {
@@ -1019,23 +1030,23 @@ public class FootballManager {
         }
         // GOAL_PAUSE 定格几秒后重置站位、由失球方开球
         a.setPhase(FootballArena.Phase.GOAL_PAUSE);
-        FootballBall b = balls.get(a.getName());
+        FootballBall b = balls.get(a.roomKey());
         if (b != null) {
             b.freeze(null);
         }
         a.setKickoffTeam(side); // 失球方开球
-        BukkitTask old = pauseTasks.remove(a.getName());
+        BukkitTask old = pauseTasks.remove(a.roomKey());
         if (old != null) {
             old.cancel();
         }
-        pauseTasks.put(a.getName(), Bukkit.getScheduler().runTaskLater(plugin,
+        pauseTasks.put(a.roomKey(), Bukkit.getScheduler().runTaskLater(plugin,
                 () -> startKickoff(a), GOAL_PAUSE_MS / 50L));
     }
 
     /** 开球超时：自动往对方半场开出中等力度。 */
     private void autoKickoff(FootballArena a) {
         FootballArena.Team kt = a.getKickoffTeam();
-        FootballBall ball = balls.get(a.getName());
+        FootballBall ball = balls.get(a.roomKey());
         if (ball == null || !ball.isAlive() || a.getCenter() == null) {
             releaseKickoff(a);
             return;
@@ -1081,7 +1092,7 @@ public class FootballManager {
         String phaseHint = switch (a.getPhase()) {
             case KICKOFF -> {
                 // 开球超时倒数（动作栏每秒刷新，到 0 由 autoKickoff 自动开出）
-                long deadline = kickoffDeadline.getOrDefault(a.getName(),
+                long deadline = kickoffDeadline.getOrDefault(a.roomKey(),
                         System.currentTimeMillis() + KICKOFF_TIMEOUT_S * 1000L);
                 long kickLeft = Math.max(0, (deadline - System.currentTimeMillis() + 999) / 1000);
                 yield "&e【开球倒计时 &f" + kickLeft + "s&e】";
@@ -1117,7 +1128,7 @@ public class FootballManager {
         if (++boardTick % 20 != 0) {
             return;
         }
-        for (FootballArena a : arenas.values()) {
+        for (FootballArena a : liveArenas.values()) {
             if (a.getState() != FootballArena.State.RUNNING) {
                 continue;
             }
@@ -1136,7 +1147,7 @@ public class FootballManager {
         List<LiveSidebar.Line> lines = new ArrayList<>();
         lines.add(new LiveSidebar.Line("§c红队", a.getScoreRed()));
         lines.add(new LiveSidebar.Line("§9蓝队", a.getScoreBlue()));
-        liveSidebar.update("football:" + a.getName(), "&a&l绿茵足球 · 比分", a.getPlayers(), lines);
+        liveSidebar.update("football:" + a.roomKey(), "&a&l绿茵足球 · 比分", a.getPlayers(), lines);
         refreshTeamColors();
         ensureJerseys(a);
     }
@@ -1169,36 +1180,41 @@ public class FootballManager {
 
     /** 收场入口（I4）：先让会话 end()，再由 onEnd 回到 doEndMatch。 */
     private void endMatch(FootballArena a, FootballArena.Team winner) {
-        pendingWinner = winner;
-        pendingHasWinner = winner != null;
+        if (winner != null) {
+            pendingWinners.put(a.roomKey(), winner);
+        }
         FootballSession sess = sessionOf(a);
         if (sess == null || sess.state().isFinal()) {
-            doEndMatch(a.getName());
+            doEndMatch(a.roomKey());
             return;
         }
         sess.end(EndReason.ROUND_END);
     }
 
     /** 真正的收场逻辑。赢家透传，玩家看到的结算不变。 */
-    void doEndMatch(String arenaName) {
-        FootballArena a = arenas.get(arenaName);
+    void doEndMatch(String key) {
+        FootballArena a = liveArenas.remove(key);
+        FootballArena.Team winner = pendingWinners.remove(key);
+        sessions.remove(key);
+        keyArena.remove(key);
+        WaitCountdown wait = waits.remove(key);
+        if (wait != null) {
+            wait.cancel();
+        }
         if (a == null) {
             return;
         }
-        FootballArena.Team winner = pendingHasWinner ? pendingWinner : null;
-        pendingWinner = null;
-        pendingHasWinner = false;
-        liveSidebar.hide("football:" + a.getName());
+        liveSidebar.hide("football:" + a.roomKey());
         // 倒计时中途结算：先把倒计时（含冻结）停掉，再把人送回主城
         if (startCountdown != null) {
-            startCountdown.cancel(a.getName());
+            startCountdown.cancel(a.roomKey());
         }
         cancelPause(a);
-        kickoffDeadline.remove(a.getName());
+        kickoffDeadline.remove(a.roomKey());
         a.setState(FootballArena.State.WAITING);
         // 注意：这里不能先 resetMatch，否则终场比分会被清成 0:0、胜方队伍也空了（战绩发不出去）。
         reportArena(a);
-        FootballBall ball = balls.remove(a.getName());
+        FootballBall ball = balls.remove(a.roomKey());
         if (ball != null) {
             ball.remove();
         }
@@ -1214,6 +1230,7 @@ public class FootballManager {
         broadcast(a, "&6==============================");
         for (UUID id : new ArrayList<>(a.getPlayers())) {
             Player p = Bukkit.getPlayer(id);
+            playerKey.remove(id);
             clearTeamColor(p);
             sprintCooldown.remove(id);
             jumpCooldown.remove(id);
@@ -1236,13 +1253,14 @@ public class FootballManager {
 
     public void handleQuit(Player p) {
         UUID id = p.getUniqueId();
+        String key = playerKey.remove(id);
         String name = playerArena.remove(id);
         p.setGameMode(GameMode.SURVIVAL);
         items.removeJerseyItem(p); // 掉线别把锁死的队服带进玩家存档
         if (name == null) {
             return;
         }
-        FootballArena a = liveArena(keyOf(p.getUniqueId()));
+        FootballArena a = liveArenas.get(key);
         if (a == null) {
             return;
         }
@@ -1291,7 +1309,10 @@ public class FootballManager {
     // ---------- 等待倒计时 ----------
 
     public int waitingCountOf(String arenaName) {
-        FootballArena a = arenaByName(arenaName);
+        FootballArena a = liveArenas.get(arenaName);
+        if (a == null) {
+            a = arenaByName(arenaName);
+        }
         return a == null ? 0 : a.getPlayers().size();
     }
 
@@ -1321,7 +1342,7 @@ public class FootballManager {
     }
 
     private WaitCountdown wait(FootballArena a) {
-        return waits.computeIfAbsent(a.getName(), n -> new WaitCountdown(plugin, new WaitCountdown.Host() {
+        return waits.computeIfAbsent(a.roomKey(), n -> new WaitCountdown(plugin, new WaitCountdown.Host() {
             @Override
             public Collection<UUID> waitingPlayers() {
                 return a.getPlayers();
@@ -1412,6 +1433,8 @@ public class FootballManager {
                 a.getPlayers().remove(host);
 
                 playerArena.remove(host);
+                playerKey.remove(host);
+                a.removeFromTeams(host);
 
                 FootballSession sess = sessionOf(a);
 
@@ -1448,7 +1471,7 @@ public class FootballManager {
     }
 
     private void cancelWait(FootballArena a) {
-        WaitCountdown w = waits.get(a.getName());
+        WaitCountdown w = waits.get(a.roomKey());
         if (w != null) {
             w.cancel();
         }
@@ -1500,7 +1523,7 @@ public class FootballManager {
         boards.add(Bukkit.getScoreboardManager().getMainScoreboard());
         Set<String> red = new LinkedHashSet<>();
         Set<String> blue = new LinkedHashSet<>();
-        for (FootballArena a : arenas.values()) {
+        for (FootballArena a : liveArenas.values()) {
             if (a.getState() != FootballArena.State.RUNNING) {
                 continue;
             }
@@ -1800,7 +1823,7 @@ public class FootballManager {
     // ---------- 辅助 ----------
 
     private void cancelPause(FootballArena a) {
-        BukkitTask t = pauseTasks.remove(a.getName());
+        BukkitTask t = pauseTasks.remove(a.roomKey());
         if (t != null) {
             t.cancel();
         }
@@ -1849,8 +1872,7 @@ public class FootballManager {
         if (a == null) {
             return null;
         }
-        FootballSession s = sessions.get(a.roomKey());
-        return s != null ? s : sessions.get(a.getName());
+        return sessions.get(a.roomKey());
     }
 
     /** 场地对应的会话键（房间键优先，没有就退回场地名）。 */

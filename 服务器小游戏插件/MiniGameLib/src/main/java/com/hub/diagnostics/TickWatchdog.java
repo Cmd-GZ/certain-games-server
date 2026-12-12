@@ -51,23 +51,19 @@ public final class TickWatchdog {
 
     private static long worstMs;
     private static long totalStalls;
-    private static BukkitTask task;
+    private static volatile BukkitTask task;
     private static volatile long lastTickNanos;
+    private static volatile Thread sampler;
+    private record Sample(long tickStart, String frame) {}
+    private static volatile Sample latest;
 
     private TickWatchdog() {
     }
 
-    /** 在 MiniGameLib 的 onEnable 里调。 */
-    private static volatile Thread mainThread;
-    private static volatile boolean sampling;
-
-    /** 在 MiniGameLib 的 onEnable 里调（此时就在主线程，正好记下它）。 */
+    /** 其余插件仍在启用。第一次调度才开始计时，避免把启动耗时记作单次卡顿。 */
     public static void start(JavaPlugin plugin) {
         stop();
-        mainThread = Thread.currentThread();
-        lastTickNanos = System.nanoTime();
-        task = Bukkit.getScheduler().runTaskTimer(plugin, TickWatchdog::tick, 1L, 1L);
-        startSampler();
+        task = Bukkit.getScheduler().runTaskTimer(plugin, () -> tick(System.nanoTime()), 1L, 1L);
     }
 
     /**
@@ -77,33 +73,29 @@ public final class TickWatchdog {
      * 只能让另一个线程去问它"你现在在哪一行"。
      */
     private static void startSampler() {
-        if (sampling) {
-            return;
-        }
-        sampling = true;
+        Thread target = Thread.currentThread();
         Thread t = new Thread(() -> {
-            while (sampling) {
+            while (sampler == Thread.currentThread()) {
                 try {
                     Thread.sleep(SAMPLE_INTERVAL_MS);
                 } catch (InterruptedException ex) {
                     return;
                 }
-                Thread target = mainThread;
-                if (target == null) {
-                    continue;
-                }
-                long stuckMs = (System.nanoTime() - lastTickNanos) / 1_000_000L;
+                long start = lastTickNanos;
+                long stuckMs = (System.nanoTime() - start) / 1_000_000L;
                 if (stuckMs <= WARN_MS) {
                     continue;   // 主线程转得正常，不采样
                 }
                 StackTraceElement[] stack = target.getStackTrace();
                 String suspect = traceLine(stack, 3);   // 记 3 层，便于判断在等什么
-                if (suspect != null) {
+                if (sampler == Thread.currentThread() && start == lastTickNanos && suspect != null) {
+                    latest = new Sample(start, suspect);
                     OFFENDERS.merge(suspect, 1, Integer::sum);
                 }
             }
         }, "minigame-stall-sampler");
         t.setDaemon(true);
+        sampler = t;
         t.start();
     }
 
@@ -185,14 +177,23 @@ public final class TickWatchdog {
             task.cancel();
             task = null;
         }
-        sampling = false;
+        Thread previous = sampler;
+        sampler = null;
+        if (previous != null) {
+            previous.interrupt();
+        }
+        lastTickNanos = 0L;
+        latest = null;
     }
 
-    private static void tick() {
+    private static void tick(long now) {
         long prev = lastTickNanos;
-        long now = System.nanoTime();
-        long deltaMs = Math.max(0L, (now - prev) / 1_000_000L);
         lastTickNanos = now;
+        if (prev == 0L) {
+            startSampler();
+            return;
+        }
+        long deltaMs = Math.max(0L, (now - prev) / 1_000_000L);
         recordTickInterval(prev, now, deltaMs);
         if (deltaMs <= WARN_MS) {
             return;
@@ -202,7 +203,10 @@ public final class TickWatchdog {
             if (deltaMs > worstMs) {
                 worstMs = deltaMs;
             }
-            RECENT.addLast(new Stall(System.currentTimeMillis(), deltaMs, latestSuspect()));
+            // 本次未采到栈时留空，不能把历史累计最常见的帧算作本次原因。
+            Sample sample = latest;
+            RECENT.addLast(new Stall(System.currentTimeMillis(), deltaMs,
+                    sample != null && sample.tickStart() == prev ? sample.frame() : null));
             while (RECENT.size() > KEEP) {
                 RECENT.removeFirst();
             }
@@ -210,13 +214,9 @@ public final class TickWatchdog {
         // 记进统一的失败登记处，doctor 里能直接看到
         Failures.record("主线程卡顿",
                 new IllegalStateException(deltaMs + "ms（" + (deltaMs >= SEVERE_MS ? "严重" : "警告") + "）"));
-        try {
-            if (deltaMs >= SEVERE_MS) {
-                Bukkit.getLogger().warning("[主线程卡顿] 单次阻塞 " + deltaMs + "ms"
-                        + "（正常一 tick 约 50ms；查一下是不是有同步文件 IO / 重循环）");
-            }
-        } catch (Throwable ignored) {
-            // 还没进服务器上下文
+        if (deltaMs >= SEVERE_MS) {
+            Bukkit.getLogger().warning("[主线程卡顿] 单次阻塞 " + deltaMs + "ms"
+                    + "（正常一 tick 约 50ms；查一下是不是有同步文件 IO / 重循环）");
         }
     }
 
@@ -294,12 +294,6 @@ public final class TickWatchdog {
         return max;
     }
 
-    /** 最近一次采样到的可疑帧（可能为 null，例如卡在纯 JVM 代码里）。 */
-    private static String latestSuspect() {
-        var list = offenders();
-        return list.isEmpty() ? null : list.get(0).getKey();
-    }
-
     public static long worstMs() {
         return worstMs;
     }
@@ -318,6 +312,7 @@ public final class TickWatchdog {
     public static void reset() {
         synchronized (RECENT) {
             RECENT.clear();
+            latest = null;
             OFFENDERS.clear();
             worstMs = 0;
             totalStalls = 0;

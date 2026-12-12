@@ -1,0 +1,6 @@
+name: MiniGameCombat
+version: '0.1.0'
+main: com.minigamecombat.MiniGameCombatPlugin
+api-version: '1.21'
+description: 按小游戏框架中的对局规则应用战斗机制
+depend: [MiniGameLib]

@@ -15,7 +15,6 @@ import org.bukkit.event.player.PlayerCommandPreprocessEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.event.player.PlayerTeleportEvent;
 import org.bukkit.inventory.InventoryHolder;
@@ -34,7 +33,8 @@ public final class ArcadePartyListener implements Listener {
 
     /** 只有不在小游戏里（等待/过渡/颁奖）时才接管玩家，避免影响子游戏。 */
     private boolean inPartyLobby(Player player) {
-        return manager.isInParty(player) && manager.state() != ArcadePartyManager.State.ROUND;
+        var state = manager.stateOf(player);
+        return state != null && state != ArcadePartyManager.State.ROUND;
     }
 
     @EventHandler(priority = EventPriority.HIGHEST)
@@ -63,8 +63,8 @@ public final class ArcadePartyListener implements Listener {
         }
         if (manager.isStartItem(item)) {
             event.setCancelled(true);
-            if (manager.isAdmin(player) && manager.state() == ArcadePartyManager.State.WAITING) {
-                manager.startParty(true);
+            if (manager.isAdmin(player) && manager.isWaiting(player)) {
+                manager.withPlayer(player, () -> manager.startParty(true));
             }
             return;
         }
@@ -80,7 +80,8 @@ public final class ArcadePartyListener implements Listener {
         if (event.getTo() == null) {
             return;
         }
-        if (manager.state() == ArcadePartyManager.State.PODIUM
+        var state = manager.stateOf(event.getPlayer());
+        if (state == ArcadePartyManager.State.PODIUM
                 && manager.isPodiumFrozen(event.getPlayer())) {
             manager.onFrozenMove(event.getPlayer());
             Location from = event.getFrom();
@@ -89,10 +90,7 @@ public final class ArcadePartyListener implements Listener {
                     to.getYaw(), to.getPitch()));
             return;
         }
-        if (manager.state() != ArcadePartyManager.State.TRANSITION || !manager.transitionFreeze()) {
-            return;
-        }
-        if (!manager.isInParty(event.getPlayer()) || event.getTo() == null) {
+        if (state != ArcadePartyManager.State.TRANSITION || !manager.transitionFreeze()) {
             return;
         }
         manager.onFrozenMove(event.getPlayer());
@@ -147,11 +145,6 @@ public final class ArcadePartyListener implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onQuit(PlayerQuitEvent event) {
-        manager.handleQuit(event.getPlayer());
-    }
-
     /** /hub、/lobby、/spawn（无参数）= 回主城：派对进行中直接退出整个派对。 */
     @EventHandler(priority = EventPriority.MONITOR)
     public void onCommand(PlayerCommandPreprocessEvent event) {
@@ -177,10 +170,7 @@ public final class ArcadePartyListener implements Listener {
      */
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onTeleport(PlayerTeleportEvent event) {
-        if (manager.state() == ArcadePartyManager.State.WAITING) {
-            return;
-        }
-        if (!manager.isInParty(event.getPlayer())) {
+        if (!manager.isPlaying(event.getPlayer())) {
             return;
         }
         Location to = event.getTo();
@@ -191,7 +181,7 @@ public final class ArcadePartyListener implements Listener {
         if (!to.getWorld().equals(hub.getWorld())) {
             return;
         }
-        Location partyLobby = manager.getLobby();
+        Location partyLobby = manager.lobbyOf(event.getPlayer());
         if (partyLobby != null && partyLobby.getWorld() != null
                 && to.getWorld().equals(partyLobby.getWorld())
                 && to.distanceSquared(partyLobby) <= 9.0) {
@@ -208,7 +198,7 @@ public final class ArcadePartyListener implements Listener {
         if (!inPartyLobby(player)) {
             return;
         }
-        Location target = manager.getLobby();
+        Location target = manager.lobbyOf(player);
         if (target != null) {
             event.setRespawnLocation(target);
         }

@@ -15,6 +15,8 @@ import org.bukkit.inventory.meta.ItemMeta;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -561,69 +563,60 @@ public final class MenuLayout {
     /** 子菜单布局版本：1 = 3 行三款游戏；2 = 6 行四款游戏（含跳水填格）。 */
     private static final int MINI_LIST_VERSION = 2;
 
-    /**
-     * 把烫手山芋 / 雪塔大作战 / 色盲派对 / 跳水填格从主菜单收进「迷你小游戏」子菜单。
-     * 6 行大箱子布局，只迁移一次；用 version 标记，旧版 3 行子菜单会自动升级。
-     */
-    /**
-     * **菜单可达性审计**（R3）：注册了、也有地图，但菜单里**点不到**的游戏。
-     *
-     * <p>为什么要它：菜单是手配的（`menu.items.<槽位>` 的 action），加游戏/改名时很容易漏。
-     * 玩家面对的表现就是"某个游戏明明有，但找不到入口"。
-     * 这里只**报**不改：菜单是玩家看得见的东西，自动塞图标属于产品决策，得人拍板。
-     *
-     * <p>⚠️ 已知限制：注册表的 id 是**显示名**（"建筑猜猜乐"），而 maps.yml 用的是小写 key，
-     * 两套命名目前没有映射关系 —— 所以这里只能用显示名比对，**没法判断"这个游戏有没有地图"**。
-     * 要彻底解决，得让注册表把 key 也登记出来（下一步）。
-     */
-    public void auditMenuReachability() {
-        var reg = plugin.getRegistry();
-        if (reg == null) {
-            return;
-        }
-        java.util.Set<String> reachable = new java.util.LinkedHashSet<>();
-        collectReachable("menu.items", reachable, 0);
-        var subs = plugin.getConfig().getConfigurationSection("menu.sub");
-        if (subs != null) {
-            for (String sub : subs.getKeys(false)) {
-                collectReachable("menu.sub." + sub + ".items", reachable, 1);
-            }
-        }
-        java.util.List<String> missing = new java.util.ArrayList<>();
-        for (var info : reg.getGames()) {
-            if (!reachable.contains(info.id()) && !reachable.contains(info.displayName())) {
-                missing.add(info.displayName());
-            }
-        }
-        if (missing.isEmpty()) {
-            plugin.getLogger().info("[菜单审计] 所有已登记游戏都能从菜单进入（共 "
-                    + reg.getGames().size() + " 个）");
-        } else {
-            plugin.getLogger().warning("[菜单审计] 这些游戏已登记但菜单里点不到（共 "
-                    + missing.size() + " 个）：" + missing);
-        }
-    }
+    private record Entries(Map<String, Integer> roots, Set<String> reachable, Set<String> mini) {}
 
-    /** 递归收集 `game:` 动作指向的游戏显示名（子菜单里也可能有 game: 动作）。 */
-    private void collectReachable(String path, java.util.Set<String> out, int depth) {
-        if (depth > 3) {
-            return;
-        }
-        var items = plugin.getConfig().getConfigurationSection(path);
-        if (items == null) {
-            return;
-        }
-        for (String key : items.getKeys(false)) {
-            String action = items.getString(key + ".action");
-            String[] parsed = parseAction(action);
-            if (parsed == null) {
+    /** 只从普通玩家实际看得到的主菜单出发。旧配置里可能保留同名子菜单或环路。 */
+    private Entries reachableEntries() {
+        Entries entries = new Entries(new LinkedHashMap<>(), new LinkedHashSet<>(), new LinkedHashSet<>());
+        Set<String> visited = new LinkedHashSet<>();
+        var pending = new java.util.ArrayDeque<String>();
+        pending.add("");
+        while (!pending.isEmpty()) {
+            String name = pending.removeFirst();
+            if (!visited.add(name)) {
                 continue;
             }
-            if ("game".equals(parsed[0]) || "arena".equals(parsed[0])) {
-                out.add(parsed[1]);
-            } else if ("open".equals(parsed[0]) && parsed[1] != null) {
-                collectReachable("menu.sub." + parsed[1] + ".items", out, depth + 1);
+            Place place = name.isEmpty() ? Place.MAIN : Place.SUB;
+            int limit = size(place, name);
+            for (int slot = 0; slot < limit; slot++) {
+                Entry item = entry(place, name, slot);
+                if (item == null || item.opOnly()) {
+                    continue;
+                }
+                String[] action = parseAction(item.action());
+                if (action == null) {
+                    continue;
+                }
+                String key = gameKeyOfAction(item.action());
+                if (("open".equals(action[0]) && !com.hub.gui.RoomGui.hasTemplates(key))
+                        || ("game".equals(action[0]) && key == null)) {
+                    pending.add(plugin.getRegistry().canonicalName(action[1]));
+                } else if (key != null) {
+                    entries.reachable().add(key);
+                    if (place == Place.MAIN) {
+                        entries.roots().merge(key, 1, Integer::sum);
+                    } else if ("迷你小游戏".equals(name)) {
+                        entries.mini().add(key);
+                    }
+                }
             }
+        }
+        return entries;
+    }
+
+    /** 常驻设施和未建图游戏走目录提示，不要求它们在指南针里开房。 */
+    public void auditMenuReachability() {
+        var reg = plugin.getRegistry();
+        if (reg == null || !hasMain()) {
+            return;
+        }
+        var seen = reachableEntries().reachable();
+        var mapped = reg.keys().stream().filter(key -> !com.hub.room.GameMaps.mapNames(key).isEmpty()).toList();
+        var missing = mapped.stream().filter(key -> !seen.contains(key)).map(reg::displayOfKey).toList();
+        if (missing.isEmpty()) {
+            plugin.getLogger().info("[菜单审计] " + mapped.size() + " 个已建图游戏均有可达的菜单入口");
+        } else {
+            plugin.getLogger().warning("[菜单审计] 这些游戏有地图但菜单里点不到 " + missing);
         }
     }
 
@@ -645,8 +638,6 @@ public final class MenuLayout {
             return;
         }
         var subGames = new java.util.LinkedHashSet<String>(com.hub.room.PartyGames.all());
-        // **整份菜单里已经出现过的游戏**（根 + 所有子菜单；三种 action 写法都会解析成 key）
-        java.util.Set<String> presentKeys = gameKeysAnywhere();
         int addedRoot = 0, addedSub = 0;
 
         // —— 子小游戏 → 子菜单 ——
@@ -667,6 +658,7 @@ public final class MenuLayout {
                 addedRoot++;
             }
         }
+        Set<String> presentKeys = reachableEntries().reachable();
         for (String key : subGames) {
             String display = reg.displayOfKey(key);
             if (display == null || com.hub.room.GameMaps.mapNames(key).isEmpty()) {
@@ -811,34 +803,6 @@ public final class MenuLayout {
         }
     }
 
-    /** 某一段 items 里已经出现过的游戏 key 集合（root 或某个子菜单）。 */
-    private java.util.Set<String> gameKeysIn(String path) {
-        java.util.Set<String> keys = new java.util.HashSet<>();
-        var items = plugin.getConfig().getConfigurationSection(path);
-        if (items == null) {
-            return keys;
-        }
-        for (String k : items.getKeys(false)) {
-            String key = gameKeyOfAction(items.getString(k + ".action"));
-            if (key != null) {
-                keys.add(key);
-            }
-        }
-        return keys;
-    }
-
-    /** 整个菜单（根 + 所有子菜单）里出现过的游戏 key。 */
-    private java.util.Set<String> gameKeysAnywhere() {
-        java.util.Set<String> all = new java.util.HashSet<>(gameKeysIn("menu.items"));
-        var sub = plugin.getConfig().getConfigurationSection("menu.sub");
-        if (sub != null) {
-            for (String name : sub.getKeys(false)) {
-                all.addAll(gameKeysIn("menu.sub." + name + ".items"));
-            }
-        }
-        return all;
-    }
-
     /**
      * **把"玩家看到的名字"解析成游戏 key**。
      *
@@ -957,19 +921,8 @@ public final class MenuLayout {
         if (reg == null || !hasMain()) {
             return out;
         }
-        java.util.Map<String, Integer> seen = new java.util.HashMap<>();
-        java.util.Map<String, Integer> rootCount = new java.util.HashMap<>();
-        countGames("menu.items", seen);
-        countGames("menu.items", rootCount);
-        var sub = plugin.getConfig().getConfigurationSection("menu.sub");
-        java.util.Set<String> subKeys = new java.util.HashSet<>();
-        if (sub != null) {
-            for (String name : sub.getKeys(false)) {
-                countGames("menu.sub." + name + ".items", seen);
-                subKeys.addAll(gameKeysIn("menu.sub." + name + ".items"));
-            }
-        }
-        for (var e : rootCount.entrySet()) {
+        Entries entries = reachableEntries();
+        for (var e : entries.roots().entrySet()) {
             if (e.getValue() > 1) {
                 out.add("重复入口（主菜单）：" + e.getKey() + " 出现 " + e.getValue() + " 次");
             }
@@ -978,41 +931,18 @@ public final class MenuLayout {
             if (com.hub.room.GameMaps.mapNames(key).isEmpty()) {
                 continue;   // 没地图的游戏本来就点不开（quark / skypit），不算菜单问题
             }
-            if (!seen.containsKey(key)) {
+            if (!entries.reachable().contains(key)) {
                 out.add("没有入口：" + key + "（" + reg.displayOfKey(key) + "）");
                 continue;
             }
             boolean subGame = com.hub.room.PartyGames.isSubGame(key);
-            if (subGame && !subKeys.contains(key)) {
+            if (subGame && !entries.mini().contains(key)) {
                 out.add("子小游戏不在「迷你小游戏」子菜单：" + key);
             }
         }
         return out;
     }
 
-    /**
-     * 统计某段 items 里每个游戏 key 出现几次（**只算"游戏入口"**）。
-     *
-     * <p>`arena:<游戏>|<场地>` 是"这个游戏的场地子菜单"（上游的 单挑 PvP / 密室杀手 就是这种），
-     * 同一个游戏有它**不算重复**；只有两个 `game:` 入口指向同一游戏才是重复。
-     */
-    private void countGames(String path, java.util.Map<String, Integer> seen) {
-        var items = plugin.getConfig().getConfigurationSection(path);
-        if (items == null) {
-            return;
-        }
-        for (String k : items.getKeys(false)) {
-            String action = items.getString(k + ".action");
-            String[] parsed = parseAction(action);
-            if (parsed == null || !("game".equals(parsed[0]) || "cmd".equals(parsed[0]))) {
-                continue;
-            }
-            String key = gameKeyOfAction(action);
-            if (key != null) {
-                seen.merge(key, 1, Integer::sum);
-            }
-        }
-    }
     /** 在某个 items 段里找第一处 action 等于给定值（null = 找第一个空格）。 */
     private int findItemSlot(String path, String action) {
         var items = plugin.getConfig().getConfigurationSection(path);
@@ -1249,7 +1179,7 @@ public final class MenuLayout {
         holder.setInventory(inv);
         for (String key : itemKeys("menu.items")) {
             int slot = slotOfKey(key);
-            if (slot < 0) {
+            if (slot < 0 || slot >= inv.getSize()) {
                 continue;
             }
             Entry e = entry(Place.MAIN, null, slot);
@@ -1283,7 +1213,8 @@ public final class MenuLayout {
         }
         for (String key : itemKeys("menu.sub." + game + ".items")) {
             int slot = slotOfKey(key);
-            if (slot < 0 || used.contains(slot)) {
+            if (slot < 0 || slot >= inv.getSize() || used.contains(slot)
+                    || !p.isOp() && plugin.getConfig().getBoolean(itemPathSub(game, slot) + ".op-only")) {
                 continue;
             }
             SubItem it = subs.get(key);
@@ -1299,7 +1230,7 @@ public final class MenuLayout {
     private int slotForSub(String game, Map<String, SubItem> subs, String arena, List<Integer> used) {
         if (subs.containsKey(arena)) {
             int configured = configuredSubSlot(game, arena);
-            if (configured >= 0 && !used.contains(configured)) {
+            if (configured >= 0 && configured < size(Place.SUB, game) && !used.contains(configured)) {
                 return configured;
             }
         }

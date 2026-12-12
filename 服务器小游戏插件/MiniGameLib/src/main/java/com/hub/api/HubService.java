@@ -68,6 +68,10 @@ public interface HubService {
     /** 场地被删除时通知主城移除其菜单状态。 */
     void removeArena(String game, String arena);
 
+    /** 房间实例已卸载，清掉该实例上报的所有场地和观战信息。 */
+    default void forgetRoom(String roomId) {
+    }
+
     /**
      * 上报某场地的「观战落点」：大厅玩家点这个场地进入观战时，主城把观众传送到这里。
      * <p>

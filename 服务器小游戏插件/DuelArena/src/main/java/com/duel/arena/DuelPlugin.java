@@ -1,10 +1,6 @@
 package com.duel.arena;
 
-import org.bukkit.Bukkit;
-import org.bukkit.GameMode;
 import org.bukkit.plugin.java.JavaPlugin;
-
-import java.util.UUID;
 
 /** 单挑 PvP 主插件类。 */
 public class DuelPlugin extends JavaPlugin {
@@ -36,31 +32,7 @@ public class DuelPlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         if (manager != null) {
-            // 战斗中玩家恢复
-            for (String name : manager.getArenas().keySet()) {
-                DuelArena a = manager.getArena(name);
-                if (a != null) {
-                    manager.restoreFightBlocks(name); // 还原对战中玩家放置的方块
-                    for (UUID id : new UUID[]{a.getFighter1(), a.getFighter2()}) {
-                        if (id == null) {
-                            continue;
-                        }
-                        org.bukkit.entity.Player p = Bukkit.getPlayer(id);
-                        if (p != null && p.isOnline()) {
-                            p.getInventory().clear();
-                            p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
-                            p.setGameMode(GameMode.SURVIVAL);
-                            p.setHealth(20);
-                            p.setFoodLevel(20);
-                            p.setInvulnerable(false);
-                        }
-                    }
-                    a.setFighter1(null);
-                    a.setFighter2(null);
-                    a.setState(DuelArena.State.WAITING);
-                }
-            }
-            manager.saveAll();
+            manager.shutdown();
         }
     }
 

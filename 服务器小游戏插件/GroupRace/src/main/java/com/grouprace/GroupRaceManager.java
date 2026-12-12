@@ -301,6 +301,9 @@ public final class GroupRaceManager {
     }
 
     public void shutdown() {
+        if (startCountdown != null) {
+            startCountdown.cancelAll();
+        }
         countdown.cancel();
         cancelTasks();
         if (lobbyTask != null) {
@@ -1324,19 +1327,24 @@ public final class GroupRaceManager {
         pendingRanking = ranking;
         pendingEndMessage = reason;
         if (session == null || session.state().isFinal()) {
-            doEndGame();
+            doEndGame(EndReason.ROUND_END);
             return;
         }
         session.end(EndReason.ROUND_END);
     }
 
     /** 真正的收场逻辑（由 session.onEnd 回调）。名次与文案都透传，玩家看到的结算不变。 */
-    void doEndGame() {
+    void doEndGame(EndReason endReason) {
         List<UUID> ranking = pendingRanking;
         String reason = pendingEndMessage != null ? pendingEndMessage : "&7比赛结束。";
         pendingRanking = null;
         pendingEndMessage = null;
+        countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancel(roomKey);
+        }
         if (state != State.RUNNING) {
+            plugin.rooms().release(this);
             return;
         }
         cancelTasks();
@@ -1346,6 +1354,49 @@ public final class GroupRaceManager {
         removeAllPigs();
         removeAllLobbyPigs();
 
+        boolean scored = endReason.recordsScore() && ranking != null;
+        if (scored) {
+            award(ranking, reason);
+        }
+        for (UUID id : new ArrayList<>(playing)) {
+            Player player = Bukkit.getPlayer(id);
+            if (player != null && player.isOnline()) {
+                if (scored) {
+                    int place = ranking.indexOf(id);
+                    RaceProgress prog = progress.get(id);
+                    int score = prog == null ? 0 : prog.score;
+                    if (place == 0) {
+                        Chat.title(player, "&6&l冠军！", "&f得分 " + score, 2);
+                    } else if (place == 1) {
+                        Chat.title(player, "&7&l亚军", "&f得分 " + score, 2);
+                    } else if (place == 2) {
+                        Chat.title(player, "&c&l季军", "&f得分 " + score, 2);
+                    } else {
+                        Chat.title(player, "&f再接再厉", "&f得分 " + score, 2);
+                    }
+                }
+                restorePlayer(player);
+                HubAPI.teleportToLobby(player);
+            }
+            HubAPI.clearGame(id);
+        }
+        playing.clear();
+        finished.clear();
+        waiting.clear();
+        progress.clear();
+        jumpHeld.clear();
+        sneakHeld.clear();
+        forwardHeld.clear();
+        backHeld.clear();
+        leftHeld.clear();
+        rightHeld.clear();
+        flightVelocity.clear();
+        allowDismount.clear();
+        updateCountdown();
+        plugin.rooms().release(this);
+    }
+
+    private void award(List<UUID> ranking, String reason) {
         broadcast("&6&l========== 游戏结束 ==========");
         if (reason != null && !reason.isBlank()) {
             broadcast(reason);
@@ -1369,40 +1420,6 @@ public final class GroupRaceManager {
         // 没人完赛也要上报，否则街机派对会一直等不到本局结束
         ArcadeBridge.report("grouprace", firsts, seconds, thirds);
         broadcast("&6===============================");
-
-        for (UUID id : new ArrayList<>(playing)) {
-            Player player = Bukkit.getPlayer(id);
-            if (player != null && player.isOnline()) {
-                int place = ranking.indexOf(id);
-                RaceProgress prog = progress.get(id);
-                int score = prog == null ? 0 : prog.score;
-                if (place == 0) {
-                    Chat.title(player, "&6&l冠军！", "&f得分 " + score, 2);
-                } else if (place == 1) {
-                    Chat.title(player, "&7&l亚军", "&f得分 " + score, 2);
-                } else if (place == 2) {
-                    Chat.title(player, "&c&l季军", "&f得分 " + score, 2);
-                } else {
-                    Chat.title(player, "&f再接再厉", "&f得分 " + score, 2);
-                }
-                restorePlayer(player);
-                HubAPI.teleportToLobby(player);
-            }
-            HubAPI.clearGame(id);
-        }
-        playing.clear();
-        finished.clear();
-        waiting.clear();
-        progress.clear();
-        jumpHeld.clear();
-        sneakHeld.clear();
-        forwardHeld.clear();
-        backHeld.clear();
-        leftHeld.clear();
-        rightHeld.clear();
-        flightVelocity.clear();
-        allowDismount.clear();
-        updateCountdown();
     }
 
     // ---------- 输入 / 骑乘 ----------

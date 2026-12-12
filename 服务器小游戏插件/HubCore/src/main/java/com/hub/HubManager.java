@@ -130,16 +130,23 @@ public class HubManager implements HubService {
         // 玩家用床退出后会话仍挂着他 → 之后点任何别的游戏都被 I1 拒绝
         // （表现为"你正在 luckypillar 的等待中"，重进服务器也无效，只能重启服务器）。
         com.hub.session.PlayerSessions.quitToLobby(p);
+        com.hub.room.RoomContext.clearPlayer(p.getUniqueId());
         clearGame(p.getUniqueId());
+        // 先关掉局内的容器，让光标上的物品在清背包前归还。
+        p.closeInventory();
         Location lobby = getLobby();
         if (lobby != null) {
             p.teleport(lobby);
         }
         giveMenuItem(p);
         p.setGameMode(GameMode.SURVIVAL); // 一律回生存：防止淘汰/对局遗留的观战或创造模式在重连后"无敌/穿墙"（断线回主城的兜底）
-        p.setHealth(20);
-        p.setFoodLevel(20);
         p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
+        p.setAbsorptionAmount(0);
+        p.setHealth(p.getMaxHealth());
+        p.setFoodLevel(20);
+        p.setFireTicks(0);
+        p.setFallDistance(0);
+        p.setVelocity(new org.bukkit.util.Vector());
         // 隐身/发光是写进玩家数据的实体标志：小游戏里 setInvisible(true) 后玩家掉线，
         // 重连会原样恢复，光清药水效果摘不掉。回大厅时一律清掉。
         p.setInvisible(false);
@@ -334,7 +341,7 @@ public class HubManager implements HubService {
             p.sendMessage(LEGACY.deserialize("&7你已经在观战了，右键 &b末影之眼 &7可以退出。"));
             return;
         }
-        if (!isInLobby(p.getUniqueId())) {
+        if (!isInLobby(p.getUniqueId()) || com.hub.session.PlayerSessions.sessionOf(p.getUniqueId()) != null) {
             p.sendMessage(LEGACY.deserialize("&c你还在游戏里，先退出当前对局才能观战。"));
             return;
         }
@@ -377,7 +384,8 @@ public class HubManager implements HubService {
      */
     public boolean spectateRoom(Player p, String roomId) {
         var room = com.hub.room.RoomManager.room(roomId);
-        if (room == null) {
+        if (room == null || !room.acceptingPlayers() || !isInLobby(p.getUniqueId())
+                || com.hub.session.PlayerSessions.sessionOf(p.getUniqueId()) != null) {
             return false;
         }
         String key = room.game() == null || room.game().isBlank() ? room.template.key() : room.game();
@@ -705,6 +713,18 @@ public class HubManager implements HubService {
                 .put(roomKey, new ArenaInfo(state, players, extra));
     }
 
+    @Override
+    public void forgetRoom(String roomId) {
+        roomSpectatorSpots.remove(roomId);
+        for (var byArena : arenaInfos.values()) {
+            byArena.values().removeIf(byRoom -> {
+                byRoom.remove(roomId);
+                return byRoom.isEmpty();
+            });
+        }
+        arenaInfos.values().removeIf(Map::isEmpty);
+    }
+
     /** 清除当前房间的场地状态。管理场地时没有房间上下文，清除整张地图的状态。 */
     public void removeArena(String game, String arena) {
         if (game == null || arena == null) {
@@ -892,7 +912,14 @@ public class HubManager implements HubService {
         // 游戏名先归一化成显示名：场地状态是按显示名存的，动作/子菜单键里可能是 alias 或少了空格
         // （如 单挑PvP / 决斗 -> 单挑 PvP），不归一化会查不到场地而误报"正在游戏中"。
         game = plugin.getRegistry().canonicalName(game);
+        if (slot < 0 || slot >= layout.size(place, game)) {
+            return;
+        }
         if (place == MenuLayout.Place.SUB) {
+            MenuLayout.Entry entry = layout.entry(place, game, slot);
+            if (entry != null && entry.opOnly() && !p.isOp()) {
+                return;
+            }
             MenuLayout.SubItem item = layout.subItem(game, String.valueOf(slot));
             String action = item == null ? null : item.action();
             if (action != null && action.startsWith("arena:")) {
@@ -1040,7 +1067,7 @@ public class HubManager implements HubService {
         // ② 有 join 命令但**没有地图** → 永远造不出房间
         java.util.List<String> noMap = new java.util.ArrayList<>();
         for (String key : inGames) {
-            if (!inMaps.contains(key)) {
+            if (!inMaps.contains(key) && !cfg.getString(key + ".join-command", "").isBlank()) {
                 noMap.add(key);
             }
         }

@@ -1083,6 +1083,7 @@ maps:
     团队2队:
       policy:
         mode: 团队
+        deathswap-teams: '2'
       entry:
         template: ds
         x: 0.5
@@ -1107,11 +1108,10 @@ maps:
           y2: 320
           z2: 512
           game: deathswap
-      policy:
-        deathswap-teams: '2'
     团队3队:
       policy:
         mode: 团队
+        deathswap-teams: '3'
       entry:
         template: ds
         x: 0.5
@@ -1136,11 +1136,10 @@ maps:
           y2: 320
           z2: 512
           game: deathswap
-      policy:
-        deathswap-teams: '3'
     团队4队:
       policy:
         mode: 团队
+        deathswap-teams: '4'
       entry:
         template: ds
         x: 0.5
@@ -1165,8 +1164,6 @@ maps:
           y2: 320
           z2: 512
           game: deathswap
-      policy:
-        deathswap-teams: '4'
   redlight:
     主场地:
       entry:
@@ -1323,3 +1320,433 @@ maps:
           x2: 30000000
           y2: 2048
           z2: 30000000
+
+
+  warbridge:
+    1v1:
+      policy:
+        void-world: 'true'
+        mode: 1v1
+        arena: 1v1
+        team-size: '1'
+        capacity: '2'
+        map-label: 1v1
+      entry:
+        template: warbridge
+        x: -29.469567477425198
+        y: 97.0
+        z: -5.847967840891176
+        yaw: 285.65155029296875
+        pitch: 5.509222984313965
+      worlds:
+      - template: warbridge
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 1v1
+          game: warbridge
+          x1: -55
+          y1: -64
+          z1: -37
+          x2: 58
+          y2: 130
+          z2: 31
+    2v2:
+      policy:
+        void-world: 'true'
+        mode: 2v2
+        arena: 1v1
+        team-size: '2'
+        capacity: '4'
+        map-label: 1v1
+      entry:
+        template: warbridge
+        x: -29.469567477425198
+        y: 97.0
+        z: -5.847967840891176
+        yaw: 285.65155029296875
+        pitch: 5.509222984313965
+      worlds:
+      - template: warbridge
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 1v1
+          game: warbridge
+          x1: -55
+          y1: -64
+          z1: -37
+          x2: 58
+          y2: 130
+          z2: 31
+    4v4:
+      policy:
+        void-world: 'true'
+        mode: 4v4
+        arena: 1v1
+        team-size: '4'
+        capacity: '8'
+        map-label: 1v1
+      entry:
+        template: warbridge
+        x: -29.469567477425198
+        y: 97.0
+        z: -5.847967840891176
+        yaw: 285.65155029296875
+        pitch: 5.509222984313965
+      worlds:
+      - template: warbridge
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 1v1
+          game: warbridge
+          x1: -55
+          y1: -64
+          z1: -37
+          x2: 58
+          y2: 130
+          z2: 31
+  classicbedwars:
+    莲花:
+      policy:
+        void-world: 'true'
+        mode: 单挑
+        team-size: '1'
+        capacity: '8'
+      entry:
+        template: cbw_lotus
+        x: 0.346009
+        y: 118.0
+        z: -0.24828
+        yaw: -0.699106
+        pitch: 0.799088
+      worlds:
+      - template: cbw_lotus
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 莲花
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    屋顶:
+      policy:
+        void-world: 'true'
+        mode: 单挑
+        team-size: '1'
+        capacity: '8'
+      entry:
+        template: cbw_rooftop
+        x: 0.0
+        y: 118.0
+        z: 0.0
+        yaw: 0.0
+        pitch: 0.0
+      worlds:
+      - template: cbw_rooftop
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 屋顶
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    米垃圾:
+      policy:
+        void-world: 'true'
+        mode: 单挑
+        team-size: '1'
+        capacity: '8'
+      entry:
+        template: cbw_mirage
+        x: 0.0
+        y: 134.0
+        z: 0.0
+        yaw: -0.199766
+        pitch: 6.192741
+      worlds:
+      - template: cbw_mirage
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 米垃圾
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    空洞:
+      policy:
+        void-world: 'true'
+        mode: 单挑
+        team-size: '1'
+        capacity: '8'
+      entry:
+        template: cbw_hollow
+        x: 0.485183
+        y: 136.0
+        z: 0.460953
+        yaw: 180.149902
+        pitch: 90.0
+      worlds:
+      - template: cbw_hollow
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 空洞
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    双人莲花:
+      policy:
+        void-world: 'true'
+        mode: 双人
+        team-size: '2'
+        capacity: '16'
+      entry:
+        template: cbw_lotus_duo
+        x: 0.346009
+        y: 118.0
+        z: -0.24828
+        yaw: -0.699106
+        pitch: 0.799088
+      worlds:
+      - template: cbw_lotus_duo
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 双人莲花
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    热气球展:
+      policy:
+        void-world: 'true'
+        mode: 双人
+        team-size: '2'
+        capacity: '16'
+      entry:
+        template: cbw_airshow
+        x: 0.0
+        y: 118.0
+        z: 0.0
+        yaw: -6.492392
+        pitch: 0.199766
+      worlds:
+      - template: cbw_airshow
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 热气球展
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    海岛沙滩:
+      policy:
+        void-world: 'true'
+        mode: 四人
+        team-size: '4'
+        capacity: '16'
+      entry:
+        template: cbw_ashore
+        x: 0.0
+        y: 133.0
+        z: 0.0
+        yaw: 0.0
+        pitch: 0.0
+      worlds:
+      - template: cbw_ashore
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 海岛沙滩
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    丛林实验室:
+      policy:
+        void-world: 'true'
+        mode: 四人
+        team-size: '4'
+        capacity: '16'
+      entry:
+        template: cbw_lab
+        x: 0.44958
+        y: 103.0
+        z: 0.192546
+        yaw: 0.0
+        pitch: 0.0
+      worlds:
+      - template: cbw_lab
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 丛林实验室
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    灯塔:
+      policy:
+        void-world: 'true'
+        mode: 四人
+        team-size: '4'
+        capacity: '16'
+      entry:
+        template: cbw_lighthouse
+        x: 0.0
+        y: 118.0
+        z: 0.0
+        yaw: -9.599593
+        pitch: 16.110645
+      worlds:
+      - template: cbw_lighthouse
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 灯塔
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    泳池派对:
+      policy:
+        void-world: 'true'
+        mode: 四人
+        team-size: '4'
+        capacity: '16'
+      entry:
+        template: cbw_pool
+        x: 0.519538
+        y: 134.0
+        z: 0.53002
+        yaw: 0.149231
+        pitch: -3.900013
+      worlds:
+      - template: cbw_pool
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 泳池派对
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151
+    树:
+      policy:
+        void-world: 'true'
+        mode: 四人
+        team-size: '4'
+        capacity: '16'
+      entry:
+        template: cbw_tree
+        x: 0.0
+        y: 118.0
+        z: 0.0
+        yaw: 5.893095
+        pitch: -5.992976
+      worlds:
+      - template: cbw_tree
+        rules:
+          pvp: true
+          difficulty: NORMAL
+          mob-spawning: false
+          keep-inventory: true
+          fixed-time: 6000
+        regions:
+        - name: 树
+          game: classicbedwars
+          x1: -151
+          y1: -64
+          z1: -151
+          x2: 151
+          y2: 319
+          z2: 151

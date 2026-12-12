@@ -2,34 +2,44 @@ package com.colorparty;
 
 import com.hub.session.EndReason;
 import com.hub.session.GameSession;
+import java.util.UUID;
+import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.event.block.Action;
-import org.bukkit.inventory.ItemStack;
+import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.EntityDamageEvent;
-import org.bukkit.event.block.BlockBreakEvent;
-import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.Location;
-import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.inventory.ItemStack;
 
 /**
- * 色盲派对的对局会话（D22：**每个场地一个会话**）。
+ * 色盲派对的对局会话（D22：**每个房间一个会话**）。
  */
 final class ColorPartySession extends GameSession {
 
     private final ColorPartyManager manager;
+    private final ColorPartyArena arena;
+    private boolean completed;
+    private UUID winner;
 
-    ColorPartySession(ColorPartyManager manager, String arenaName) {
-        super("colorparty", arenaName);
+    ColorPartySession(ColorPartyManager manager, ColorPartyArena arena) {
+        super("colorparty", arena.getName(), null,
+                com.hub.room.RoomManager.room(arena.roomKey()) == null ? null : arena.roomKey());
+        this.arena = arena;
         this.manager = manager;
         // I3 C1：禁改方块（OP 豁免；玩家在本场，或方块落在**正在跑的场地**里都算）
         arbiter()
                 .on(com.hub.session.EventKind.BLOCK_BREAK, this::cancelBlockChange)
                 .on(com.hub.session.EventKind.BLOCK_PLACE, this::cancelBlockChange);
         enterWaiting();
+    }
+
+    void finish(UUID winner) {
+        this.winner = winner;
+        completed = true;
+        end(EndReason.ROUND_END);
     }
 
     void start() {
@@ -43,10 +53,8 @@ final class ColorPartySession extends GameSession {
 
     @Override
     protected void onEnd(EndReason reason) {
-        manager.doEndGame(arenaName());
+        manager.doEndGame(this, arena, completed && reason.recordsScore(), winner);
     }
-
-    // ---------- I3 A 批：从 listener 搬过来的处理器 ----------
 
     @Override
     protected void onPlayerQuit(Player player) {
@@ -56,11 +64,7 @@ final class ColorPartySession extends GameSession {
     @Override
     protected void onPlayerRespawn(PlayerRespawnEvent event) {
         Player p = event.getPlayer();
-        String arenaName = manager.arenaOf(p.getUniqueId());
-        if (arenaName == null) {
-            return;
-        }
-        ColorPartyArena a = manager.getArena(arenaName);
+        ColorPartyArena a = arena;
         if (a == null || !a.getPlayers().contains(p.getUniqueId())) {
             return;
         }
@@ -83,47 +87,37 @@ final class ColorPartySession extends GameSession {
         }
     }
 
-    // ---------- I3：由 listener 机械搬迁过来的处理器（按事件类型分派） ----------
-
     @Override
-    protected void onGameEvent(org.bukkit.event.Event event) {
+    protected void onGameEvent(Event event) {
         if (event instanceof PlayerMoveEvent e) {
-        manager.plugin().getManager().handleMove(e.getPlayer());
-                return;
-        }
-        if (event instanceof EntityDamageEvent e) {
-        if (!(e.getEntity() instanceof Player p)) {
-            return;
-        }
-        if (manager.plugin().getManager().arenaOf(p.getUniqueId()) != null) {
+            manager.handleMove(e.getPlayer());
+        } else if (event instanceof EntityDamageEvent e && e.getEntity() instanceof Player player
+                && manager.arenaOf(player.getUniqueId()) != null) {
             e.setCancelled(true);
         }
-                return;
-        }
-        if (event instanceof PlayerInteractEvent e) {
-        Player p = e.getPlayer();
-        // 配置模式：工具交互
-        if (manager.plugin().getManager().isInSetup(p.getUniqueId())) {
-            if (manager.plugin().getManager().handleSetupTool(p, e.getAction(), e.getClickedBlock())) {
-                e.setCancelled(true);
-                return;
-            }
-        }
-        if (e.getAction() != Action.RIGHT_CLICK_AIR && e.getAction() != Action.RIGHT_CLICK_BLOCK) {
+    }
+
+    @Override
+    protected void onPlayerInteract(PlayerInteractEvent event) {
+        Player player = event.getPlayer();
+        if (manager.isInSetup(player.getUniqueId())
+                && manager.handleSetupTool(player, event.getAction(), event.getClickedBlock())) {
+            event.setCancelled(true);
             return;
         }
-        ItemStack item = e.getItem();
+        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) {
+            return;
+        }
+        ItemStack item = event.getItem();
         if (item == null) {
             return;
         }
         if (item.getType() == Material.PAPER) {
-            e.setCancelled(true);
-            manager.plugin().getManager().handleStartPaper(p);
+            event.setCancelled(true);
+            manager.handleStartPaper(player);
         } else if (item.getType() == Material.RED_BED) {
-            e.setCancelled(true);
-            manager.plugin().getManager().handleLeaveBed(p);
-        }
-                return;
+            event.setCancelled(true);
+            manager.handleLeaveBed(player);
         }
     }
 }

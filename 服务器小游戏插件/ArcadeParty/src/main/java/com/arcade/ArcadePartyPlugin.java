@@ -34,7 +34,7 @@ public final class ArcadePartyPlugin extends JavaPlugin {
         // 对局中/过渡/颁奖阶段，小游戏结算会调用 HubAPI.teleportToLobby 把玩家送回主城，
         // 那只是回大厅的传送，不能当成“玩家主动离开”，否则一局结束人就被移光了。
         HubAPI.registerLobbyHandler(player -> {
-            if (manager.state() == ArcadePartyManager.State.WAITING) {
+            if (manager.isWaiting(player)) {
                 manager.leave(player, true);
             }
         });

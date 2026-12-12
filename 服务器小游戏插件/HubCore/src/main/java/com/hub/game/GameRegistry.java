@@ -1,6 +1,9 @@
 package com.hub.game;
 
 import com.hub.HubCorePlugin;
+import com.hub.api.CombatRules;
+import com.hub.api.Contract;
+import com.hub.diagnostics.Failures;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -38,10 +41,6 @@ public class GameRegistry {
     /** 小写游戏 key（maps.yml / games.yml / players.yml 用的那套）→ 注册表 id（显示名）。 */
     private final Map<String, String> byKey = new java.util.LinkedHashMap<>();
 
-    /** 玩家 key 映射（同时同步进 byKey）。 */
-    /** scanPluginsFolder 阶段先记 key→插件名，等 register() 完成后回填 key→id。 */
-    private final Map<String, String> pendingKeys = new java.util.LinkedHashMap<>();
-
     private final Map<String, String> byPlugin = new LinkedHashMap<>(); // 插件名 -> id（插件用自己的插件名就能引用到游戏）
 
     public GameRegistry(HubCorePlugin plugin) {
@@ -53,17 +52,14 @@ public class GameRegistry {
         byId.clear();
         byName.clear();
         byPlugin.clear();
+        byKey.clear();
+        contracts.clear();
         registerFromConfig();
-        pendingKeys.clear();
-        scanPluginsFolder();
-        // 回填：把"key → 插件名"解析成"key → 注册表 id"
-        for (Map.Entry<String, String> e : pendingKeys.entrySet()) {
-            String id = canonicalName(e.getValue());
-            if (id != null) {
-                byKey.put(e.getKey(), id);
-            }
-        }
-        pendingKeys.clear();
+        Map<String, Integer> contractByKey = new LinkedHashMap<>();
+        Map<String, String> combatDefaults = new LinkedHashMap<>();
+        scanPluginsFolder(contractByKey, combatDefaults);
+        Contract.setDeclarations(contractByKey);
+        CombatRules.setDefaults(combatDefaults);
         plugin.getLogger().info("HubCore 已登记 " + byId.size() + " 个游戏：" + String.join(", ", byId.keySet()));
     }
 
@@ -120,7 +116,7 @@ public class GameRegistry {
         return java.util.Map.copyOf(contracts);
     }
 
-    private void scanPluginsFolder() {
+    private void scanPluginsFolder(Map<String, Integer> contractByKey, Map<String, String> combatDefaults) {
         File pluginsDir = plugin.getDataFolder().getParentFile();
         File[] jars = pluginsDir == null ? null : pluginsDir.listFiles((d, n) -> n.toLowerCase(Locale.ROOT).endsWith(".jar"));
         if (jars == null) {
@@ -134,6 +130,9 @@ public class GameRegistry {
             String display;
             String icon;
             String color;
+            String key = "";
+            String combat = null;
+            Integer contract = null;
             try (JarFile jf = new JarFile(jar)) {
                 ZipEntry entry = jf.getJarEntry("plugin.yml");
                 if (entry == null) {
@@ -141,7 +140,8 @@ public class GameRegistry {
                 }
                 try (InputStream in = jf.getInputStream(entry)) {
                     String content = new String(in.readAllBytes(), StandardCharsets.UTF_8);
-                    YamlConfiguration cfg = YamlConfiguration.loadConfiguration(new StringReader(content));
+                    YamlConfiguration cfg = new YamlConfiguration();
+                    cfg.load(new StringReader(content));
                     ConfigurationSection mg = cfg.getConfigurationSection("minigame");
                     if (!cfg.getBoolean("minigame-game", false) && mg == null) {
                         continue; // 不是标记过的小游戏插件
@@ -149,14 +149,9 @@ public class GameRegistry {
                     pluginName = cfg.getString("name", jar.getName());
                     if (mg != null) {
                         display = mg.getString("name", pluginName);
-                        String key = mg.getString("key", "");
-                        if (key != null && !key.isBlank()) {
-                            synchronized (this) {
-                                byKey.put(key.toLowerCase(java.util.Locale.ROOT), null);
-                                pendingKeys.put(key.toLowerCase(java.util.Locale.ROOT), pluginName);
-                            }
-                        }
-                        contracts.put(pluginName, mg.getInt("contract", -1));
+                        key = mg.getString("key", "");
+                        combat = mg.getString("combat");
+                        contract = mg.getInt("contract", -1);
                         icon = mg.getString("icon", "GRASS_BLOCK");
                         color = mg.getString("color", "");
                     } else {
@@ -166,10 +161,10 @@ public class GameRegistry {
                     }
                 }
             } catch (Exception ex) {
-                plugin.getLogger().warning("读取插件 " + jar.getName() + " 的 plugin.yml 失败：" + ex.getMessage());
+                Failures.recordAndWarn("GameRegistry.读取声明/" + jar.getName(), ex);
                 continue;
             }
-            // 只登记已加载且启用的插件（防止把停用的插件也显示出来）
+            // 依赖 HubCore 的游戏此时已加载但可能还未 onEnable。
             if (Bukkit.getPluginManager().getPlugin(pluginName) == null) {
                 plugin.getLogger().info("跳过未加载的小游戏插件：" + pluginName);
                 continue;
@@ -181,6 +176,17 @@ public class GameRegistry {
             GameInfo actual = get(display) == null ? get(pluginName) : get(display);
             if (actual != null) {
                 byPlugin.put(pluginName, actual.id());
+                if (key != null && !key.isBlank()) {
+                    String canonical = key.toLowerCase(Locale.ROOT);
+                    byKey.put(canonical, actual.displayName());
+                    contractByKey.put(canonical, contract == null ? -1 : contract);
+                    if (combat != null) {
+                        combatDefaults.put(canonical, combat);
+                    }
+                }
+                if (contract != null) {
+                    contracts.put(pluginName, contract);
+                }
             }
         }
     }
@@ -215,6 +221,9 @@ public class GameRegistry {
         if (id == null) {
             id = byPlugin.get(idOrName);
         }
+        if (id == null) {
+            id = byName.get(byKey.get(idOrName.toLowerCase(Locale.ROOT)));
+        }
         return id == null ? null : byId.get(id);
     }
 
@@ -227,6 +236,9 @@ public class GameRegistry {
     /** 当前登记的全部游戏（保持登记顺序）。 */
     /** 这个显示名对应的**小写游戏 key**（maps.yml / games.yml 那套）；没有就 null。 */
     public synchronized String keyOf(String idOrDisplay) {
+        if (idOrDisplay != null && byKey.containsKey(idOrDisplay.toLowerCase(Locale.ROOT))) {
+            return idOrDisplay.toLowerCase(Locale.ROOT);
+        }
         String id = canonicalName(idOrDisplay);
         if (id == null) {
             return null;

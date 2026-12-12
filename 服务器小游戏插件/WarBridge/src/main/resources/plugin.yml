@@ -1,0 +1,24 @@
+name: WarBridge
+version: '0.2.0'
+main: com.warbridge.WarBridgePlugin
+api-version: '1.21'
+description: 战桥，双队搭桥、进球与复活
+depend: [MiniGameLib, HubCore]
+softdepend: [MiniGameCombat]
+
+minigame-game: true
+minigame:
+  contract: 1
+  combat: legacy-1.8
+  key: warbridge
+  name: 战桥
+  icon: RED_TERRACOTTA
+  color: 'b'
+
+commands:
+  warbridge:
+    description: 战桥对局、装备布局与战绩
+    aliases: [wb]
+permissions:
+  warbridge.admin:
+    default: op

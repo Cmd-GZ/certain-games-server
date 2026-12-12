@@ -50,7 +50,8 @@ public final class ArrowRainManager {
 
     /** D22：会话层按场地键索引（单图游戏只有一个键）。 */
     private final java.util.Map<String, ArrowRainSession> sessions = new java.util.LinkedHashMap<>();
-    private boolean pendingTimeUp;
+    private Boolean pendingTimeUp;
+    private BukkitTask endTask;
     private ArrowRainSession session;
 
     private ArrowRainSession ensureSession() {
@@ -339,6 +340,11 @@ public final class ArrowRainManager {
     }
 
     public void shutdown() {
+        countdown.cancel();
+        if (endTask != null) {
+            endTask.cancel();
+            endTask = null;
+        }
         if (gameTask != null) {
             gameTask.cancel();
             gameTask = null;
@@ -919,24 +925,31 @@ public final class ArrowRainManager {
     private void endGame(boolean timeUp) {
         pendingTimeUp = timeUp;
         if (session == null || session.state().isFinal()) {
-            doEndGame();
+            doEndGame(EndReason.ROUND_END);
             return;
         }
         session.end(EndReason.ROUND_END);
     }
 
     /** 真正的收场逻辑。timeUp 透传，玩家看到的结算不变。 */
-    void doEndGame() {
-        boolean timeUp = pendingTimeUp;
-        pendingTimeUp = false;
-        if (state == State.RUNNING) {
-            finishGame(timeUp, true);
+    void doEndGame(EndReason endReason) {
+        boolean scored = endReason.recordsScore() && pendingTimeUp != null;
+        boolean timeUp = Boolean.TRUE.equals(pendingTimeUp);
+        pendingTimeUp = null;
+        countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancel(roomKey);
         }
+        if (state != State.RUNNING) {
+            plugin.rooms().release(this);
+            return;
+        }
+        finishGame(timeUp, scored);
     }
 
     public void abortGame() {
-        if (state == State.RUNNING) {
-            finishGame(false, false);
+        if (state == State.RUNNING && session != null && !session.state().isClosed()) {
+            session.end(EndReason.ADMIN_STOP);
         }
     }
 
@@ -956,7 +969,9 @@ public final class ArrowRainManager {
         }
         if (!award) {
             broadcastGame("&e本局已被管理员结束。");
-            ArcadeBridge.aborted("arrowrain");
+            if (session != null && session.parent() != null && session.parent().endReason() == null) {
+                ArcadeBridge.aborted("arrowrain");
+            }
         } else if (winners.isEmpty()) {
             broadcastGame("&e所有人都被淘汰了，本局平局。");
         } else if (timeUp) {
@@ -985,7 +1000,12 @@ public final class ArrowRainManager {
             }
         }
         updateSidebar();
-        Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, endDelayTicks());
+        // 派对下一 tick 即可切关，不能把上一局的回城留到下一局。独立静态场保留结算展示。
+        if (!award || (session != null && (session.parent() != null || session.roomId() != null))) {
+            finishEnd();
+        } else {
+            endTask = Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, endDelayTicks());
+        }
     }
 
     private String winnerNames() {
@@ -998,6 +1018,7 @@ public final class ArrowRainManager {
     }
 
     private void finishEnd() {
+        endTask = null;
         for (UUID id : allPlayers()) {
             Player player = Bukkit.getPlayer(id);
             if (player != null && player.isOnline()) {
@@ -1020,6 +1041,7 @@ public final class ArrowRainManager {
         liveSidebar.hide(sidebarKey);
         countdown.update();
         reportArena();
+        plugin.rooms().release(this);
     }
 
     private void recordFirst(UUID id) {

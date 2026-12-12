@@ -98,8 +98,8 @@ public final class ArcadeMenu implements InventoryHolder {
                     + plugin.getConfig().getString("games." + key + ".join-command", ""))));
             lore.add(Chat.noItalic(Chat.color("&7开始命令：&f"
                     + plugin.getConfig().getString("games." + key + ".start-command", ""))));
-            lore.add(Chat.noItalic(Chat.color(enabled ? "&a已启用" : "&c已禁用")));
-            lore.add(Chat.noItalic(Chat.color("&e点击切换启用/禁用")));
+            lore.add(Chat.noItalic(Chat.color(enabled ? "&a参与派对随机抽取" : "&7不参与派对随机抽取")));
+            lore.add(Chat.noItalic(Chat.color("&e点击切换，单独选图不受影响")));
             meta.lore(lore);
             item.setItemMeta(meta);
         }

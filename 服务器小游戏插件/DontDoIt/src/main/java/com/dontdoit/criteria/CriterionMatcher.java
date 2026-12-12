@@ -128,7 +128,7 @@ public final class CriterionMatcher {
     }
 
     private boolean matchHurtByEntity(Player player, Criterion c, Event event) {
-        if (!(event instanceof EntityDamageEvent e) || e.getEntity().getUniqueId() != player.getUniqueId()) {
+        if (!(event instanceof EntityDamageEvent e) || !e.getEntity().getUniqueId().equals(player.getUniqueId())) {
             return false;
         }
         Entity source = e.getDamageSource().getCausingEntity();

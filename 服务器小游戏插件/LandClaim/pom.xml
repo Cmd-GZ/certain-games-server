@@ -6,7 +6,7 @@
 
     <groupId>com.landclaim</groupId>
     <artifactId>land-claim</artifactId>
-    <version>1.8.0</version>
+    <version>1.8.1</version>
     <packaging>jar</packaging>
 
     <name>LandClaim</name>
@@ -39,7 +39,7 @@
         <dependency>
             <groupId>com.hub</groupId>
             <artifactId>minigame-lib</artifactId>
-            <version>1.47.1</version>
+            <version>1.48.0</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>

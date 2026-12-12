@@ -1,6 +1,9 @@
 package com.colorparty;
 
 import com.hub.session.EndReason;
+import com.hub.room.ArenaSessions;
+import com.hub.room.RoomContext;
+import com.hub.room.RoomManager;
 
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
@@ -77,77 +80,8 @@ public class ColorPartyManager {
     private final ColorPartyPlugin plugin;
     private final LiveSidebar liveSidebar;
     private final Map<String, ColorPartyArena> arenas = new LinkedHashMap<>();
+    private final ArenaSessions<ColorPartyArena, ColorPartySession> matches = new ArenaSessions<>();
 
-    /** D22：每个场地一个会话（多图游戏）。 */
-    private final Map<String, ColorPartySession> sessions = new LinkedHashMap<>();
-
-    private final Map<UUID, String> playerKey = new LinkedHashMap<>();
-    private final Map<String, String> keyArena = new LinkedHashMap<>();
-    private final Map<String, ColorPartyArena> liveArenas = new LinkedHashMap<>();
-
-    public String keyOf(UUID id) {
-        String k = playerKey.get(id);
-        if (k != null) {
-            return k;
-        }
-        String name = playerArena.get(id);
-        return name == null ? null : name;
-    }
-
-    public String arenaNameOfKey(String key) {
-        return keyArena.getOrDefault(key, key);
-    }
-
-    public ColorPartyArena liveArena(String key) {
- if (key == null) {
-     // **静默 null 是最难查的 bug**：join() 里 key 还没算出来就调 liveArena
-     // 会得到 null → 上层"场不存在"→ 命令返回 true、控制台无日志。
-     throw new IllegalStateException("ColorParty: liveArena(null) —— 调用点没有先算房间键");
- }
-        ColorPartyArena live = liveArenas.get(key);
-        if (live != null) {
-            return live;
-        }
-        ColorPartyArena tpl = arenas.get(arenaNameOfKey(key));
-        if (tpl == null) {
-            return null;
-        }
-        ColorPartyArena copy = tpl.copyConfig();
-        copy.setRoomKey(key);
-        liveArenas.put(key, copy);
-        return copy;
-    }
-
-    /** 控制台开局用：房间上下文优先，否则退回最近用到的那一间（无玩家时没有 keyOf 可用）。 */
-    private ColorPartyArena liveArenaInRoom() {
-        String ctx = com.hub.room.RoomContext.currentRoomId();
-        if (ctx != null) {
-            ColorPartyArena live = liveArenas.get(ctx);
-            if (live != null) {
-                return live;
-            }
-        }
-        return liveArenas.isEmpty() ? null : liveArenas.values().iterator().next();
-    }
-
-    private ColorPartyArena arenaByName(String arenaName) {
-        for (ColorPartyArena live : liveArenas.values()) {
-            if (arenaName.equals(live.getName())) {
-                return live;
-            }
-        }
-        return arenas.get(arenaName);
-    }
-
-    private ColorPartySession ensureSession(String key) {
-        ColorPartySession s = sessions.get(key);
-        if (s == null || s.state().isFinal()) {
-            s = new ColorPartySession(this, arenaNameOfKey(key));
-            sessions.put(key, s);
-        }
-        return s;
-    }
-    private final Map<UUID, String> playerArena = new LinkedHashMap<>();
     /** 每个场一个等待倒计时实例（公共库 com.hub.util.WaitCountdown）。 */
     private final Map<String, WaitCountdown> waits = new LinkedHashMap<>();
     /** 每 10 tick 兜底检测一次「掉到淘汰线以下」的定时任务（移动事件之外的安全网）。 */
@@ -170,7 +104,7 @@ public class ColorPartyManager {
 
     /** 有没有玩家在场（等待室也算）—— /cp reload 的判定。 */
     public boolean hasPlayers() {
-        return !playerArena.isEmpty();
+        return matches.hasPlayers();
     }
 
     /** reload：重读 config.yml 的数值项；场地 / 告示牌等结构仍以启动时载入的为准。 */
@@ -218,7 +152,7 @@ public class ColorPartyManager {
     /** 启动淘汰线兜底检测：每 10 tick 检测一次所有对局中玩家的 Y。 */
     private void startCheckTask() {
         checkTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            for (ColorPartyArena a : arenas.values()) {
+            for (ColorPartyArena a : matches.active()) {
                 if (a.getState() != ColorPartyArena.State.RUNNING) {
                     continue;
                 }
@@ -238,12 +172,15 @@ public class ColorPartyManager {
 
     /** 插件卸载：停任务 + 还原所有场地 + 兜底退出配置模式。 */
     public void shutdown() {
-        liveSidebar.hideAll();
+        matches.shutdown();
+        if (startCountdown != null) {
+            startCountdown.cancelAll();
+        }
+        liveSidebar.dispose();
         if (checkTask != null) {
             checkTask.cancel();
             checkTask = null;
         }
-        restoreAllBlocks();
         setup.exitAll();
     }
 
@@ -255,12 +192,6 @@ public class ColorPartyManager {
         } else if (changed < 0) {
             plugin.getLogger().warning("场 " + a.getName() + " 没有地图快照，地板保持最后的颜色"
                     + "（用绿宝石或 /cp save 重新保存一次即可生成快照）。");
-        }
-    }
-
-    private void restoreAllBlocks() {
-        for (ColorPartyArena a : arenas.values()) {
-            restoreBlocks(a);
         }
     }
 
@@ -353,12 +284,12 @@ public class ColorPartyManager {
         if (a == null) {
             return false;
         }
-        if (a.getState() != ColorPartyArena.State.WAITING || !a.getPlayers().isEmpty()
+        if (matches.inUse(name)
+                || a.getState() != ColorPartyArena.State.WAITING || !a.getPlayers().isEmpty()
                 || !a.getEliminated().isEmpty()) {
             return false;
         }
         arenas.remove(name);
-        waits.remove(name); // 丢掉该场的倒计时实例，避免同名重建后复用旧实例
         File snap = a.snapshotFile(plugin.getDataFolder());
         if (snap.isFile() && !snap.delete()) {
             plugin.getLogger().warning("删除场 " + name + " 的地图快照失败：" + snap.getAbsolutePath());
@@ -370,13 +301,13 @@ public class ColorPartyManager {
         return true;
     }
 
-    /** 场地改名：同步配置、快照文件、玩家/倒计时引用与中央菜单；对局中禁止。 */
+    /** 场地改名：同步配置、快照文件与中央菜单。等待或开局中的实例仍在使用场名时禁止。 */
     public boolean renameArena(String oldName, String newName) {
         if (oldName == null || oldName.equals(newName) || !validName(newName) || arenas.containsKey(newName)) {
             return false;
         }
         ColorPartyArena a = arenas.get(oldName);
-        if (a == null || a.getState() == ColorPartyArena.State.RUNNING) {
+        if (a == null || matches.inUse(oldName)) {
             return false;
         }
         arenas.remove(oldName);
@@ -390,21 +321,12 @@ public class ColorPartyManager {
                 plugin.getLogger().warning("地图快照改名失败：" + oldSnap.getName() + " → " + newSnap.getName());
             }
         }
-        for (Map.Entry<UUID, String> e : playerArena.entrySet()) {
-            if (e.getValue().equals(oldName)) {
-                e.setValue(newName);
-            }
-        }
         // 配置模式：公共库内部按玩家记录场名，没有改名接口 → 退场再进场（背包快照内容不变，工具重新发放）
         for (Player editing : Bukkit.getOnlinePlayers()) {
             if (oldName.equals(setup.editingArena(editing))) {
                 setup.exit(editing);
                 setup.enter(editing, newName, setupTools(), setupHandler());
             }
-        }
-        WaitCountdown wc = waits.remove(oldName);
-        if (wc != null) {
-            waits.put(newName, wc);
         }
         saveAll();
         HubAPI.removeArena(GAME, oldName);
@@ -435,49 +357,55 @@ public class ColorPartyManager {
     }
 
     public String arenaOf(UUID id) {
-        return playerArena.get(id);
+        ColorPartyArena arena = matches.ofPlayer(id);
+        return arena == null ? null : arena.getName();
     }
 
     // ---------- 会话 ----------
 
     public boolean join(Player p, String arenaName) {
-        ColorPartyArena a = arenas.get(arenaName);
-        if (a == null) {
+        ColorPartyArena template = arenas.get(arenaName);
+        if (template == null) {
             msg(p, "&c场 &e" + arenaName + "&c 不存在。");
             return false;
         }
         UUID id = p.getUniqueId();
-        if (playerArena.containsKey(id)) {
+        if (matches.ofPlayer(id) != null) {
             msg(p, "&c你已在其他场。");
             return false;
         }
-        if (a.getState() == ColorPartyArena.State.RUNNING) {
+        String key = RoomContext.roomKeyFor(p, "colorparty", arenaName);
+        ColorPartyArena a = matches.prepare(key, arenaName, () -> {
+            if (RoomManager.room(key) == null) {
+                return template.copyConfig();
+            }
+            ConfigurationSection sec = plugin.getConfig().getConfigurationSection("arenas." + arenaName);
+            if (sec == null) {
+                return null;
+            }
+            ColorPartyArena copy = ColorPartyArena.load(arenaName, sec);
+            copy.copySnapshotFrom(template);
+            return copy;
+        });
+        if (a == null || !a.isReady()) {
+            msg(p, "&c场地未配置完成，或与当前房间不匹配。");
+            return false;
+        }
+        if (a.getState() != ColorPartyArena.State.WAITING) {
             msg(p, "&c该场正在游戏中。");
             return false;
         }
-        if (!a.isReady()) {
-            msg(p, "&c该场未配置完成（需要地板范围 pos1/pos2 + 中心出生点 spawn）。");
-            return false;
-        }
-        int max = cfg("max-players", 12);
+        int max = plugin.getConfig().getInt("max-players", 12);
         if (a.getPlayers().size() >= max) {
             msg(p, "&c人数已满（&e" + max + "&c）。");
             return false;
         }
-        // D22：键 = 房间 id（有房间时）；本局状态落在"本房间的"运行时场地实例上
-        String key = com.hub.room.RoomContext.roomKeyFor(p, GAME, arenaName);
-        keyArena.put(key, arenaName);
-        ColorPartyArena live = liveArena(key);
-        if (live != null) {
-            a = live;
+        if (!matches.join(p, a, () -> new ColorPartySession(this, a))) {
+            msg(p, "&c你已在其他对局，请先退出。");
+            return false;
         }
-        playerArena.put(id, arenaName);
-        playerKey.put(id, key);
         a.getPlayers().add(id);
-        a.recordJoin(id);   // D21
-        if (!ensureSession(key).join(p)) {
-            plugin.getLogger().warning("[ColorParty] " + p.getName() + " 加入归属链失败（场 " + arenaName + "）");
-        }
+        a.recordJoin(id);
         p.getInventory().clear();
         p.setGameMode(GameMode.SURVIVAL);
         p.setHealth(20);
@@ -507,59 +435,51 @@ public class ColorPartyManager {
      * 玩家本来就不在场中时直接返回，不打任何提示（否则进服一次刷一堆"你不在任何场中"）。
      */
     public void leave(Player p, boolean silent) {
-        UUID id = p.getUniqueId();
-        String name = playerArena.remove(id);
-        // I1：从该场地的会话上摘掉自己（漏了会让玩家卡在"已在等待中"）
-        if (name != null) {
-            ColorPartySession sess = sessions.get(name);
-            if (sess != null && !sess.state().isFinal()) {
-                sess.leave(p);
-            }
-        }
-        if (name == null) {
+        if (!depart(p)) {
             if (!silent) {
                 msg(p, "&c你不在任何场中。");
             }
             return;
-        }
-        ColorPartyArena a = liveArena(keyOf(p.getUniqueId()));
-        if (a != null) {
-            a.getPlayers().remove(id);
-            a.getEliminated().remove(id);
-            HubAPI.clearGame(id);
-            broadcast(a, "&e" + p.getName() + "&f 离开了（剩 &e" + a.getPlayers().size() + "&f 人）");
-            if (a.getState() == ColorPartyArena.State.RUNNING && a.getPlayers().size() <= 1) {
-                endGame(a, a.getPlayers().isEmpty() ? null : a.getPlayers().get(0));
-            }
-            reportArena(a);
         }
         p.setGameMode(GameMode.SURVIVAL);
         if (!silent) {
             HubAPI.teleportToLobby(p);
             msg(p, "&7你已离开。");
         }
-        if (a != null && a.getState() == ColorPartyArena.State.WAITING) {
-            updateWaitCountdown(a);
-        }
     }
 
     public void handleQuit(Player p) {
+        depart(p);
+    }
+
+    private boolean depart(Player p) {
         UUID id = p.getUniqueId();
-        String name = playerArena.remove(id);
-        if (name == null) {
-            return;
-        }
-        ColorPartyArena a = liveArena(keyOf(p.getUniqueId()));
+        ColorPartyArena a = matches.ofPlayer(id);
         if (a == null) {
-            return;
+            return false;
         }
+        matches.detach(id, a);
         a.getPlayers().remove(id);
         a.getEliminated().remove(id);
         HubAPI.clearGame(id);
+        ColorPartySession session = matches.session(a);
+        if (session != null) {
+            session.leave(p); // 最后一人离开会同步触发 onEnd
+        }
+        if (matches.session(a) == null) {
+            return true;
+        }
+        broadcast(a, "&e" + p.getName() + "&f 离开了（剩 &e" + a.getPlayers().size() + "&f 人）");
         reportArena(a);
-        if (a.getState() == ColorPartyArena.State.RUNNING && a.getPlayers().size() <= 1) {
+        if (a.getState() == ColorPartyArena.State.WAITING) {
+            if (a.getPlayers().size() < plugin.getConfig().getInt("min-players", 2)) {
+                startCountdown().cancel(a.roomKey());
+            }
+            updateWaitCountdown(a);
+        } else if (a.getPlayers().size() <= 1) {
             endGame(a, a.getPlayers().isEmpty() ? null : a.getPlayers().get(0));
         }
+        return true;
     }
 
     // ---------- 流程 ----------
@@ -574,25 +494,35 @@ public class ColorPartyManager {
     }
 
     public boolean start(Player op, String arenaName) {
-        ColorPartyArena a = op != null ? liveArena(keyOf(op.getUniqueId()))
-                : liveArenaInRoom();   // 控制台开局时 op==null（以前这里直接 NPE）
-        if (a == null) {
-            msg(op, "&c场不存在。");
+        ColorPartyArena a = op == null ? matches.find(arenaName) : matches.ofPlayer(op.getUniqueId());
+        if (a == null || !a.getName().equals(arenaName)) {
+            if (op != null) {
+                msg(op, "&c找不到当前房间的场地。");
+            } else {
+                plugin.getLogger().warning("未能唯一定位色盲派对房间：" + arenaName);
+            }
+            return false;
+        }
+        return start(a, op);
+    }
+
+    private boolean start(ColorPartyArena a, Player op) {
+        ColorPartySession session = matches.session(a);
+        if (session == null || session.state().isClosed() || a.getState() != ColorPartyArena.State.WAITING) {
             return false;
         }
         int min = cfg("min-players", 2);
         if (a.getPlayers().size() < min) {
-            msg(op, "&c人数不足（至少 &e" + min + "&c 人）。");
+            if (op != null) {
+                msg(op, "&c人数不足（至少 &e" + min + "&c 人）。");
+            }
             return false;
         }
-        if (startCountdown().begin(arenaName, new ArrayList<>(a.getPlayers()), () -> start(op, arenaName))) {
+        if (startCountdown().begin(a.roomKey(), new ArrayList<>(a.getPlayers()), () -> start(a, op))) {
             return true;
         }
         a.setState(ColorPartyArena.State.RUNNING);
-        ColorPartySession started = sessionOf(a);
-        if (started != null && !started.state().isFinal()) {
-            started.start();
-        }
+        session.start();
         a.cancelTasks();
         a.nextRound(); // 守卫回合 +1：上一局残留的调度任务全部失效
         wait(a).cancel();
@@ -807,35 +737,56 @@ public class ColorPartyManager {
         for (UUID id : online) {
             lines.add(new LiveSidebar.Line("§e" + nameOf(id), 0));
         }
-        liveSidebar.update("colorparty:" + a.getName(), "&d&l色盲派对 · 存活", online, lines);
+        liveSidebar.update("colorparty:" + a.roomKey(), "&d&l色盲派对 · 存活", online, lines);
     }
 
     /** 收场入口（I4）：先让该场地的会话 end()，再由 onEnd 回到 doEndGame。 */
     private void endGame(ColorPartyArena a, UUID winner) {
-        pendingWinner = winner;
-        ColorPartySession sess = sessionOf(a);
-        if (sess == null || sess.state().isFinal()) {
-            doEndGame(a.getName());
-            return;
+        ColorPartySession session = matches.session(a);
+        if (session != null && !session.state().isClosed()) {
+            session.finish(winner);
         }
-        sess.end(EndReason.ROUND_END);
     }
 
-    /** endGame 与 doEndGame 之间传递赢家（玩家看到的结算不能变）。 */
-    private UUID pendingWinner;
-
-    /** 真正的收场逻辑（由 session.onEnd 回调）。 */
-    void doEndGame(String arenaName) {
-        ColorPartyArena a = arenaByName(arenaName);
-        if (a == null) {
+    /** 只清理结束的实例。被父局终止时没有比赛结果，不能发奖或上报。 */
+    void doEndGame(ColorPartySession session, ColorPartyArena a, boolean scored, UUID winner) {
+        if (!matches.finish(a, session)) {
             return;
         }
-        UUID winner = pendingWinner;
-        pendingWinner = null;
-        liveSidebar.hide("colorparty:" + a.getName());
+        String key = a.roomKey();
+        WaitCountdown wait = waits.remove(key);
+        if (wait != null) {
+            wait.cancel();
+        }
+        startCountdown().cancel(key);
+        liveSidebar.hide("colorparty:" + key);
+        boolean running = a.getState() == ColorPartyArena.State.RUNNING;
         a.setState(ColorPartyArena.State.WAITING);
         a.cancelTasks();
+        a.nextRound();
+        if (running) {
+            restoreBlocks(a);
+        }
+        if (scored) {
+            award(a, winner);
+        }
+        for (List<UUID> group : List.of(a.getPlayers(), a.getEliminated())) {
+            for (UUID id : new ArrayList<>(group)) {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null && p.isOnline()) {
+                    p.getInventory().setItem(8, null);
+                    p.setGameMode(GameMode.SURVIVAL);
+                    HubAPI.teleportToLobby(p);
+                } else {
+                    HubAPI.clearGame(id);
+                }
+            }
+            group.clear();
+        }
         reportArena(a);
+    }
+
+    private void award(ColorPartyArena a, UUID winner) {
         broadcast(a, "&d&l========== 色盲派对 结束 ==========");
         List<UUID> firsts = new ArrayList<>();
         List<UUID> seconds = new ArrayList<>();
@@ -855,22 +806,6 @@ public class ColorPartyManager {
         ArcadeBridge.report("colorparty", firsts, seconds, thirds);
         Top3.award(data, firsts, seconds, thirds);
         saveData();
-        restoreBlocks(a);
-        for (List<UUID> group : List.of(a.getPlayers(), a.getEliminated())) {
-            for (UUID id : new ArrayList<>(group)) {
-                Player pp = Bukkit.getPlayer(id);
-                if (pp != null && pp.isOnline()) {
-                    pp.getInventory().setItem(8, null); // 摘掉本轮颜色道具
-                    pp.setGameMode(GameMode.SURVIVAL);
-                    HubAPI.teleportToLobby(pp);
-                } else {
-                    HubAPI.clearGame(id);
-                }
-                playerArena.remove(id);
-            }
-            group.clear();
-        }
-        broadcast(a, "&7场地已恢复。");
     }
 
     // ---------- 道具 ----------
@@ -902,11 +837,7 @@ public class ColorPartyManager {
 
     /** 玩家右键开始纸。 */
     public void handleStartPaper(Player p) {
-        String arenaName = playerArena.get(p.getUniqueId());
-        if (arenaName == null) {
-            return;
-        }
-        ColorPartyArena a = liveArena(keyOf(p.getUniqueId()));
+        ColorPartyArena a = matches.ofPlayer(p.getUniqueId());
         if (a == null || a.getState() != ColorPartyArena.State.WAITING) {
             return;
         }
@@ -914,7 +845,7 @@ public class ColorPartyManager {
             msg(p, "&c只有管理员（OP 或 cp.admin）可以开始。");
             return;
         }
-        start(p, arenaName);
+        start(p, a.getName());
     }
 
     /** 玩家右键退出床。 */
@@ -925,11 +856,11 @@ public class ColorPartyManager {
     /** 对局中玩家移动：只做淘汰线检测。 */
     public void handleMove(Player p) {
         UUID id = p.getUniqueId();
-        String arenaName = playerArena.get(id);
+        String arenaName = arenaOf(id);
         if (arenaName == null) {
             return;
         }
-        ColorPartyArena a = liveArena(keyOf(p.getUniqueId()));
+        ColorPartyArena a = matches.ofPlayer(p.getUniqueId());
         if (a == null || a.getState() != ColorPartyArena.State.RUNNING) {
             return;
         }
@@ -941,7 +872,7 @@ public class ColorPartyManager {
 
     /** 该方块是否落在某个对局中场地的地板/面板范围内（保护彩色地板不被路人挖）。 */
     public boolean inRunningArena(Block block) {
-        for (ColorPartyArena a : arenas.values()) {
+        for (ColorPartyArena a : matches.active()) {
             if (a.getState() != ColorPartyArena.State.RUNNING) {
                 continue;
             }
@@ -964,21 +895,12 @@ public class ColorPartyManager {
 
     // ---------- 等待倒计时 ----------
 
-    public int waitingCountOf(String arenaName) {
-        ColorPartyArena a = arenaByName(arenaName);
-        return a == null ? 0 : a.getPlayers().size();
-    }
-
-    public int minPlayersOf(String arenaName) {
-        return plugin.getConfig().getInt("min-players", 2);
-    }
-
     public boolean isHostOf(Player p, String arenaName) {
         if (!"host".equalsIgnoreCase(plugin.getConfig().getString("flow", "upstream"))) {
             return false;
         }
-        ColorPartyArena a = liveArena(keyOf(p.getUniqueId()));
-        if (a == null || p == null) {
+        ColorPartyArena a = p == null ? null : matches.ofPlayer(p.getUniqueId());
+        if (a == null || !a.getName().equals(arenaName)) {
             return false;
         }
         WaitCountdown wc = waits.get(a.roomKey());
@@ -1078,9 +1000,9 @@ public class ColorPartyManager {
 
                 a.getPlayers().remove(host);
 
-                playerArena.remove(host);
+                matches.detach(host, a);
 
-                ColorPartySession s2 = sessionOf(a);
+                ColorPartySession s2 = matches.session(a);
 
                 if (s2 != null && hp != null && !s2.state().isFinal()) {
 
@@ -1102,7 +1024,9 @@ public class ColorPartyManager {
 
                 broadcast(a, "&e主持人 &f" + hname + " &e超时未开始，已移出本局。");
 
-                updateWaitCountdown(a);
+                if (matches.session(a) != null) {
+                    updateWaitCountdown(a);
+                }
 
             }
 
@@ -1148,7 +1072,7 @@ public class ColorPartyManager {
 
     /** OP 进入某场的配置模式：清背包并发配置工具。 */
     public boolean enterSetup(Player p, String arenaName) {
-        ColorPartyArena a = liveArena(keyOf(p.getUniqueId()));
+        ColorPartyArena a = matches.ofPlayer(p.getUniqueId());
         if (a == null) {
             msg(p, "&c场 &e" + arenaName + "&c 不存在。");
             return false;
@@ -1192,7 +1116,7 @@ public class ColorPartyManager {
         return new SetupMode.Handler() {
             @Override
             public void onTool(Player p, String arenaName, String toolId, Action action, Block clicked) {
-                ColorPartyArena a = liveArena(keyOf(p.getUniqueId()));
+                ColorPartyArena a = matches.ofPlayer(p.getUniqueId());
                 if (a == null) {
                     exitSetup(p);
                     return;
@@ -1239,7 +1163,7 @@ public class ColorPartyManager {
 
             @Override
             public void onSave(Player p, String arenaName) {
-                ColorPartyArena a = liveArena(keyOf(p.getUniqueId()));
+                ColorPartyArena a = matches.ofPlayer(p.getUniqueId());
                 if (a == null) {
                     return;
                 }
@@ -1288,23 +1212,4 @@ public class ColorPartyManager {
         return loc.getWorld().getName() + " " + loc.getBlockX() + " " + loc.getBlockY() + " " + loc.getBlockZ();
     }
 
-    /**
-     * 取某个场地的会话：**先按房间键、再退回场地名**。
-     *
-     * <p>为什么需要：D22 之后会话键是**房间 id**，但不少地方仍写 `sessions.get(a.getName())` ——
-     * 于是拿到 null，`session.start()` / `end()` / `leave()` 全被静默跳过（实测：BuildRun 的会话
-     * 永远停在 WAITING，doctor 里看不到 RUNNING）。这里两种键都试，迁移期最稳。
-     */
-    private ColorPartySession sessionOf(ColorPartyArena a) {
-        if (a == null) {
-            return null;
-        }
-        ColorPartySession s = sessions.get(a.roomKey());
-        return s != null ? s : sessions.get(a.getName());
-    }
-
-    /** 场地对应的会话键（房间键优先，没有就退回场地名）。 */
-    private String sessionKeyOf(ColorPartyArena a) {
-        return a == null ? null : a.roomKey();
-    }
 }

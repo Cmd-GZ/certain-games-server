@@ -799,7 +799,7 @@ public final class JumpFillManager {
     public void endGame(boolean natural) {
         pendingNatural = natural;
         if (session == null || session.state().isFinal()) {
-            doEndGame();
+            doEndGame(EndReason.ROUND_END);
             return;
         }
         session.end(EndReason.ROUND_END);
@@ -808,8 +808,12 @@ public final class JumpFillManager {
     private boolean pendingNatural;
 
     /** 真正的收场逻辑（由 session.onEnd 回调）。 */
-    void doEndGame() {
-        boolean natural = pendingNatural;
+    void doEndGame(EndReason endReason) {
+        boolean natural = endReason.recordsScore() && pendingNatural;
+        pendingNatural = false;
+        if (startCountdown != null) {
+            startCountdown.cancel(roomKey);
+        }
         if (ending) {
             return;
         }
@@ -836,8 +840,12 @@ public final class JumpFillManager {
         } else {
             broadcastGame("&7跳水填格本局已结束。");
         }
-        int delay = Math.max(1, plugin.getConfig().getInt("end-delay-ticks", 60));
-        Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, delay);
+        if (!natural || (session != null && (session.parent() != null || session.roomId() != null))) {
+            finishEnd();
+        } else {
+            int delay = Math.max(1, plugin.getConfig().getInt("end-delay-ticks", 60));
+            endTask = Bukkit.getScheduler().runTaskLater(plugin, this::finishEnd, delay);
+        }
     }
 
     private void announceRanking() {
@@ -894,9 +902,13 @@ public final class JumpFillManager {
         arena.restore();
         reportArena();
         countdown.update();
+        plugin.rooms().release(this);
     }
 
     public void shutdown() {
+        if (startCountdown != null) {
+            startCountdown.cancelAll();
+        }
         liveSidebar.hideAll();
         if (countdown != null) {
             countdown.cancel();
