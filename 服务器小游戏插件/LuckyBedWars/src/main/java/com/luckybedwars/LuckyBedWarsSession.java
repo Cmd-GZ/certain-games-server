@@ -128,6 +128,7 @@ final class LuckyBedWarsSession extends GameSession {
     @Override
     protected void onPlayerDeath(PlayerDeathEvent event) {
         Player player = event.getEntity();
+        event.deathMessage(null);
         if (arena.getState() == LuckyBedWarsArena.State.ENDING
                 || arena.getState() == LuckyBedWarsArena.State.WAITING) {
             // 结算展示/等待室里死亡：不掉东西；重生后由 Manager 还原等待室或旁观。
@@ -240,7 +241,8 @@ final class LuckyBedWarsSession extends GameSession {
             return;
         }
         if (manager.isWaitingItem(player, item, "leave-bed")
-                || manager.isWaitingItem(player, item, "start-paper")) {
+                || manager.isWaitingItem(player, item, "start-paper")
+                || manager.isWaitingItem(player, item, "team-selector")) {
             event.setCancelled(true);
             manager.handleWaitingItem(player, item);
         }

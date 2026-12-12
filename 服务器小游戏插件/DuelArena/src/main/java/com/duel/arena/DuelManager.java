@@ -83,7 +83,18 @@ public class DuelManager {
         if (tpl == null) {
             return null;
         }
-        DuelArena copy = tpl.copyConfig();
+        DuelArena copy;
+        var section = plugin.getConfig().getConfigurationSection("arenas." + tpl.getName());
+        if (section != null && com.hub.room.RoomManager.room(key) != null) {
+            com.hub.room.RoomContext.pushRoom(key);
+            try {
+                copy = DuelArena.load(tpl.getName(), section);
+            } finally {
+                com.hub.room.RoomContext.popRoom();
+            }
+        } else {
+            copy = tpl.copyConfig();
+        }
         copy.setRoomKey(key);
         liveArenas.put(key, copy);
         return copy;

@@ -120,10 +120,7 @@ public final class LuckyBedWarsLoot {
     private static final int WEIGHT_NORMAL = 4;
     private static final int WEIGHT_LOW = 1;
 
-    /** 一次性物品：三叉戟 / 重锤 / 钓鱼竿，耐久上限改成 1（用一次就碎）。 */
-    private static final Set<Material> ONE_USE = EnumSet.of(
-            Material.TRIDENT, Material.MACE, Material.FISHING_ROD);
-    /** 一次性物品的最大耐久。 */
+    /** 一次性钓鱼竿的最大耐久。 */
     private static final int ONE_USE_DURABILITY = 1;
 
     /** 武器 / 工具 / 装备：按名字后缀识别（木/石/铁/金/钻石/下界合金 各档都覆盖）。 */
@@ -311,7 +308,7 @@ public final class LuckyBedWarsLoot {
         ItemStack item = bucket == null || bucket.items().isEmpty()
                 ? byMaterial(POOL.get(RANDOM.nextInt(POOL.size())))
                 : byMaterial(pick(bucket));
-        if (isGearCategory(category) && !ONE_USE.contains(item.getType())
+        if (isGearCategory(category) && item.getType() != Material.FISHING_ROD
                 && RANDOM.nextDouble() < enchantChance) {
             try {
                 enchantLow(item);
@@ -418,7 +415,7 @@ public final class LuckyBedWarsLoot {
 
     /** 给一件装备挂 1 个随机低等级附魔（只挑「能附在这件东西上」且不是诅咒的）。 */
     private static void enchantLow(ItemStack item) {
-        if (ONE_USE.contains(item.getType())) {
+        if (item.getType() == Material.FISHING_ROD) {
             return; // 一次性物品别挂耐久/保护类附魔，否则「只能用一次」会被打破
         }
         List<Enchantment> all = allEnchants();
@@ -571,23 +568,10 @@ public final class LuckyBedWarsLoot {
         return item;
     }
 
-    /**
-     * 三叉戟 / 重锤 / 钓鱼竿：耐久上限改成 1（物品栏里就是「1 点耐久」），
-     * 用一次就碎，不会再回到随机池之外的地方。
-     * <p>
-     * 三叉戟必须留 2 点上限：原版 {@code TridentItem#releaseUsing} 在投掷前会调用
-     * {@code ItemStack#nextDamageWillBreak()}（{@code damage >= maxDamage - 1}），
-     * 上限为 1 时该判断恒为真，三叉戟就永远丢不出去。上限 2 时第一次投掷仍可成功，
-     * 命中后 damage=1，第二次投掷才被拒绝，一次性效果不变。
-     */
+    /** 钓鱼竿保留原有一次性规则；武器使用原版耐久。 */
     private static void applyOneUseDurability(ItemStack item) {
-        if (!ONE_USE.contains(item.getType())) {
-            return;
-        }
-        ItemMeta meta = item.getItemMeta();
-        if (meta instanceof Damageable damageable) {
-            int maxDamage = item.getType() == Material.TRIDENT ? 2 : ONE_USE_DURABILITY;
-            damageable.setMaxDamage(maxDamage);
+        if (item.getType() == Material.FISHING_ROD && item.getItemMeta() instanceof Damageable damageable) {
+            damageable.setMaxDamage(ONE_USE_DURABILITY);
             damageable.setDamage(0);
             item.setItemMeta(damageable);
         }

@@ -72,7 +72,7 @@ public final class RoomActions {
      * <p>判据：房间的**任意**子游戏/父游戏在 HubCore 上报的状态是 PLAYING。
      * 用上报状态而不是会话状态，是因为"对局进行中"的权威定义在游戏侧（它才知道什么时候开打）。
      */
-    static boolean roomRunning(String gameKey, RoomManager.Room room) {
+    public static boolean roomRunning(String gameKey, RoomManager.Room room) {
         com.hub.HubManager manager = manager();
         if (manager == null) {
             return false;
@@ -80,6 +80,9 @@ public final class RoomActions {
         java.util.Set<String> games = new java.util.LinkedHashSet<>();
         if (gameKey != null && !gameKey.isBlank()) {
             games.add(gameKey);
+        }
+        if ("arcadeparty".equals(room.game())) {
+            games.add("arcade");
         }
         if (room.subGames() != null) {
             games.addAll(room.subGames());

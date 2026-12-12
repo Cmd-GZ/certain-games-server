@@ -164,6 +164,12 @@ public final class AnimalSlaughterCommand implements CommandExecutor, TabComplet
                 if (!admin(sender)) {
                     return true;
                 }
+                String roomId = com.hub.room.RoomContext.currentRoomId();
+                if (roomId != null && !rooms.live().containsKey(roomId)) {
+                    // 派对子游戏还没加入玩家，首次 join 会从新配置建立该房间的场地。
+                    plugin.reloadConfig();
+                    return true;
+                }
                 if (manager.state() != AnimalSlaughterManager.State.WAITING) {
                     Chat.send(sender, "&c对局进行中，不能重载配置。");
                     return true;

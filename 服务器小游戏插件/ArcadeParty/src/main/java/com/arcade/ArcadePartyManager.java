@@ -875,7 +875,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         player.teleport(lobbyNow);
         giveWaitItems(player);
         HubAPI.setGame(id, GAME);
-        HubAPI.announceJoin(plugin.getName(), player.getName());
+        broadcastWaiting("&e" + player.getName() + " &7加入了派对等待室。");
         Chat.send(player, "&a已加入" + GAME + " &7(" + party().waiting.size() + "/" + maxPlayers() + ")");
         Chat.send(player, "&7人数达到 &f" + minPlayers() + " &7后自动倒计时开始。");
         updateCountdown();
@@ -1325,7 +1325,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
             });
         }
         if (party().roundParticipants.isEmpty() || start == null || start.isBlank()) {
-            Chat.broadcast("&c小游戏 " + displayOf(party().currentGameKey) + " 启动失败，跳过本局。");
+            broadcast("&c小游戏 " + displayOf(party().currentGameKey) + " 启动失败，跳过本局。");
             finishRound(List.of(), List.of(), List.of());
             return;
         }
@@ -1348,7 +1348,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         final Party timeoutP = party();
         party().timeoutTask = Bukkit.getScheduler().runTaskLater(plugin, () -> withParty(timeoutP, () -> {
             if (!party().roundResolved && party().state == State.ROUND) {
-                Chat.broadcast("&e小游戏超时，本局按无人得分处理。");
+                broadcast("&e小游戏超时，本局按无人得分处理。");
                 finishRound(List.of(), List.of(), List.of());
             }
         }), roundTimeoutSeconds() * 20L);
@@ -2096,7 +2096,7 @@ public final class ArcadePartyManager implements ArcadeBridge.Listener {
         party().guardIdleTicks++;
         if (party().guardIdleTicks >= 3) {
             cancelGuard();
-            Chat.broadcast("&e小游戏 &f" + displayOf(party().currentGameKey)
+            broadcast("&e小游戏 &f" + displayOf(party().currentGameKey)
                     + " &e没有正常回报结果，本局按无人得分处理。");
             finishRound(List.of(), List.of(), List.of());
         }

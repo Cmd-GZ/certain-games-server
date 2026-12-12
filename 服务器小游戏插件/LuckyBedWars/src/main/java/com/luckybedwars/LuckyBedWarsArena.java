@@ -60,6 +60,7 @@ public final class LuckyBedWarsArena {
     private final List<UUID> players = new ArrayList<>();
     private final List<UUID> eliminated = new ArrayList<>();
     private final Map<UUID, Team> teams = new HashMap<>();
+    private final Map<UUID, Team> teamPreferences = new java.util.LinkedHashMap<>();
     private final Map<UUID, Long> respawnAt = new HashMap<>();
     private final Map<UUID, BukkitTask> respawnTasks = new HashMap<>();
     private final Map<UUID, Integer> kills = new HashMap<>();
@@ -423,6 +424,10 @@ public final class LuckyBedWarsArena {
         return eliminationOrder;
     }
 
+    Map<UUID, Team> teamPreferences() {
+        return teamPreferences;
+    }
+
     public Map<UUID, Team> teams() {
         return teams;
     }
@@ -520,6 +525,7 @@ public final class LuckyBedWarsArena {
         resetMatchRuntime();
         players.clear();
         teams.clear();
+        teamPreferences.clear();
         generated.clear();
         placed.clear();
         respawnAt.clear();

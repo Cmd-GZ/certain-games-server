@@ -113,7 +113,7 @@ public final class GroupRaceArena {
         rings.clear();
         int index = 0;
         for (Map<?, ?> map : cfg.getMapList("rings")) {
-            GroupRaceRing ring = pin(GroupRaceRing.fromMap(index, map));
+            GroupRaceRing ring = pin(GroupRaceRing.fromMap(index, map, roomWorld));
             if (ring != null) {
                 rings.add(ring);
                 index++;
@@ -386,7 +386,7 @@ public final class GroupRaceArena {
         YamlConfiguration yml = YamlConfiguration.loadConfiguration(file);
         int index = 0;
         for (Map<?, ?> map : yml.getMapList("rings")) {
-            GroupRaceRing ring = GroupRaceRing.fromMap(index++, map);
+            GroupRaceRing ring = GroupRaceRing.fromMap(index++, map, roomWorld);
             if (ring != null) {
                 ring.clear();
             }

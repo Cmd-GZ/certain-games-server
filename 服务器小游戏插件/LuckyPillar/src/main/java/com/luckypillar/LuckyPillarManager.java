@@ -97,7 +97,18 @@ public class LuckyPillarManager {
         if (tpl == null) {
             return null;
         }
-        LuckyPillarArena copy = tpl.copyConfig();
+        LuckyPillarArena copy;
+        var section = plugin.getConfig().getConfigurationSection("arenas." + tpl.getName());
+        if (section != null && com.hub.room.RoomManager.room(key) != null) {
+            com.hub.room.RoomContext.pushRoom(key);
+            try {
+                copy = LuckyPillarArena.load(tpl.getName(), section);
+            } finally {
+                com.hub.room.RoomContext.popRoom();
+            }
+        } else {
+            copy = tpl.copyConfig();
+        }
         copy.setRoomKey(key);
         liveArenas.put(key, copy);
         return copy;
@@ -471,6 +482,9 @@ public class LuckyPillarManager {
             msg(p, "&c你已在其他场。");
             return false;
         }
+        String key = com.hub.room.RoomContext.roomKeyFor(p, "luckypillar", arenaName);
+        keyArena.put(key, arenaName);
+        a = liveArena(key);
         if (a.getState() != LuckyPillarArena.State.WAITING) {
             msg(p, "&c该场正在游戏中，等下一局吧。");
             return false;
@@ -484,17 +498,6 @@ public class LuckyPillarManager {
             msg(p, "&c人数已满（&e" + max + "&c）。");
             return false;
         }
-        // D22：键 = 房间 id（有房间时），场地名只用来取坐标
-        String key = com.hub.room.RoomContext.roomKeyFor(p, "luckypillar", arenaName);
-        keyArena.put(key, arenaName);
-        playerKey.put(id, key);
-        LuckyPillarArena live = liveArena(key);
-        LuckyPillarArena stateArena = live == null ? a : live;
-        if (stateArena.getState() != LuckyPillarArena.State.WAITING) {
-            playerKey.remove(id);
-            msg(p, "&c该场正在游戏中，等下一局吧。");
-            return false;
-        }
         LuckyPillarSession sess = ensureSession(key);
         if (!sess.join(p)) {
             if (sess.players().isEmpty()) {
@@ -504,13 +507,15 @@ public class LuckyPillarManager {
             return false;
         }
         playerArena.put(id, arenaName);
-        stateArena.getPlayers().add(id);
+        playerKey.put(id, key);
+        a.getPlayers().add(id);
         a.recordJoin(id);   // D21：记加入 tick + 随机名次
         resetPlayer(p);
         Location lobby = a.getLobby() != null ? a.getLobby() : a.getCenter();
         p.teleport(lobby);
         HubAPI.setGame(id, GAME);
         giveLeaveBed(p);
+        wait(a).giveReadyItem(p);
         if (canAdmin(p)) {
             giveStartPaper(p);
         }

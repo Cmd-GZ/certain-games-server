@@ -1,5 +1,6 @@
 package com.grouprace;
 
+import com.hub.room.RoomContext;
 import com.hub.util.Chat;
 import org.bukkit.Location;
 import org.bukkit.command.Command;
@@ -143,6 +144,12 @@ public final class GroupRaceCommand implements CommandExecutor, TabCompleter {
             }
             case "reload" -> {
                 if (!admin(sender)) {
+                    return true;
+                }
+                String roomId = RoomContext.currentRoomId();
+                if (roomId != null && !rooms.live().containsKey(roomId)) {
+                    // 派对子游戏还没加入玩家，首次 join 会从新配置建立该房间的赛道。
+                    plugin.reloadConfig();
                     return true;
                 }
                 if (manager.isRunning()) {

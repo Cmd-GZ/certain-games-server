@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * 选房 UI（R3）：9×3 箱子，**第一格永远是"创建新房间"**，其后 8 格放现有房间
  * （没有房间就是空的 —— D10 的语义，不做占位）。
  *
- * <p>两页：
+ * <p>游戏入口可直接快捷加入，或经模式选择进入房间列表：
  * <ol>
  *   <li>{@link Mode#ROOMS}：某个游戏的房间列表 + 创建入口</li>
  *   <li>{@link Mode#TEMPLATES}：该游戏可用的模板（点一个 → 建房间）</li>
@@ -44,6 +44,8 @@ public final class RoomGui {
 
     /** 页面的身份标记（用 holder 而不是标题识别，OP 改标题也不会误判）。 */
     public enum Mode {
+        ENTRY,
+        MODES,
         /** 房间列表（第一格 = 创建）。 */
         ROOMS,
         /** **地图列表**（点一张图 → 按这张图建房间）。这是"创建房间"的正规入口。 */
@@ -61,6 +63,9 @@ public final class RoomGui {
         /** ROOM_ACTIONS 页对应的房间；其它页为 null。 */
         public final String roomId;
         private Inventory inventory;
+        private String mapMode;
+        private boolean quick;
+        private final Map<Integer, String> choices = new java.util.HashMap<>();
 
         public Holder(String gameKey, Mode mode) {
             this(gameKey, mode, null);
@@ -185,9 +190,7 @@ public final class RoomGui {
                 out.add("&7（这个游戏还没有登记地图，见 &fplugins/MiniGameLib/maps.yml&7）");
             }
         } else if (mode == Mode.ROOMS) {
-            var rooms = RoomManager.rooms().stream()
-                    .filter(r -> gameKey == null || gameKey.equals(r.game()))
-                    .toList();
+            var rooms = visibleRooms(gameKey, null);
             out.add("&b[房间] &f" + (gameKey == null ? "全部" : gameKey)
                     + " &7共 &f" + rooms.size() + " &7个"
                     + " &7（第一格永远是 &f创建新房间&7）");
@@ -245,10 +248,18 @@ public final class RoomGui {
 
     /** 给玩家打开某一页（ROOM_ACTIONS 需要 roomId）。 */
     public static void open(Player p, String gameKey, Mode mode, String roomId) {
+        open(p, gameKey, mode, roomId, null, false);
+    }
+
+    private static void open(Player p, String gameKey, Mode mode, String roomId, String mapMode, boolean quick) {
         Holder holder = mode == Mode.ROOM_ACTIONS
                 ? new Holder(gameKey, mode, roomId)
                 : new Holder(gameKey, mode);
+        holder.mapMode = mapMode;
+        holder.quick = quick;
         String title = switch (mode) {
+            case ENTRY -> "&8" + gameKey;
+            case MODES -> "&8选择模式 · " + gameKey;
             case ROOMS -> "&8房间 · " + (gameKey == null ? "全部" : gameKey);
             case MAPS -> "&8选地图 · " + (gameKey == null ? "全部" : gameKey);
             case TEMPLATES -> "&8选模板（兜底）· " + (gameKey == null ? "全部" : gameKey);
@@ -260,33 +271,41 @@ public final class RoomGui {
         Inventory inv = Bukkit.createInventory(holder, rows * 9, LEGACY.deserialize(title));
         holder.setInventory(inv);
 
-        if (mode == Mode.MAPS) {
-            // **选地图**：一张地图可能散在多个世界（派对 3 个），所以这里列的是"地图"而不是"模板世界"
-            java.util.List<String> maps = gameKey == null
-                    ? java.util.List.of() : com.hub.room.GameMaps.mapNames(gameKey);
+        if (mode == Mode.ENTRY) {
+            inv.setItem(11, actionItem(Material.NETHER_STAR, "&a快捷加入", "&7加入等待房间，或创建新房间"));
+            inv.setItem(15, actionItem(Material.BOOK, "&b房间列表", "&7选择已有房间或创建新房间"));
+        } else if (mode == Mode.MODES) {
             int slot = 0;
-            for (String mapName : maps) {
+            for (String name : mapModes(gameKey)) {
+                inv.setItem(slot, actionItem(Material.PAPER, "&b" + name, "&7点击选择"));
+                holder.choices.put(slot++, name);
+            }
+            inv.setItem(22, actionItem(Material.ARROW, "&7返回", "&8回到游戏入口"));
+        } else if (mode == Mode.MAPS) {
+            int slot = 0;
+            for (String mapName : mapNames(gameKey, mapMode)) {
                 if (slot >= TEMPLATE_SLOTS * 2) {
                     break;
                 }
-                inv.setItem(slot++, mapItem(gameKey, mapName));
+                inv.setItem(slot, mapItem(gameKey, mapName));
+                holder.choices.put(slot++, mapName);
             }
-            inv.setItem((rows - 1) * 9 + 4, actionItem(Material.ARROW, "&7返回房间列表", "&8回到上一页"));
-            if (maps.isEmpty()) {
-                inv.setItem(13, actionItem(Material.BARRIER, "&c这个游戏还没登记地图",
-                        "&7见 plugins/MiniGameLib/maps.yml"));
+            inv.setItem(49, actionItem(Material.ARROW, "&7返回房间列表", "&8回到上一页"));
+            if (slot == 0) {
+                inv.setItem(13, actionItem(Material.BARRIER, "&c这个游戏还没登记地图", "&7见 plugins/MiniGameLib/maps.yml"));
             }
         } else if (mode == Mode.ROOMS) {
             inv.setItem(0, createButton());
             int slot = 1;
-            for (var r : RoomManager.rooms()) {
-                if (gameKey != null && !gameKey.equals(r.game())) {
-                    continue;
-                }
+            for (var room : visibleRooms(gameKey, mapMode)) {
                 if (slot > ROOM_SLOTS) {
                     break;
                 }
-                inv.setItem(slot++, roomItem(r));
+                inv.setItem(slot, roomItem(room));
+                holder.choices.put(slot++, room.roomId);
+            }
+            if (gameKey != null && hasTemplates(gameKey)) {
+                inv.setItem(22, actionItem(Material.ARROW, "&7返回", "&8回到上一页"));
             }
         } else if (mode == Mode.ROOM_ACTIONS) {
             if (!p.hasPermission("hub.admin")) {
@@ -322,6 +341,22 @@ public final class RoomGui {
         p.openInventory(inv);
     }
 
+    /** 更新已显示房间的状态，保持每个槽位对应的房间不变。 */
+    public static void refreshRooms(Player player) {
+        Inventory inventory = player.getOpenInventory().getTopInventory();
+        if (!(inventory.getHolder(false) instanceof Holder holder) || holder.mode != Mode.ROOMS) {
+            return;
+        }
+        for (var choice : holder.choices.entrySet()) {
+            int slot = choice.getKey();
+            RoomManager.Room room = RoomManager.room(choice.getValue());
+            ItemStack item = room == null || !room.acceptingPlayers() ? null : roomItem(room);
+            if (!java.util.Objects.equals(item, inventory.getItem(slot))) {
+                inventory.setItem(slot, item);
+            }
+        }
+    }
+
     /** 处理点击；返回 true 表示这个点击被我们吃掉了。 */
     public static boolean onClick(Player p, Holder holder, int slot) {
         return onClick(p, holder, slot, false);
@@ -329,31 +364,49 @@ public final class RoomGui {
 
     /** @param rightClick 右键（管理员用它打开"管理"页） */
     public static boolean onClick(Player p, Holder holder, int slot, boolean rightClick) {
-        if (holder.mode == Mode.MAPS) {
-            if (slot >= 45) {   // 最后一行：返回
-                open(p, holder.gameKey, Mode.ROOMS);
-                return true;
+        String choice = holder.choices.get(slot);
+        String gameKey = holder.gameKey;
+        if (holder.mode == Mode.ENTRY) {
+            if (slot == 11 || slot == 15) {
+                boolean quick = slot == 11;
+                if (!mapModes(gameKey).isEmpty()) {
+                    open(p, gameKey, Mode.MODES, null, null, quick);
+                } else if (quick) {
+                    quickJoin(p, gameKey, null);
+                } else {
+                    open(p, gameKey, Mode.ROOMS);
+                }
             }
-            createFromMap(p, holder.gameKey, slot);
+            return true;
+        }
+        if (holder.mode == Mode.MODES) {
+            if (slot == 22) {
+                open(p, gameKey, Mode.ENTRY);
+            } else if (choice != null) {
+                if (holder.quick) {
+                    quickJoin(p, gameKey, choice);
+                } else {
+                    open(p, gameKey, Mode.ROOMS, null, choice, false);
+                }
+            }
+            return true;
+        }
+        if (holder.mode == Mode.MAPS) {
+            if (slot == 49) {
+                open(p, gameKey, Mode.ROOMS, null, holder.mapMode, false);
+            } else if (choice != null) {
+                createFromMap(p, gameKey, choice);
+            }
             return true;
         }
         if (holder.mode == Mode.ROOMS) {
             if (slot == 0) {
-                // 有地图就**先选地图**（正规路径）；只有没登记地图的老游戏才回退到模板列表
-                open(p, holder.gameKey, hasTemplates(holder.gameKey) ? Mode.MAPS : Mode.TEMPLATES);
-                return true;
-            }
-            var rooms = RoomManager.rooms().stream()
-                    .filter(r -> holder.gameKey == null || holder.gameKey.equals(r.game()))
-                    .toList();
-            int idx = slot - 1;
-            if (idx >= 0 && idx < rooms.size()) {
-                String rid = rooms.get(idx).roomId;
-                // **左键/右键都是"进房"**：管理页（开始/停止/删除）不属于玩家界面，
-                // 以前右键会弹出它（OP 右键更是直接进），2026-11-07 反馈确认这是 bug。
-                // 管理动作只留命令：`/hub room actions <房间>` / `/hub start|stop|delete`。
+                open(p, gameKey, hasTemplates(gameKey) ? Mode.MAPS : Mode.TEMPLATES, null, holder.mapMode, false);
+            } else if (slot == 22 && gameKey != null && hasTemplates(gameKey)) {
+                open(p, gameKey, holder.mapMode == null ? Mode.ENTRY : Mode.MODES);
+            } else if (choice != null) {
                 p.closeInventory();
-                joinRoom(p, rid);
+                joinRoom(p, choice);
             }
             return true;
         }
@@ -429,19 +482,66 @@ public final class RoomGui {
         return true;
     }
 
-    /**
-     * 按"第 slot 张地图"建房间 —— 与 `/hub create <game> <map>` **同一套解析**：
-     * ① `GameMaps.get(game, map)`；② 子小游戏套壳成派对（D15）；③ `createForMapAsync`。
-     */
-    private static void createFromMap(Player p, String gameKey, int slot) {
+    private static List<String> mapNames(String gameKey, String mode) {
         if (gameKey == null) {
+            return List.of();
+        }
+        return GameMaps.mapNames(gameKey).stream()
+                .filter(name -> mode == null || mode.equals(mapMode(gameKey, name)))
+                .toList();
+    }
+
+    private static List<String> mapModes(String gameKey) {
+        return mapNames(gameKey, null).stream()
+                .map(name -> mapMode(gameKey, name))
+                .filter(mode -> !mode.isBlank()).distinct().toList();
+    }
+
+    private static String mapMode(String gameKey, String mapName) {
+        var map = GameMaps.get(gameKey, mapName);
+        if (map == null) {
+            return "";
+        }
+        // 支持仍在使用旧 maps.yml 的交付服；显式配置优先。
+        String fallback = switch (gameKey) {
+            case "duel" -> mapName;
+            case "deathswap" -> mapName.startsWith("团队") ? "团队" : mapName;
+            default -> "";
+        };
+        return map.policy("mode", fallback);
+    }
+
+    private static List<RoomManager.Room> visibleRooms(String gameKey, String mode) {
+        return RoomManager.rooms().stream().filter(room -> {
+            if (!room.acceptingPlayers()) {
+                return false;
+            }
+            if (gameKey == null) {
+                return true;
+            }
+            boolean single = "arcadeparty".equals(room.game()) && "single".equals(room.policy("flow", ""));
+            boolean belongs = single ? room.map().startsWith(gameKey + ":") : gameKey.equals(room.game());
+            String mapName = single && belongs ? room.map().substring(gameKey.length() + 1) : room.map();
+            return belongs && (mode == null || mode.equals(room.policy("mode", mapMode(gameKey, mapName))));
+        }).toList();
+    }
+
+    private static void quickJoin(Player p, String gameKey, String mode) {
+        var waiting = visibleRooms(gameKey, mode).stream()
+                .filter(room -> !com.hub.RoomActions.roomRunning(room.game(), room))
+                .findFirst();
+        if (waiting.isPresent()) {
+            p.closeInventory();
+            joinRoom(p, waiting.get().roomId);
             return;
         }
-        var names = com.hub.room.GameMaps.mapNames(gameKey);
-        if (slot < 0 || slot >= names.size()) {
-            return;
+        var names = mapNames(gameKey, mode);
+        if (!names.isEmpty()) {
+            createFromMap(p, gameKey, names.getFirst());
         }
-        String mapName = names.get(slot);
+    }
+
+    private static void createFromMap(Player p, String gameKey, String mapName) {
         var map = com.hub.room.GameMaps.get(gameKey, mapName);
         if (map == null) {
             p.sendMessage(LEGACY.deserialize("&c地图 &f" + mapName + " &c不存在（maps.yml）。"));
@@ -617,25 +717,9 @@ public final class RoomGui {
         return it;
     }
 
-    /** 房间状态的中文（读该房间的游戏上报状态；没上报 = 等待中）。 */
+    /** 房间状态以活动会话为准，兼容游戏单独上报的状态。 */
     private static String stateText(RoomManager.Room r) {
-        try {
-            if (plugin instanceof com.hub.HubCorePlugin hub && hub.getManager() != null) {
-                var infos = hub.getManager().arenasInRoom(r.game(), r.roomId);
-                for (var info : infos.values()) {
-                    if (info == null || info.state() == null) {
-                        continue;
-                    }
-                    return switch (info.state()) {
-                        case WAITING -> "&a准备中";
-                        case PLAYING -> "&c游戏进行中";
-                    };
-                }
-            }
-        } catch (RuntimeException ignored) {
-            // 读不到就当"准备中"：UI 不该因为查询失败而崩（R3：详情在 doctor）
-        }
-        return "&a准备中";
+        return com.hub.RoomActions.roomRunning(r.game(), r) ? "&c游戏进行中" : "&a准备中";
     }
 
     /** 地图条目：一张地图 → 建一个房间。 */

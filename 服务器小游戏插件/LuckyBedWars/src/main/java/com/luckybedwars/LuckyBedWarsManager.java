@@ -89,6 +89,7 @@ public final class LuckyBedWarsManager {
     private final Set<UUID> creatingPlayers = ConcurrentHashMap.newKeySet();
     private long lastJoinTeleportNanos;
 
+    private final Map<UUID, Boolean> previousCollision = new HashMap<>();
     /** 每局开始前的末影箱内容；开局备份并清空，局末/离场时还原。 */
     private final Map<UUID, Map<Integer, ItemStack>> enderChestBackups = new HashMap<>();
     /** 已加载/刚采集的场地快照，避免每局都重复读盘。 */
@@ -526,10 +527,12 @@ public final class LuckyBedWarsManager {
             publishTestRegion(arena);
         }
 
-        Team team = balanceTeam(arena);
         UUID id = player.getUniqueId();
         arena.getPlayers().add(id);
-        arena.teams().put(id, team);
+        previousCollision.put(id, player.isCollidable());
+        player.setCollidable(false);
+        assignWaitingTeams(arena);
+        Team team = arena.teamOf(id);
 
         resetPlayer(player);
         player.setGameMode(GameMode.ADVENTURE);
@@ -584,11 +587,14 @@ public final class LuckyBedWarsManager {
         arena.getEliminationOrder().remove(id);
         arena.getRespawnAt().remove(id);
         arena.teams().remove(id);
+        arena.teamPreferences().remove(id);
+        restoreCollision(player);
 
         if (announce && wasPlayer && arena.getState() == LuckyBedWarsArena.State.RUNNING) {
             broadcast(arena, "&7" + player.getName() + " 离开了游戏。");
         }
         if (arena.getState() == LuckyBedWarsArena.State.WAITING) {
+            assignWaitingTeams(arena);
             wait(arena).update();
         } else if (arena.getState() == LuckyBedWarsArena.State.RUNNING) {
             checkWin(arena);
@@ -717,6 +723,7 @@ public final class LuckyBedWarsManager {
     }
 
     void beginMatch(LuckyBedWarsArena arena) {
+        assignWaitingTeams(arena);
         List<UUID> online = onlinePlayers(arena.getPlayers());
         arena.setState(LuckyBedWarsArena.State.RUNNING);
         wait(arena).cancel();
@@ -809,8 +816,9 @@ public final class LuckyBedWarsManager {
             if (p == null || !p.isOnline() || p.isDead()) {
                 continue;
             }
-            if (p.getGameMode() != GameMode.SPECTATOR && p.getLocation().getY() < arena.voidY() - 1) {
-                p.damage(1000.0);
+            if (p.getGameMode() != GameMode.SPECTATOR
+                    && (!arena.inBox(p.getLocation()) || p.getLocation().getY() < arena.voidY() - 1)) {
+                p.setHealth(0.0);
             }
         }
         long now = System.currentTimeMillis();
@@ -902,9 +910,15 @@ public final class LuckyBedWarsManager {
         if (other != null) {
             arena.bedBlocks().remove(BlockPos.of(other));
         }
-        Location bedLoc = block.getLocation().add(0.5, 0.5, 0.5);
-        block.getWorld().playSound(bedLoc, Sound.ENTITY_ENDER_DRAGON_GROWL, 1.0f, 1.0f);
-        broadcast(arena, "&c&l" + owner.label() + "的床&r&c 被 &f" + player.getName() + " &c拆掉了！");
+        String announcement = owner.colored() + "的床 &7被 " + coloredName(arena, player) + " &7摧毁了！";
+        broadcast(arena, "&c&l床已摧毁！ &r" + announcement);
+        for (UUID id : arena.roster()) {
+            Player viewer = Bukkit.getPlayer(id);
+            if (viewer != null) {
+                viewer.playSound(viewer.getLocation(), Sound.ENTITY_ENDER_DRAGON_GROWL, 1.0f, 1.0f);
+                Chat.title(viewer, "&c&l床已摧毁！", announcement, 3);
+            }
+        }
         broadcast(arena, "&7" + owner.label() + " 之后死亡将直接淘汰。");
         data.set("beds." + player.getUniqueId(), data.getInt("beds." + player.getUniqueId(), 0) + 1);
         saveData();
@@ -948,11 +962,16 @@ public final class LuckyBedWarsManager {
             arena.addKill(killer.getUniqueId());
             data.set("kills." + killer.getUniqueId(),
                     data.getInt("kills." + killer.getUniqueId(), 0) + 1);
-            Chat.send(killer, "&a你击杀了 &f" + player.getName() + "&a。");
+        } else {
+            killer = null;
         }
 
         Team team = arena.teamOf(id);
-        if (team != null && arena.isBedAlive(team)) {
+        boolean canRespawn = team != null && arena.isBedAlive(team);
+        String death = coloredName(arena, player) + (killer == null ? " &7死亡了。" :
+                " &7被 " + coloredName(arena, killer) + " &7击杀了。");
+        broadcast(arena, death + (canRespawn ? "" : " &b&l最终淘汰"));
+        if (canRespawn) {
             long at = System.currentTimeMillis() + respawnSeconds * 1000L;
             arena.getRespawnAt().put(id, at);
             cancelRespawn(arena, id);
@@ -962,7 +981,7 @@ public final class LuckyBedWarsManager {
                     p.spigot().respawn();
                 }
             }, respawnSeconds * 20L));
-            broadcast(arena, "&7" + player.getName() + " 被击倒，&e" + respawnSeconds + " 秒&7后重生。");
+            Chat.send(player, "&e" + respawnSeconds + " 秒&7后重生。");
         } else {
             eliminate(arena, player, team == null ? "死亡" : "床已被拆掉");
         }
@@ -1077,7 +1096,7 @@ public final class LuckyBedWarsManager {
         if (!arena.getEliminationOrder().contains(id)) {
             arena.getEliminationOrder().add(id);
         }
-        broadcast(arena, "&c☠ " + player.getName() + " 被淘汰了 &7（" + reason + "）");
+        broadcast(arena, "&c☠ " + coloredName(arena, player) + " &7被淘汰了（" + reason + "）");
         BossBar bar = bossBars.get(arena.runtimeKey());
         if (bar != null) {
             bar.removePlayer(player);
@@ -1184,8 +1203,11 @@ public final class LuckyBedWarsManager {
             RoomContext.clearPlayer(id);
             Player player = Bukkit.getPlayer(id);
             if (player != null) {
+                restoreCollision(player);
                 restoreEnderChest(player);
                 sendHome(player);
+            } else {
+                previousCollision.remove(id);
             }
         }
         if (arena.room() == null && arena.isTestMap()) {
@@ -1223,8 +1245,8 @@ public final class LuckyBedWarsManager {
             int max = maxPlayers(arena);
             lines.add(new LiveSidebar.Line("&7人数 &f" + arena.getPlayers().size()
                     + (max > 0 ? "&7/&f" + max : ""), 4));
-            lines.add(new LiveSidebar.Line("&7地图 &f" + (arena.isTestMap() ? "测试图" : "手动地图"), 3));
-            lines.add(new LiveSidebar.Line("&7床在 &a→ 5 秒重生", 2));
+            lines.add(new LiveSidebar.Line("&7地图 &f" + arena.getName(), 3));
+            lines.add(new LiveSidebar.Line("&7床在 &a→ " + respawnSeconds + " 秒重生", 2));
             lines.add(new LiveSidebar.Line("&7床毁 &c→ 死亡淘汰", 1));
             title = "&6&l幸运起床战争 &7· 等待";
         } else {
@@ -1232,7 +1254,9 @@ public final class LuckyBedWarsManager {
                     + " &7存活 &f" + arena.teamCount(Team.RED), 10));
             lines.add(new LiveSidebar.Line("&9蓝队 &f" + bedIcon(arena, Team.BLUE)
                     + " &7存活 &f" + arena.teamCount(Team.BLUE), 9));
-            lines.add(new LiveSidebar.Line("&7淘汰 &f" + arena.getEliminated().size(), 4));
+            lines.add(new LiveSidebar.Line("&7地图 &f" + arena.getName(), 6));
+            int kills = arena.roster().stream().mapToInt(arena::kills).sum();
+            lines.add(new LiveSidebar.Line("&7本局击杀 &f" + kills + " &7| 淘汰 &f" + arena.getEliminated().size(), 4));
             lines.add(new LiveSidebar.Line("&7下次掉落 &e" + nextLootSeconds(arena) + "s", 3));
             lines.add(new LiveSidebar.Line("&7床毁 = 死亡淘汰", 2));
             lines.add(new LiveSidebar.Line("&7第 &f" + arena.getMatch() + " &7局", 1));
@@ -1241,7 +1265,50 @@ public final class LuckyBedWarsManager {
                     : "&6&l幸运起床战争 &7· 第 " + arena.getMatch() + " 局";
         }
         sidebar.update(boardKey(arena), title, audience, colorizeLines(lines));
+        updateScoreboardTeams(arena, Bukkit.getPlayer(audience.getFirst()).getScoreboard(), audience);
         hideSidebarScores(audience);
+    }
+
+    private void updateScoreboardTeams(LuckyBedWarsArena arena, org.bukkit.scoreboard.Scoreboard board,
+                                       List<UUID> audience) {
+        for (Team color : Team.values()) {
+            String key = "lbw_" + color.name().toLowerCase(java.util.Locale.ROOT);
+            var team = board.getTeam(key);
+            if (team == null) {
+                team = board.registerNewTeam(key);
+                team.color(color == Team.RED ? net.kyori.adventure.text.format.NamedTextColor.RED
+                        : net.kyori.adventure.text.format.NamedTextColor.BLUE);
+                team.setOption(org.bukkit.scoreboard.Team.Option.COLLISION_RULE,
+                        org.bukkit.scoreboard.Team.OptionStatus.NEVER);
+            }
+            var names = new java.util.HashSet<String>();
+            for (UUID id : audience) {
+                if (arena.teamOf(id) == color) {
+                    Player player = Bukkit.getPlayer(id);
+                    if (player != null) {
+                        names.add(player.getName());
+                    }
+                }
+            }
+            for (String name : team.getEntries()) {
+                if (!names.remove(name)) {
+                    team.removeEntry(name);
+                }
+            }
+            names.forEach(team::addEntry);
+        }
+    }
+
+    private String coloredName(LuckyBedWarsArena arena, Player player) {
+        Team team = arena.teamOf(player);
+        return (team == null ? "&f" : team.color()) + player.getName();
+    }
+
+    private void restoreCollision(Player player) {
+        Boolean collidable = previousCollision.remove(player.getUniqueId());
+        if (collidable != null) {
+            player.setCollidable(collidable);
+        }
     }
 
     private String bedIcon(LuckyBedWarsArena arena, Team team) {
@@ -1368,7 +1435,23 @@ public final class LuckyBedWarsManager {
     }
 
     public void handleWaitingItem(Player player, ItemStack item) {
-        if (isWaitingItem(player, item, "leave-bed")) {
+        if (isWaitingItem(player, item, "team-selector")) {
+            LuckyBedWarsArena arena = arenaOf(player);
+            if (arena == null || arena.getState() != LuckyBedWarsArena.State.WAITING) {
+                return;
+            }
+            UUID id = player.getUniqueId();
+            Team current = arena.teamPreferences().getOrDefault(id, arena.teamOf(id));
+            Team choice = current == Team.RED ? Team.BLUE : Team.RED;
+            arena.teamPreferences().remove(id);
+            arena.teamPreferences().put(id, choice);
+            assignWaitingTeams(arena);
+            Team actual = arena.teamOf(id);
+            player.getInventory().setItem(1, teamSelector(choice));
+            Chat.send(player, actual == choice ? "&a你选择了 " + actual.colored()
+                    : choice.colored() + " &7已有较多玩家，你被分到 " + actual.colored() + " &7以平衡队伍。");
+            updateBoard(arena);
+        } else if (isWaitingItem(player, item, "leave-bed")) {
             leave(player, true);
         } else if (isWaitingItem(player, item, "start-paper")
                 && (player.isOp() || player.hasPermission("luckybedwars.admin"))) {
@@ -1840,6 +1923,11 @@ public final class LuckyBedWarsManager {
             leave.setItemMeta(leaveMeta);
         }
         player.getInventory().setItem(8, leave);
+        LuckyBedWarsArena arena = arenaOf(player);
+        if (arena != null) {
+            player.getInventory().setItem(1, teamSelector(
+                    arena.teamPreferences().getOrDefault(player.getUniqueId(), arena.teamOf(player))));
+        }
         if (player.isOp() || player.hasPermission("luckybedwars.admin")) {
             ItemStack start = new ItemStack(Material.PAPER);
             ItemMeta startMeta = start.getItemMeta();
@@ -1941,6 +2029,37 @@ public final class LuckyBedWarsManager {
             }
         }
         return out;
+    }
+
+    private ItemStack teamSelector(Team choice) {
+        ItemStack item = new ItemStack(choice == null ? Material.WHITE_WOOL : choice.wool());
+        ItemMeta meta = item.getItemMeta();
+        meta.displayName(Chat.noItalic(Chat.color("&e选择队伍 &7(右键)")));
+        meta.lore(List.of(Chat.color(choice == null ? "&7分队：自动" : "&7当前选择：" + choice.colored())));
+        meta.getPersistentDataContainer().set(new NamespacedKey(plugin, "team-selector"),
+                PersistentDataType.STRING, "1");
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private void assignWaitingTeams(LuckyBedWarsArena arena) {
+        arena.teams().clear();
+        int limit = (arena.getPlayers().size() + 1) / 2;
+        for (var entry : arena.teamPreferences().entrySet()) {
+            UUID id = entry.getKey();
+            if (!arena.contains(id)) {
+                continue;
+            }
+            Team preferred = entry.getValue();
+            Team other = preferred == Team.RED ? Team.BLUE : Team.RED;
+            arena.setTeam(id, arena.teamCount(preferred) < limit ? preferred : other);
+        }
+        for (UUID id : arena.getPlayers()) {
+            if (arena.teamOf(id) == null) {
+                arena.setTeam(id, balanceTeam(arena));
+            }
+            HubAPI.setTabNameColor(id, String.valueOf(arena.teamOf(id).colorChar()));
+        }
     }
 
     private Team balanceTeam(LuckyBedWarsArena arena) {

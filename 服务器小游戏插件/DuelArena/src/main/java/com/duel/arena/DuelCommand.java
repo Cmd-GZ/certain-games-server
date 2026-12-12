@@ -323,7 +323,7 @@ public class DuelCommand implements CommandExecutor, TabCompleter {
             case "help", "?" -> help(sender);
             case "reload" -> {
                 plugin.reloadConfig();
-                if (plugin.getManager() != null) {
+                if (plugin.getManager() != null && com.hub.room.RoomContext.currentRoomId() == null) {
                     plugin.getManager().load();
                 }
                 sender.sendMessage("配置已重新载入。");

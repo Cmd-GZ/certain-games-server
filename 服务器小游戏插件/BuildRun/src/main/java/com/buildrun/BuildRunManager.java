@@ -186,7 +186,18 @@ public class BuildRunManager {
         if (tpl == null) {
             return null;
         }
-        BuildRunArena copy = tpl.copyConfig();
+        BuildRunArena copy;
+        var section = plugin.getConfig().getConfigurationSection("arenas." + tpl.getName());
+        if (section != null && com.hub.room.RoomManager.room(key) != null) {
+            com.hub.room.RoomContext.pushRoom(key);
+            try {
+                copy = BuildRunArena.load(tpl.getName(), section);
+            } finally {
+                com.hub.room.RoomContext.popRoom();
+            }
+        } else {
+            copy = tpl.copyConfig();
+        }
         copy.setRoomKey(key);
         liveArenas.put(key, copy);
         return copy;
@@ -528,6 +539,9 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             msg(p, "&c你已在其他场。");
             return false;
         }
+        String key = com.hub.room.RoomContext.roomKeyFor(p, "buildrun", arenaName);
+        keyArena.put(key, arenaName);
+        a = liveArena(key);
         if (a.getPhase() != BuildRunArena.Phase.WAITING) {
             msg(p, "&c该场正在游戏中（或正在清理场地）。");
             return false;
@@ -536,21 +550,18 @@ publishRegions();   // 场地可能刚被改过，重新声明（I2）
             msg(p, "&c这个场还没建好（范围、出生点、方向）。");
             return false;
         }
-        // D22：键 = 房间 id（有房间时）；本局状态落在"本房间的"运行时场地实例上
-        String key = com.hub.room.RoomContext.roomKeyFor(p, "buildrun", arenaName);
-        keyArena.put(key, arenaName);
-        BuildRunArena live = liveArena(key);
-        if (live != null) {
-            a = live;
-        }
         // 人数上限已彻底取消：这里**不读** max-players（老配置里写 8 也不生效），来几个人就复制几块场地
+        BuildRunSession session = ensureSession(key);
+        if (!session.join(p)) {
+            if (session.players().isEmpty()) {
+                sessions.remove(key, session);
+            }
+            return false;
+        }
         playerArena.put(id, arenaName);
         playerKey.put(id, key);
         a.getPlayers().add(id);
-        a.recordJoin(id);   // D21：记加入 tick + 随机名次
-        if (!ensureSession(key).join(p)) {
-            plugin.getLogger().warning("[BuildRun] " + p.getName() + " 加入归属链失败（场 " + arenaName + "）");
-        }
+        a.recordJoin(id);
 
         p.setGameMode(GameMode.SURVIVAL);
         p.getInventory().clear();

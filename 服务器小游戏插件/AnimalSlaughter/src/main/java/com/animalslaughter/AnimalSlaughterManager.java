@@ -516,6 +516,10 @@ public final class AnimalSlaughterManager {
 
     /** 声明地盘（{@code docs/框架不变量.md} 的 I2）。 */
     public void publishRegions() {
+        var room = com.hub.room.RoomManager.room(roomKey);
+        if (room != null && !room.arenasOf("animalslaughter").isEmpty()) {
+            return;
+        }
         if (roomKey.equals(ARENA)) {
             com.hub.region.Regions.begin("animalslaughter");   // 只有默认实例负责"清掉上一轮"
         }

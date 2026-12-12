@@ -437,6 +437,10 @@ public final class AnvilBattleManager {
 
     /** 声明地盘（{@code docs/框架不变量.md} 的 I2）。单场游戏，场地名用空串。 */
     public void publishRegions() {
+        var room = com.hub.room.RoomManager.room(roomKey);
+        if (room != null && !room.arenasOf("anvilbattle").isEmpty()) {
+            return;
+        }
         if (roomKey.equals(ARENA)) {
             com.hub.region.Regions.begin("anvilbattle");   // 只有默认实例负责"清掉上一轮"
         }

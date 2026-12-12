@@ -392,6 +392,8 @@ maps:
           game: jumpfill
   duel:
     重锤:
+      policy:
+        mode: 重锤
       entry:
         template: duel_mace
         x: 16.9149398006738
@@ -417,6 +419,8 @@ maps:
           z2: 33.59564287538936
           game: duel
     相扑:
+      policy:
+        mode: 相扑
       entry:
         template: duel_sumo
         x: 27.69999998807907
@@ -442,6 +446,8 @@ maps:
           z2: 3.8435799403463866
           game: duel
     PotPVP:
+      policy:
+        mode: PotPVP
       entry:
         template: duel_sumo
         x: -119.87903528909293
@@ -467,6 +473,8 @@ maps:
           z2: 102.0
           game: duel
     梅花桩:
+      policy:
+        mode: 梅花桩
       entry:
         template: duel_mace
         x: 303.18304975974445
@@ -1046,6 +1054,8 @@ maps:
           z2: 53
   deathswap:
     单人:
+      policy:
+        mode: 单人
       entry:
         template: ds
         x: 0.5
@@ -1071,6 +1081,8 @@ maps:
           z2: 512
           game: deathswap
     团队2队:
+      policy:
+        mode: 团队
       entry:
         template: ds
         x: 0.5
@@ -1098,6 +1110,8 @@ maps:
       policy:
         deathswap-teams: '2'
     团队3队:
+      policy:
+        mode: 团队
       entry:
         template: ds
         x: 0.5
@@ -1125,6 +1139,8 @@ maps:
       policy:
         deathswap-teams: '3'
     团队4队:
+      policy:
+        mode: 团队
       entry:
         template: ds
         x: 0.5

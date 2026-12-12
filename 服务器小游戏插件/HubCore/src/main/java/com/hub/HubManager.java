@@ -6,6 +6,7 @@ import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.api.HubService;
 import com.hub.game.GameInfo;
+import com.hub.gui.RoomGui;
 import com.hub.menu.MenuLayout;
 import com.hub.room.RoomManager;
 import com.hub.util.Chat;
@@ -121,7 +122,7 @@ public class HubManager implements HubService {
     public void teleportToLobby(Player p) {
         // 先取消尚未完成的异步进房/建房请求，防止区块加载或模板复制完成后把刚回城的玩家又拉回房间
         RoomActions.cancelPendingJoin(p.getUniqueId());
-        com.hub.gui.RoomGui.cancelPendingCreate(p.getUniqueId());
+        RoomGui.cancelPendingCreate(p.getUniqueId());
         stopSpectating(p.getUniqueId()); // 回大厅 = 结束观战
         HubAPI.notifyLobbyHandlers(p); // 先让各游戏插件把玩家踢出自身游戏状态（有防递归保护）
         // **兜底**：不管各游戏有没有在 leave() 里摘会话，回主城必须把玩家从归属链上摘干净。
@@ -997,11 +998,11 @@ public class HubManager implements HubService {
     private String matchRoomGame(String game) {
         String key = layout().resolveGameKey(game);
         if (key != null) {
-            return com.hub.gui.RoomGui.matchTemplateGame(key);
+            return RoomGui.matchTemplateGame(key);
         }
         var regInfo = plugin.getRegistry().get(game);
         String gameKey = regInfo == null ? game : regInfo.id();
-        return com.hub.gui.RoomGui.matchTemplateGame(gameKey);
+        return RoomGui.matchTemplateGame(gameKey);
     }
 
     private boolean openRoomMenu(Player p, String gameKey) {
@@ -1009,7 +1010,7 @@ public class HubManager implements HubService {
             return false;
         }
         p.closeInventory();
-        com.hub.gui.RoomGui.open(p, gameKey, com.hub.gui.RoomGui.Mode.ROOMS);
+        RoomGui.open(p, gameKey, RoomGui.Mode.ENTRY);
         return true;
     }
 
@@ -1410,6 +1411,7 @@ public class HubManager implements HubService {
         Map<String, List<Player>> waiting = new LinkedHashMap<>();
         Map<String, List<Player>> playing = new LinkedHashMap<>();
         for (Player p : Bukkit.getOnlinePlayers()) {
+            RoomGui.refreshRooms(p);
             PlayerGame pg = gameMap.get(p.getUniqueId());
             if (pg == null) {
                 lobby.add(p);

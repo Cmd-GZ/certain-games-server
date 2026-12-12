@@ -118,11 +118,14 @@ public final class GroupRaceRing {
         return map;
     }
 
-    public static GroupRaceRing fromMap(int index, Map<?, ?> map) {
+    public static GroupRaceRing fromMap(int index, Map<?, ?> map, World roomWorld) {
         if (map == null) {
             return null;
         }
-        World world = com.hub.world.Worlds.resolve(String.valueOf(map.get("world")));
+        String token = String.valueOf(map.get("world"));
+        // 兼容迁移前写入的世界名，现有赛道与终点环坐标不变。
+        boolean usesTrackTemplate = "world_mini_game".equals(token) || "tpl:mini_games".equals(token);
+        World world = usesTrackTemplate && roomWorld != null ? roomWorld : com.hub.world.Worlds.resolve(token);
         if (world == null) {
             return null;
         }

@@ -68,7 +68,8 @@ public final class AnimalSlaughterRooms {
         }
         AnimalSlaughterManager created = new AnimalSlaughterManager(plugin, key);
         RoomManager.Room room = RoomManager.room(key);
-        World roomWorld = room == null ? null : room.world;
+        World roomWorld = room == null ? null : room.arenasOf(GAME_KEY).stream()
+                .map(RoomManager.ArenaSlot::world).findFirst().orElse(room.world);
         if (roomWorld != null) {
             // 钉住房间世界：RoomBinding 是"按游戏一个槽"，两房间同时跑会互相覆盖
             created.arena().bindWorld(roomWorld);
