@@ -89,54 +89,20 @@ fi
 echo "== 服务器: $SERVER"
 
 
-# ---------------------------------------------------------------------------
-# 部署前的守卫：**服务器正在跑的时候绝不能覆盖 plugins/*.jar**
-#
-# 真实事故：服务器开着，我跑了 build.sh --deploy 覆盖了 run 目录里的 jar。
-# JVM 已经把旧 jar 加载进内存，文件被换掉之后新代码引用到旧 jar 里没有的类，
-# 于是玩家点菜单就炸：
-#   NoClassDefFoundError: com/hub/session/PlayerSessions
-#   at com.hub.session.GameSession.join(...)
-# 这种错看起来像代码 bug，其实是"运行时换了 jar"，极难排查。
-#
-# 判据：Paper 启动时会对 world/session.lock 加锁；`flock -n` 试一下就知道有没有人在用。
-# ---------------------------------------------------------------------------
-server_is_running() {
-  local dir="$1"
-  local lock
-  lock=$(ls "$dir"/world/session.lock 2>/dev/null | head -1)
-  if [ -n "$lock" ] && [ -f "$lock" ]; then
-    if ! flock -n "$lock" true 2>/dev/null; then
-      return 0     # 锁不住 = 有人在用
-    fi
-  fi
-  # 兜底：有 java 进程在做这件事。**指定了 SMOKE_SERVER_DIR（隔离副本）时跳过** ——
-  # 否则别人在另一份副本上跑着的服务器会让这次部署被误判为"目标正在运行"。
-  if [ -z "${SMOKE_SERVER_DIR:-}" ] && pgrep -f "server.jar nogui" >/dev/null 2>&1; then
-    return 0
-  fi
-  return 1
-}
+# 保留目录锁直到 JVM 退出，覆盖 Paper 尚未获取世界锁的启动阶段。
+exec 9< "$SERVER" || exit 1
+guard=("$ROOT/tools/server-guard.py" "$SERVER" --hold-fd 9)
+if [ "$DEPLOY" = 1 ]; then guard+=(--deploy); fi
+python3 "${guard[@]}" || exit 1
 
-if [ "$DEPLOY" = 1 ]; then
-  if server_is_running "$SERVER"; then
-    echo "❌ 这台服务器看起来正在运行（world/session.lock 被占用）。" >&2
-    echo "   覆盖 plugins/*.jar 会让运行中的 JVM 引用到不存在的类（NoClassDefFoundError）。" >&2
-    echo "   先关服再跑；只想构建不部署就用 tools/build.sh（不带 --deploy）。" >&2
-    exit 1
-  fi
-  src="$ROOT/.server/deploy/plugins"
-  if [ ! -d "$src" ]; then echo "--deploy 但 $src 不存在，先跑 tools/build.sh --deploy" >&2; exit 1; fi
-  n=0
-  for j in "$src"/*.jar; do cp "$j" "$SERVER/plugins/"; n=$((n+1)); done
-  echo "== 已部署 $n 个 jar"
-fi
-
-LOG="${SMOKE_LOG:-$ROOT/.server/smoke.log}"
-FAKE_LOG="$ROOT/.server/fakeclient.log"
-FIFO="$ROOT/.server/.smoke.fifo"
-rm -f "$LOG" "$FAKE_LOG" "$FIFO"
-mkfifo "$FIFO"
+LOG="$(realpath -m -- "${SMOKE_LOG:-$ROOT/.server/smoke.log}")" || exit 1
+FAKE_LOG="$(realpath -m -- "${SMOKE_FAKE_LOG:-$ROOT/.server/fakeclient.log}")" || exit 1
+RUN_DIR="$(mktemp -d "$ROOT/.server/.smoke.XXXXXXXX")" || exit 1
+FIFO="$RUN_DIR/console"
+trap 'rm -f -- "$FIFO" "$RUN_DIR/stopping"; rmdir -- "$RUN_DIR"' EXIT
+mkfifo "$FIFO" || exit 1
+: > "$LOG" || exit 1
+if [ -n "$FAKE_NAME" ]; then : > "$FAKE_LOG" || exit 1; fi
 
 cd "$SERVER" || exit 1
 ( "$JAVA" -Xms1G -Xmx2G -jar server.jar nogui < "$FIFO" > "$LOG" 2>&1
@@ -171,6 +137,7 @@ if [ "$done_seen" = 1 ]; then
     echo "== 假玩家 $FAKE_NAME 命令: $FAKE_CMDS（就绪后 ${FAKE_DELAY}s 起算，挂 ${FAKE_STAY}s）"
     python3 "$ROOT/tools/fakeclient.py" --port "${SMOKE_PORT:-25560}" --name "$FAKE_NAME" \
         --commands "$FAKE_CMDS" --delay "$FAKE_DELAY" --stay "$FAKE_STAY" \
+        --stop-marker "$RUN_DIR/stopping" \
         --connect-timeout "$FAKE_CONNECT_TIMEOUT" > "$FAKE_LOG" 2>&1 &
     FAKE_JOB=$!
 
@@ -210,19 +177,28 @@ if [ "$done_seen" = 1 ]; then
   fi
 
   sleep 2
+  : > "$RUN_DIR/stopping"
   echo "stop" >&3
   for _ in $(seq 1 180); do kill -0 "$JOB" 2>/dev/null || break; sleep 1; done
   if [ -n "${FAKE_JOB:-}" ]; then
+    # 给客户端留出处理关服包、汇总各线程结果的时间。异常掉线必须让冒烟失败。
+    for _ in $(seq 1 30); do kill -0 "$FAKE_JOB" 2>/dev/null || break; sleep 0.1; done
     kill -0 "$FAKE_JOB" 2>/dev/null && kill "$FAKE_JOB" 2>/dev/null
-    wait "$FAKE_JOB" 2>/dev/null
+    if ! wait "$FAKE_JOB" 2>/dev/null; then
+      echo "❌ 假玩家执行失败（见 $FAKE_LOG）"
+      rc=1
+    fi
   fi
 fi
 exec 3>&-
-rm -f "$FIFO"
 kill -0 "$JOB" 2>/dev/null && kill "$JOB" 2>/dev/null
 wait "$JOB" 2>/dev/null
 
 echo "== 断言"
+if ! grep -qx '=== JAVA_EXIT=0 ===' "$LOG"; then
+  echo "❌ 服务端未正常退出"
+  rc=1
+fi
 if [ "$done_seen" = 1 ]; then
   n_plugins=$(grep -c 'Loading server plugin' "$LOG" || true)
   echo "   插件加载: $n_plugins 个"

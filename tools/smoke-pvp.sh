@@ -11,6 +11,7 @@ if ! grep -qx 'server-ip=127.0.0.1' "$PROPS" || ! grep -qx 'online-mode=false' "
 fi
 export SMOKE_PORT="$(sed -n 's/^server-port=//p' "$PROPS")"
 export SMOKE_LOG="${SMOKE_LOG:-$ROOT/.server/smoke-pvp.log}"
+export SMOKE_FAKE_LOG="${SMOKE_FAKE_LOG:-${SMOKE_LOG%.log}-client.log}"
 CMDS="$(mktemp)"
 trap 'rm -f -- "$CMDS"' EXIT
 
@@ -118,7 +119,7 @@ new_b="$new;9:@hit=NativeA;32:hub join room_new"
 
 # 原生饱和回血很快，隔几秒再读实体的 Health 时可能已经回满。直接核对受击瞬间的客户端值。
 for sample in '[NativeA] health 16.800' '[LegacyA] health 17.120' '[LegacyB] health 17.840'; do
-    if ! grep -Fq "$sample" "$ROOT/.server/fakeclient.log"; then
+    if ! grep -Fq "$sample" "$SMOKE_FAKE_LOG"; then
         echo "未收到预期的客户端血量 $sample" >&2
         exit 1
     fi

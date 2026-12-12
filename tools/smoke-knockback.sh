@@ -10,6 +10,7 @@ if ! grep -qx 'server-ip=127.0.0.1' "$PROPS" || ! grep -qx 'online-mode=false' "
 fi
 export SMOKE_PORT="$(sed -n 's/^server-port=//p' "$PROPS")"
 export SMOKE_LOG="${SMOKE_LOG:-$ROOT/.server/smoke-knockback.log}"
+export SMOKE_FAKE_LOG="${SMOKE_FAKE_LOG:-${SMOKE_LOG%.log}-client.log}"
 CMDS="$(mktemp)"
 trap 'rm -f -- "$CMDS"' EXIT
 
@@ -54,7 +55,7 @@ fish='0:@combat;5:hub join room_cod;35:@loaded'
     --reject '没有会话|归属链自检失败|会串台|\[/hub join\] 失败|generated an exception'
 
 # 检查客户端实际收到的冷却和速度。服务端即使吞掉全部命中，对局仍能正常创建和收场。
-python3 - "$ROOT/.server/fakeclient.log" "$SMOKE_LOG" <<'PY'
+python3 - "$SMOKE_FAKE_LOG" "$SMOKE_LOG" <<'PY'
 from pathlib import Path
 import re, sys
 

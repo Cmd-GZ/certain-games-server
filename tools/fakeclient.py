@@ -64,6 +64,7 @@ import threading
 import time
 import uuid
 import zlib
+from pathlib import Path
 
 # ---- 协议常量（Paper 26.2 / protocol 776；顺序取自 *Protocols.class 的 addPacket 序列）----
 PROTOCOL = 776
@@ -142,7 +143,7 @@ class Fatal(Exception):
 
 
 class ServerStopped(Exception):
-    """服务端正常关服（multiplayer.disconnect.server_shutdown）——不是我们的错，按正常结束处理。"""
+    """收到关服消息。是否按正常结束处理由命令进度和冒烟台的 stop 信号决定。"""
 
 
 # ---------------- 编解码 ----------------
@@ -206,6 +207,12 @@ def reason_text(payload, pos=0):
     登录阶段的 disconnect 原因是 JSON 字符串；配置/游戏阶段是 NBT 组件（二进制），
     直接当字符串读会把日志弄成"二进制文件"（grep 都得加 -a），所以这里把可打印片段挑出来。
     """
+    # 26.2 游戏和配置阶段的纯文本组件是无名 TAG_String，长度为大端 u16。
+    # 如果按 VarInt 读，会把 "Server closed" 截成 "Server"。
+    if len(payload) >= pos + 3 and payload[pos] == 8:
+        size, = struct.unpack_from(">H", payload, pos + 1)
+        if pos + 3 + size == len(payload):
+            return " ".join(payload[pos + 3:].decode("utf-8", "replace").splitlines())[:200]
     try:
         text, _ = read_string(payload, pos)
     except ValueError:
@@ -217,6 +224,11 @@ def reason_text(payload, pos=0):
     if not chunks:
         return payload[:80].hex()
     return " / ".join(chunks)[:200]
+
+
+def is_shutdown(payload):
+    return (b"multiplayer.disconnect.server_shutdown" in payload
+            or reason_text(payload) == "Server closed")
 
 
 # ---------------- 连接 ----------------
@@ -439,7 +451,7 @@ class Bot:
             self.state = STATE_PLAY
             log(f"[{self.name}] 配置完成，进入游戏阶段")
         elif pid == CB_CFG_DISCONNECT:
-            if b"server_shutdown" in bytes(payload):
+            if is_shutdown(payload):
                 raise ServerStopped("服务端关服")
             raise Retryable(f"被踢（配置阶段）：{reason_text(payload)}")
 
@@ -473,7 +485,7 @@ class Bot:
             self.state = STATE_CONFIG
             log(f"[{self.name}] 服务端要求重新配置")
         elif pid == CB_PLAY_DISCONNECT:
-            if b"server_shutdown" in bytes(payload):
+            if is_shutdown(payload):
                 raise ServerStopped("服务端关服")
             raise Retryable(f"被踢（游戏阶段）：{reason_text(payload)}")
 
@@ -601,7 +613,10 @@ def run_schedule(args, bot, t0, actions, gate=None):
                 bot.close()
                 time.sleep(args.retry_gap)
                 bot.open()
-                bot.login(args.login_stall)
+                try:
+                    bot.login(args.login_stall)
+                except ServerStopped as exc:
+                    raise Fatal("脚本指定的重连尚未完成就收到了关服消息") from exc
                 log(f"[{bot.name}] 重连后进入游戏阶段")
             else:
                 bot.send_command(action)
@@ -609,7 +624,14 @@ def run_schedule(args, bot, t0, actions, gate=None):
         if idx >= len(actions) and now >= end:
             return
         nxt = t0 + actions[idx][0] if idx < len(actions) else end
-        bot.service(max(0.01, min(0.2, nxt - now)))
+        try:
+            bot.service(max(0.01, min(0.2, nxt - now)))
+        except ServerStopped as exc:
+            if idx < len(actions):
+                raise Fatal(f"关服时还有 {len(actions) - idx} 个动作未执行") from exc
+            if args.stop_marker and not args.stop_marker.is_file():
+                raise Fatal("冒烟台尚未发出 stop 就收到了关服消息") from exc
+            raise
 
 
 def do_login(args, name, connect_deadline):
@@ -638,7 +660,7 @@ def do_login(args, name, connect_deadline):
             log(f"[{name}] 第 {attempt} 次登录失败：{exc}"
                 f"；{args.retry_gap:.1f}s 后重连")
             time.sleep(args.retry_gap)
-        except Fatal:
+        except (Fatal, ServerStopped):
             bot.close()
             raise
 
@@ -663,8 +685,8 @@ def run_one(args, name, actions, gate):
             log(f"[{name}] 致命错误：{exc}")
             return 1
         except ServerStopped as exc:
-            log(f"[{name}] {exc}，退出")
-            return 0 if ready else 1
+            log(f"[{name}] 尚未登录就收到{exc}")
+            return 1
 
         if gate is None:
             t0 = time.monotonic()
@@ -697,8 +719,8 @@ def run_one(args, name, actions, gate):
         except ServerStopped as exc:
             gate.leave(name)
             bot.close()
-            log(f"[{name}] {exc}，退出")
-            return 0 if gate.is_open() is not None else 1
+            log(f"[{name}] 等待就绪时收到{exc}")
+            return 1
         except (Retryable, Fatal) as exc:
             dropped = exc
         if dropped is not None:
@@ -765,6 +787,7 @@ def main():
     ap.add_argument("--sync-timeout", type=float, default=90.0,
                     help="多个假玩家**等所有人就绪**的最长时间（秒）。设 0 = 不等（各自起算）")
     ap.add_argument("--trace", action="store_true", help="打印每一个收到的包（排查登录问题用）")
+    ap.add_argument("--stop-marker", type=Path, help="冒烟台发出 stop 时创建的标记文件")
     args = ap.parse_args()
 
     def parse_actions(text):

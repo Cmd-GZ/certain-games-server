@@ -67,6 +67,9 @@ fi
 java -cp "$OUT:$CP" com.minigamecombat.LegacyDamageCheck || rc=1
 java -cp "$OUT:$CP" com.classicbedwars.RulesCheck "$BED/main/resources/config.yml" || rc=1
 
+echo "== 冒烟台关服与部署保护 =="
+python3 "$ROOT/tools/test_smoke.py" || rc=1
+
 # 【I3】事件桥接体检：游戏侧 instanceof 的事件，框架必须真的派发
 # （2026-11-07 那批"机制莫名其妙丢了"的根因：游戏写了处理器，框架根本没派发）
 echo

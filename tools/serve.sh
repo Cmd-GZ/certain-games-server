@@ -49,11 +49,17 @@ if [ "$FRESH" = 1 ]; then
     echo "--fresh 需要 .server/server/ 里有原样副本（含 server.jar），找不到" >&2
     exit 1
   fi
+  # --fresh 会先清空工作目录，必须在清空前检查每个旧副本。
+  for current in "$ROOT"/.server/run/small_games/*; do
+    [ -f "$current/server.jar" ] || continue
+    python3 "$ROOT/tools/server-guard.py" "$current" || exit 1
+  done
   echo "== --fresh：从 $(basename "$PRISTINE") 重建工作副本"
   rm -rf "$ROOT/.server/run"
   mkdir -p "$ROOT/.server/run/small_games"
-  cp -a "$PRISTINE" "$ROOT/.server/run/small_games/"
+  cp -a --reflink=auto "$PRISTINE" "$ROOT/.server/run/small_games/" || exit 1
   SERVER="$(ls -d "$ROOT"/.server/run/small_games/* | head -1)"
+  rm -f -- "$SERVER/world/data/paper/metadata.dat" "$SERVER/world/session.lock" "$SERVER/world/level.dat_old" || exit 1
   # 上游包里缺 world/level.dat，开服会刷 "No existing world data" ERROR。
   # 从服务器自带的旧全量包补回来（见 docs/区域归属表.md 抬头那份体检报告）。
   if [ ! -f "$SERVER/world/level.dat" ] && [ -f "$SERVER/server-pack-20261018-165457.zip" ]; then
@@ -72,36 +78,11 @@ if [ -z "$SERVER" ] || [ ! -f "$SERVER/server.jar" ]; then
 fi
 
 
-# 部署守卫：服务器正在跑时**绝不能**覆盖 plugins/*.jar。
-# 真实事故：JVM 已把旧 jar 加载进内存，文件被换掉后新代码引用到旧 jar 没有的类，
-# 表现为 NoClassDefFoundError（像代码 bug，其实是运行时换了 jar）。
-server_is_running() {
-  local dir="$1" lock
-  lock=$(ls "$dir"/world/session.lock 2>/dev/null | head -1)
-  if [ -n "$lock" ] && [ -f "$lock" ] && ! flock -n "$lock" true 2>/dev/null; then
-    return 0
-  fi
-  if pgrep -f "server.jar nogui" >/dev/null 2>&1; then
-    return 0
-  fi
-  return 1
-}
-
-if [ "$DEPLOY" = 1 ]; then
-  src="$ROOT/.server/deploy/plugins"
-  if [ ! -d "$src" ]; then
-    echo "--deploy 但 $src 不存在，先跑 tools/build.sh --deploy" >&2
-    exit 1
-  fi
-  n=0
-  if server_is_running "$SERVER"; then
-    echo "❌ 服务器正在运行（session.lock 被占用），不能覆盖 jar。" >&2
-    echo "   先关服再部署 —— 运行时换 jar 会导致 NoClassDefFoundError。" >&2
-    exit 1
-  fi
-  for j in "$src"/*.jar; do cp "$j" "$SERVER/plugins/"; n=$((n+1)); done
-  echo "== 已部署 $n 个 jar 到 $SERVER/plugins"
-fi
+# 保留目录锁直到 JVM 退出，覆盖 Paper 尚未获取世界锁的启动阶段。
+exec 9< "$SERVER" || exit 1
+guard=("$ROOT/tools/server-guard.py" "$SERVER" --hold-fd 9)
+if [ "$DEPLOY" = 1 ]; then guard+=(--deploy); fi
+python3 "${guard[@]}" || exit 1
 
 FIFO="$ROOT/.server/.serve.fifo"
 rm -f "$FIFO"
