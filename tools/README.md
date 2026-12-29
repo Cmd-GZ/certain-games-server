@@ -13,7 +13,7 @@
 | --- | --- | --- |
 | `fetch-maven.sh` | 下载安装 Apache Maven 到 `.server/tools/`（不污染系统） | `.server/tools/` |
 | `build.sh` | JDK 25 + Maven 全量 `clean` 构建 **50 个 Maven jar**（`服务器小游戏插件/` 48 个含 `MiniGameLib`，跳 `.build-skip` 的 `DevTools`，加 `PlayerTitles` 与 `JoinQuitBroadcast`），并同步 vendor 副本到 `服务器小游戏插件/libs/m2/` | 各模块 `target/`、`libs/m2/`；`--deploy` 写 `.server/deploy/plugins/`；`--smoke` 连跑冒烟 |
-| `build-htf-gradle.sh` | 离线 Gradle 构建 `paper-hold-the-fort` 子模块 → `.server/deploy/plugins/HoldTheFort.jar` | `.server/htf-gradle/`、`.server/deploy/plugins/` |
+| `build-htf-gradle.sh` | 用子模块指定的 Gradle 版本离线构建战线模式。完整缓存执行 `clean build`，只有编译依赖时提示仅打包 | `.server/htf-gradle-user/`、`.server/deploy/plugins/HoldTheFort.jar` |
 | `pack-server.sh` | 打包已关服的交付副本（保留配置、快照与模板，自动排除 `session.lock`、`logs/`、`cache/`、`room_*`、`plugins-pending/`、`plugins-disabled/` 等）并生成 `.sha256` | 目标 `.tar.gz` 与 `.sha256` |
 | `maven-settings.xml` | 可选 Maven 配置（本地仓库指向 `.server/m2repo`） | 只读 |
 
@@ -66,7 +66,8 @@ tools/version-check.py
 tools/build.sh --deploy
 tools/selfcheck.sh
 
-# 3. 如有改动守城子模块
+# 3. 如有改动战线子模块。首次联网准备缓存可先执行下一行
+# (cd paper-hold-the-fort && GRADLE_USER_HOME="$PWD/../.server/htf-gradle-user" ./gradlew clean build)
 tools/build-htf-gradle.sh
 
 # 4. 起服冒烟或人工进服联调
