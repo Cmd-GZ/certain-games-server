@@ -43,9 +43,7 @@ public class SkyPitPlugin extends JavaPlugin {
             @Override
             public void onRegionLeave(org.bukkit.entity.Player player,
                                       com.hub.region.ArenaRegion region) {
-                if (getManager().inPit(player.getUniqueId())) {
-                    getManager().exitPit(player, false);
-                }
+                getManager().handleRegionLeave(player);
             }
         });
         // 玩家执行 /hub 或右键回主城道具时，主城插件回调这里归还天坑装备（防递归）

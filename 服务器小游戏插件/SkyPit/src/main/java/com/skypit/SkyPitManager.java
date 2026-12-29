@@ -20,6 +20,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.TextDisplay;
 import org.bukkit.event.entity.CreatureSpawnEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
@@ -382,6 +383,7 @@ public class SkyPitManager {
         final ItemStack[] armor;    // 4 件盔甲
         final ItemStack offhand;
         final GameMode mode;
+        boolean respawning;
 
         SavedState(Player p) {
             PlayerInventory inv = p.getInventory();
@@ -433,21 +435,28 @@ public class SkyPitManager {
      */
     public void enterPit(Player p) {
         UUID id = p.getUniqueId();
-        if (pitStates.containsKey(id) || !isPvpEligible(p) || !hasRegion()) {
+        if (p.isDead() || pitStates.containsKey(id) || !isPvpEligible(p) || !hasRegion()) {
+            return;
+        }
+        SkyPitSession gs = ensureSession();
+        if (!gs.join(p)) {
+            if (gs.players().isEmpty()) {
+                gs.end(EndReason.ABORT);
+            }
             return;
         }
         pitStates.put(id, new SavedState(p));
-        // 框架会话：进区域即入局（没有等待阶段，第一个进来就直接 RUNNING）
-        SkyPitSession gs = ensureSession();
-        if (gs.join(p)) {
-            if (gs.state() == com.hub.session.SessionState.WAITING) {
-                // 第一个人进入区域 = 开局（天坑没有等待阶段）
-                gs.start();
-                plugin.getLogger().info("[SkyPit] 会话开始（第一个人进入天坑：" + p.getName() + "）");
-            }
-        } else {
-            plugin.getLogger().info("[SkyPit] " + p.getName() + " 已在别的对局里，天坑这次不计入会话");
+        if (gs.state() == com.hub.session.SessionState.WAITING) {
+            gs.start();
+            plugin.getLogger().info("[SkyPit] 会话开始（第一个人进入天坑：" + p.getName() + "）");
         }
+        equip(p);
+        HubAPI.setPlaying(id, "天坑");
+        HubAPI.setArenaSpectator("天坑", "", getEntry());
+        Chat.send(p, "&a您已进入天坑");
+    }
+
+    private void equip(Player p) {
         if (!kit.isEmpty()) {
             kit.apply(p);
         }
@@ -455,16 +464,20 @@ public class SkyPitManager {
         p.setFoodLevel(20);
         p.setSaturation(20);
         p.getActivePotionEffects().forEach(e -> p.removePotionEffect(e.getType()));
-        HubAPI.setPlaying(id, "天坑");
-        HubAPI.setArenaSpectator("天坑", "", getEntry());
-        Chat.send(p, "&a您已进入天坑");
     }
 
-    /** 玩家离开区域：归还状态、关闭 PvP 上报。teleport=true 时传送回入口/主城。 */
-    public void exitPit(Player p, boolean teleport) {
+    void handleRegionLeave(Player p) {
+        SavedState st = pitStates.get(p.getUniqueId());
+        // 重生时落点可能跨区，交给重生回调按实际落点收尾。主动退出和断线仍立即处理。
+        if (st != null && !st.respawning && !p.isDead()) {
+            exitPit(p, false);
+        }
+    }
+
+    private boolean restoreAndLeave(Player p) {
         SavedState st = pitStates.remove(p.getUniqueId());
         if (st == null) {
-            return;
+            return false;
         }
         if (session != null && !session.state().isFinal()) {
             session.leave(p);   // 最后一个人走掉时框架会自动 end(ABORT)
@@ -474,6 +487,14 @@ public class SkyPitManager {
         }
         st.apply(p);
         HubAPI.clearGame(p.getUniqueId());
+        return true;
+    }
+
+    /** 玩家离开区域：归还状态、关闭 PvP 上报。teleport=true 时传送回入口/主城。 */
+    public void exitPit(Player p, boolean teleport) {
+        if (!restoreAndLeave(p)) {
+            return;
+        }
         if (teleport) {
             Location target = entry != null ? entry : HubAPI.getLobby();
             if (target != null) {
@@ -510,28 +531,33 @@ public class SkyPitManager {
         refreshLeaderboards();
     }
 
-    /** 重生：归还装备并传送到复活点（未设置则入口，再未设置则主城）。 */
-    public void handleRespawn(Player p, Location respawnLoc) {
-        if (!pitStates.containsKey(p.getUniqueId())) {
+    /** 重生点依次回退至入口和主城。进入死亡画面后，原始背包仍由当前会话持有。 */
+    void handleRespawn(PlayerRespawnEvent event) {
+        Player p = event.getPlayer();
+        UUID id = p.getUniqueId();
+        SavedState st = pitStates.get(id);
+        if (st == null) {
             return;
         }
-        SavedState st = pitStates.remove(p.getUniqueId());
-        st.apply(p);
-        HubAPI.clearGame(p.getUniqueId());
         Location target = respawnPoint != null ? respawnPoint : (entry != null ? entry : HubAPI.getLobby());
         if (target != null) {
-            respawnLoc.setWorld(target.getWorld());
-            respawnLoc.setX(target.getX());
-            respawnLoc.setY(target.getY());
-            respawnLoc.setZ(target.getZ());
-            respawnLoc.setYaw(target.getYaw());
-            respawnLoc.setPitch(target.getPitch());
+            event.setRespawnLocation(target);
         }
-        Chat.send(p, "&7你已复活，装备已归还。再次进入天坑即可继续战斗！");
-        // 复活点若仍在区域内，直接重新入坑（属于恢复状态）
-        if (hasRegion() && contains(respawnLoc) && isPvpEligible(p)) {
-            enterPit(p);
-        }
+        // HubListener 在第 1 tick 给大厅玩家回城并清包。待它检查完再退出天坑，
+        // 避免覆盖指定的复活点和刚归还的背包。玩家无需发送任何移动包。
+        SkyPitSession owner = session;
+        st.respawning = true;
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            if (!p.isOnline() || p.isDead() || session != owner || pitStates.get(id) != st) {
+                return;
+            }
+            st.respawning = false;
+            if (contains(p.getLocation()) && isPvpEligible(p)) {
+                equip(p); // 坑内重生只重发装备，不覆盖进坑前的快照。
+            } else if (restoreAndLeave(p)) {
+                Chat.send(p, "&7你已复活，装备已归还。再次进入天坑即可继续战斗！");
+            }
+        }, 2L);
     }
 
     /** 退出服务器：归还背包（避免把天坑装备写进玩家存档）。 */

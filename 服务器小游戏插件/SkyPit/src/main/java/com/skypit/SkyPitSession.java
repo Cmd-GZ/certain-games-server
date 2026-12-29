@@ -5,7 +5,6 @@ import com.hub.session.GameSession;
 import org.bukkit.entity.Projectile;
 import org.bukkit.event.player.PlayerGameModeChangeEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
-import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.entity.Player;
@@ -14,12 +13,6 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.GameMode;
 import org.bukkit.event.entity.FoodLevelChangeEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.event.Event;
-import org.bukkit.event.entity.EntityDamageEvent;
-import org.bukkit.event.block.BlockBreakEvent;
-import org.bukkit.event.block.BlockPlaceEvent;
-import org.bukkit.event.player.PlayerInteractEvent;
-import org.bukkit.event.player.PlayerMoveEvent;
 
 /**
  * 天坑的会话 —— **一个"特殊会话"**（用户 2026-11-02 的定法）。
@@ -57,6 +50,31 @@ final class SkyPitSession extends GameSession {
     @Override
     protected void onEnd(EndReason reason) {
         // 没有需要结算的东西：物资/背包由 SavedState 负责归还，击杀数走原有统计
+    }
+
+    // 这三个事件按玩家所属会话派发。死亡还能命中区域的 EntityDeathEvent，不能在两处结算。
+    @Override
+    protected void onPlayerDeath(PlayerDeathEvent event) {
+        Player victim = event.getEntity();
+        if (event.isCancelled() || !manager.inPit(victim.getUniqueId())) {
+            return;
+        }
+        event.setKeepInventory(true);
+        event.setKeepLevel(true);
+        event.setDroppedExp(0);
+        event.getDrops().clear();
+        event.deathMessage(null);
+        manager.handleDeath(victim);
+    }
+
+    @Override
+    protected void onPlayerRespawn(PlayerRespawnEvent event) {
+        manager.handleRespawn(event);
+    }
+
+    @Override
+    protected void onPlayerQuit(Player player) {
+        manager.handleQuit(player);
     }
 
     // ---------- I3：由 listener 机械搬迁过来的处理器（按事件类型分派） ----------
@@ -97,26 +115,6 @@ final class SkyPitSession extends GameSession {
         if (m.inPit(victim.getUniqueId()) && m.inPit(attacker.getUniqueId())) {
             e.setCancelled(false);
         }
-                return;
-        }
-        if (event instanceof PlayerDeathEvent e) {
-        Player p = e.getEntity();
-        if (!com.skypit.SkyPitPlugin.get().getManager().inPit(p.getUniqueId())) {
-            return;
-        }
-        e.setKeepInventory(true);
-        e.setKeepLevel(true);
-        e.getDrops().clear();
-        e.deathMessage(null);
-        com.skypit.SkyPitPlugin.get().getManager().handleDeath(p);
-                return;
-        }
-        if (event instanceof PlayerRespawnEvent e) {
-        com.skypit.SkyPitPlugin.get().getManager().handleRespawn(e.getPlayer(), e.getRespawnLocation());
-                return;
-        }
-        if (event instanceof PlayerQuitEvent e) {
-        com.skypit.SkyPitPlugin.get().getManager().handleQuit(e.getPlayer());
                 return;
         }
         if (event instanceof org.bukkit.event.world.ChunkLoadEvent e) {

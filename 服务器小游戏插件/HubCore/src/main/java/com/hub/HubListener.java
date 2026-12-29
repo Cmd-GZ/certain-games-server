@@ -36,7 +36,13 @@ public class HubListener implements Listener {
                 var id = p.getUniqueId();
                 if (com.hub.session.PlayerSessions.isInLobby(id) && !com.hub.api.HubAPI.isSpectating(id)
                         && !RoomActions.isJoining(id) && !com.hub.gui.RoomGui.isCreating(id)) {
-                    plugin.getManager().teleportToLobby(p);
+                    // 死亡画面断线后，玩家可能以 0 血重连。Paper 拒绝传送死亡实体，
+                    // 先让服务端完成重生，再由 onRespawn 执行一次回城。
+                    if (p.isDead()) {
+                        p.spigot().respawn();
+                    } else {
+                        plugin.getManager().teleportToLobby(p);
+                    }
                 }
             }
         }, 1L);

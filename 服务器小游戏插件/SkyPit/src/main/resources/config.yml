@@ -19,7 +19,7 @@ entry:
   yaw: 0.0
   pitch: 0.0
 
-# 天坑内死亡后的复活点（/skypit set spawn；未设置则回主城）
+# 天坑内死亡后的复活点（/skypit set spawn，未设置时依次回退到入口和主城）
 spawn:
   world: ''
   x: 0.0

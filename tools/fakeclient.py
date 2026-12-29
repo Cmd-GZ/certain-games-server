@@ -9,6 +9,7 @@
   * 按真实协议登录（离线模式，无加密），停在某个点不动；
   * 应答 keep-alive / ping（不然 30 秒被踢）；
   * 按时间表发聊天命令、选择快捷栏格子或重连（如 `arcade join;12:@slot=9;5:@reconnect`）。
+  * 死亡后用 @respawn 点击重生，加载完成通知要单独发送（如 `@respawn;1:@loaded`）。
   * 可按脚本发送场景加载完成通知（@loaded），向同组假玩家发送近战请求（@hit=名字），
     并记录自己收到的速度、血量与冷却（@combat）。示例见 tools/smoke-knockback.sh。
 
@@ -117,6 +118,7 @@ CB_PLAY_START_CONFIGURATION = 0x76
 SB_PLAY_ACCEPT_TELEPORTATION = 0x00
 SB_PLAY_ATTACK = 0x01
 SB_PLAY_CHAT_COMMAND = 0x07
+SB_PLAY_CLIENT_COMMAND = 0x0C
 SB_PLAY_CONFIG_ACK = 0x10
 SB_PLAY_KEEPALIVE = 0x1C
 SB_PLAY_MOVE_PLAYER_POS = 0x1E
@@ -594,6 +596,9 @@ def run_schedule(args, bot, t0, actions, gate=None):
                 bot.move(tuple(map(float, action.removeprefix("@move=").split(","))))
             elif action == "@use":
                 bot.use_item()
+            elif action == "@respawn":
+                bot.conn.send(SB_PLAY_CLIENT_COMMAND, write_varint(0))
+                log(f"[{bot.name}] 发送重生请求 PERFORM_RESPAWN")
             elif action == "@loaded":
                 bot.conn.send(SB_PLAY_PLAYER_LOADED)
             elif action == "@combat":

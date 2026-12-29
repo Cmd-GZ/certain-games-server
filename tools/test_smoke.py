@@ -14,6 +14,19 @@ from unittest.mock import Mock
 import fakeclient as fc
 
 
+class RespawnTest(unittest.TestCase):
+    def test_respawn_is_separate_from_loaded(self):
+        bot = Mock()
+        args = SimpleNamespace(stay=0)
+        with unittest.mock.patch.object(fc, "log"):
+            fc.run_schedule(args, bot, time.monotonic(), [(0, "@respawn"), (0, "@loaded")])
+        # Java 26.2 的 CLIENT_COMMAND(PERFORM_RESPAWN) 后才是 PLAYER_LOADED。
+        self.assertEqual(bot.conn.send.call_args_list, [
+            unittest.mock.call(0x0C, b"\x00"), unittest.mock.call(0x2C),
+        ])
+        bot.send_command.assert_not_called()
+
+
 class StopTest(unittest.TestCase):
     def test_disconnect_packet(self):
         # 来自交付服关服时的无名 TAG_String。
