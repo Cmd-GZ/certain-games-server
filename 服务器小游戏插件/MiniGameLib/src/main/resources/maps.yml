@@ -1034,6 +1034,7 @@ maps:
       policy:
         htf-map: world_htf
         htf-compass: nearest
+        htf-boundary: region
       entry:
         template: htf
         x: 0.5

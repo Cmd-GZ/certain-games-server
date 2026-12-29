@@ -42,8 +42,13 @@ def handled_events():
     out = {}
     listeners = []
     pattern = re.compile(r"\b(?:case|instanceof)\s+(?:[\w.]+\.)?([A-Z][\w]*Event)\b")
-    for directory in glob.glob(os.path.join(PLUG, "*/src/main/java")):
-        game = os.path.relpath(directory, PLUG).split(os.sep)[0]
+    modules = [(os.path.basename(path), path) for path in glob.glob(os.path.join(PLUG, "*"))]
+    # HTF 是独立 Gradle 子仓库，使用同一套会话与事件桥接。
+    modules.append(("HoldTheFort", os.path.join(ROOT, "paper-hold-the-fort")))
+    for game, module in modules:
+        directory = os.path.join(module, "src/main/java")
+        if not os.path.isdir(directory):
+            continue
         if game == "MiniGameLib":
             continue
         session = False
