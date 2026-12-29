@@ -1031,6 +1031,9 @@ maps:
           game: memoryflip
   holdthefort:
     世界树战场:
+      policy:
+        htf-map: world_htf
+        htf-compass: nearest
       entry:
         template: htf
         x: 0.5
