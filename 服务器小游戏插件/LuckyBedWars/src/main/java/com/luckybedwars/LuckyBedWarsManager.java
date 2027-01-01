@@ -586,12 +586,12 @@ public final class LuckyBedWarsManager {
         arena.getEliminated().remove(id);
         arena.getEliminationOrder().remove(id);
         arena.getRespawnAt().remove(id);
-        arena.teams().remove(id);
+        Team previousTeam = arena.teams().remove(id);
         arena.teamPreferences().remove(id);
         restoreCollision(player);
 
         if (announce && wasPlayer && arena.getState() == LuckyBedWarsArena.State.RUNNING) {
-            broadcast(arena, "&7" + player.getName() + " 离开了游戏。");
+            broadcast(arena, coloredName(previousTeam, player.getName()) + " &7离开了游戏。");
         }
         if (arena.getState() == LuckyBedWarsArena.State.WAITING) {
             assignWaitingTeams(arena);
@@ -1239,21 +1239,25 @@ public final class LuckyBedWarsManager {
         List<LiveSidebar.Line> lines = new ArrayList<>();
         String title;
         if (arena.getState() == LuckyBedWarsArena.State.WAITING) {
-            lines.add(new LiveSidebar.Line("&7等待玩家加入…", 6));
+            lines.add(new LiveSidebar.Line("&7等待玩家加入…", 9));
             lines.add(new LiveSidebar.Line("&c红队 &f" + arena.teamCount(Team.RED)
-                    + " &7| &9蓝队 &f" + arena.teamCount(Team.BLUE), 5));
+                    + " &7| &9蓝队 &f" + arena.teamCount(Team.BLUE), 8));
+            addTeamNames(lines, arena, Team.RED, 7);
+            addTeamNames(lines, arena, Team.BLUE, 6);
             int max = maxPlayers(arena);
             lines.add(new LiveSidebar.Line("&7人数 &f" + arena.getPlayers().size()
-                    + (max > 0 ? "&7/&f" + max : ""), 4));
-            lines.add(new LiveSidebar.Line("&7地图 &f" + arena.getName(), 3));
-            lines.add(new LiveSidebar.Line("&7床在 &a→ " + respawnSeconds + " 秒重生", 2));
-            lines.add(new LiveSidebar.Line("&7床毁 &c→ 死亡淘汰", 1));
+                    + (max > 0 ? "&7/&f" + max : ""), 5));
+            lines.add(new LiveSidebar.Line("&7地图 &f" + arena.getName(), 4));
+            lines.add(new LiveSidebar.Line("&7床在 &a→ " + respawnSeconds + " 秒重生", 3));
+            lines.add(new LiveSidebar.Line("&7床毁 &c→ 死亡淘汰", 2));
             title = "&6&l幸运起床战争 &7· 等待";
         } else {
             lines.add(new LiveSidebar.Line("&c红队 &f" + bedIcon(arena, Team.RED)
                     + " &7存活 &f" + arena.teamCount(Team.RED), 10));
+            addTeamNames(lines, arena, Team.RED, 9);
             lines.add(new LiveSidebar.Line("&9蓝队 &f" + bedIcon(arena, Team.BLUE)
-                    + " &7存活 &f" + arena.teamCount(Team.BLUE), 9));
+                    + " &7存活 &f" + arena.teamCount(Team.BLUE), 8));
+            addTeamNames(lines, arena, Team.BLUE, 7);
             lines.add(new LiveSidebar.Line("&7地图 &f" + arena.getName(), 6));
             int kills = arena.roster().stream().mapToInt(arena::kills).sum();
             lines.add(new LiveSidebar.Line("&7本局击杀 &f" + kills + " &7| 淘汰 &f" + arena.getEliminated().size(), 4));
@@ -1299,9 +1303,33 @@ public final class LuckyBedWarsManager {
         }
     }
 
-    private String coloredName(LuckyBedWarsArena arena, Player player) {
-        Team team = arena.teamOf(player);
-        return (team == null ? "&f" : team.color()) + player.getName();
+    private static void addTeamNames(List<LiveSidebar.Line> lines, LuckyBedWarsArena arena,
+                                     Team team, int score) {
+        // roster() 还包含已淘汰的观众。名单只列出场上及等待复活的队员。
+        List<String> names = new ArrayList<>();
+        for (UUID id : arena.getPlayers()) {
+            if (arena.teamOf(id) == team) {
+                Player player = Bukkit.getPlayer(id);
+                if (player != null && player.isOnline()) {
+                    names.add(player.getName());
+                }
+            }
+        }
+        if (!names.isEmpty()) {
+            String label = String.join(" ", names);
+            if (label.length() > 20) {
+                label = label.substring(0, 19) + "…";
+            }
+            lines.add(new LiveSidebar.Line(team.color() + label, score));
+        }
+    }
+
+    private static String coloredName(LuckyBedWarsArena arena, Player player) {
+        return coloredName(arena == null ? null : arena.teamOf(player), player.getName());
+    }
+
+    private static String coloredName(Team team, String name) {
+        return (team == null ? "&f" : team.color()) + name;
     }
 
     private void restoreCollision(Player player) {
@@ -2303,7 +2331,7 @@ public final class LuckyBedWarsManager {
 
     public String statsLine(Player player) {
         UUID id = player.getUniqueId();
-        return "&e" + player.getName() + " &7起床战争：&f胜 " + data.getInt("wins." + id, 0)
+        return coloredName(arenaOf(player), player) + " &7起床战争：&f胜 " + data.getInt("wins." + id, 0)
                 + " &7/ &f场 " + data.getInt("games." + id, 0)
                 + " &7/ &f击杀 " + data.getInt("kills." + id, 0)
                 + " &7/ &f拆床 " + data.getInt("beds." + id, 0);

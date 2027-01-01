@@ -1,6 +1,6 @@
 # MemoryFlip（记忆翻牌）
 
-> 房间化派对子游戏（`v1.16.0`，key `memoryflip`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
+> 房间化派对子游戏（`v1.16.1`，key `memoryflip`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
 
 ## 玩法规则
 
@@ -26,6 +26,8 @@
 
 ## 配置要点（`plugins/MemoryFlip/config.yml`）
 
-- `min-players`、`max-players`、`game-seconds`（300）、`countdown-seconds`、`review-delay-ticks`
+- `min-players`、`max-players`、`game-seconds`（交付服 90 秒）、`countdown-seconds`、`review-delay-ticks`
 - `board.{rows,cols,spacing,touch-distance,wall-material,floor-material,items}`、`lobby`（`tpl:mini_games`）
-- 注：当前默认在交付服派对池中为 `enabled: false`（全新模板房要求提前 `/memory build` 建板）。
+- 2027-01-01 交付服已将翻牌加入街机随机池。派对和单开都要在 `maps.yml` 的 `mini_games` 模板内登记同名的 `memoryflip` 区域。单开地图的 `entry` 用作翻牌等待点。
+- 模板上现有 20 面墙，按 `boards` 的站位、展示框和保护方块复用。同房最多 16 人，每面墙 16 张牌。无配置墙时才在场地内自动生成，整组墙和地台超界时停止铺设。房间销毁时丢弃临时布局。
+- 在建图世界执行 `build`、`setlobby` 和 `save`。临时房间拒绝这三个编辑命令。`tools/smoke-mainline.sh` 可在隔离服验证双房翻牌及转入派对。

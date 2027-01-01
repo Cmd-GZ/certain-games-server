@@ -13,6 +13,9 @@ import org.bukkit.event.Event;
 import org.bukkit.event.block.Action;
 import org.bukkit.event.block.BlockBreakEvent;
 import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.event.block.BlockFromToEvent;
+import org.bukkit.event.block.BlockPistonExtendEvent;
+import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
@@ -95,17 +98,21 @@ final class BlockedCombatSession extends GameSession {
 
     @Override
     protected void onBlockBreak(BlockBreakEvent event) {
-        if (arena.contains(event.getBlock().getLocation(), 0) && !canFight(event.getPlayer())) {
+        if (!canFight(event.getPlayer()) || !editable(event.getBlock())) {
             event.setCancelled(true);
         }
     }
 
     @Override
     protected void onBlockPlace(BlockPlaceEvent event) {
-        boolean inside = arena.contains(event.getBlock().getLocation(), 0);
-        if (inside ? !canFight(event.getPlayer()) : arena.isRunning()) {
+        if (!canFight(event.getPlayer()) || !editable(event.getBlock())) {
             event.setCancelled(true);
         }
+    }
+
+    private boolean editable(Block block) {
+        // 顶部玻璃、四壁、底板和出生点脚下的基岩都不能被挖掉或炸掉。
+        return arena.contains(block.getLocation(), -1) && block.getType() != Material.BEDROCK;
     }
 
     @Override
@@ -198,13 +205,30 @@ final class BlockedCombatSession extends GameSession {
             case BlockExplodeEvent explosion -> restrictExplosion(explosion, explosion.blockList());
             case PlayerPortalEvent portal -> portal.setCancelled(true);
             case PlayerBucketEmptyEvent empty -> {
-                if (!canFight(empty.getPlayer()) || !arena.contains(empty.getBlock().getLocation(), 0)) {
+                if (!canFight(empty.getPlayer()) || !editable(empty.getBlock())) {
                     empty.setCancelled(true);
                 }
             }
             case PlayerBucketFillEvent fill -> {
-                if (!canFight(fill.getPlayer())) {
+                if (!canFight(fill.getPlayer()) || !editable(fill.getBlock())) {
                     fill.setCancelled(true);
+                }
+            }
+            case BlockFromToEvent flow -> {
+                if (!editable(flow.getBlock()) || !editable(flow.getToBlock())) {
+                    flow.setCancelled(true);
+                }
+            }
+            case BlockPistonExtendEvent piston -> {
+                if (!editable(piston.getBlock().getRelative(piston.getDirection()))
+                        || piston.getBlocks().stream().anyMatch(b -> !editable(b)
+                        || !editable(b.getRelative(piston.getDirection())))) {
+                    piston.setCancelled(true);
+                }
+            }
+            case BlockPistonRetractEvent piston -> {
+                if (piston.getBlocks().stream().anyMatch(b -> !editable(b))) {
+                    piston.setCancelled(true);
                 }
             }
             default -> {
@@ -216,7 +240,7 @@ final class BlockedCombatSession extends GameSession {
         if (!arena.isRunning() || arena.isFilling()) {
             event.setCancelled(true);
         } else {
-            blocks.removeIf(block -> !arena.contains(block.getLocation(), 0));
+            blocks.removeIf(block -> !editable(block));
         }
     }
 }

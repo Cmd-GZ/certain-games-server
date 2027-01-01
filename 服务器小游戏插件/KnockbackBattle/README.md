@@ -4,7 +4,7 @@
 
 ## 入口和随机池
 
-交付服沿用 2026-12-05 服包的 `ArcadeParty/config.yml`，其中 `games.knockback.enabled` 为 `false`。玩家仍可在街机菜单单独选击退大战。管理员可用 `/hub create knockback knockback_mini_game room_kb` 开测试房。只有在派对设置中重新勾选后，随机组局才会抽到它。仓库内随插件提供的初始配置与这份服包的开关不同。
+2027-01-01 交付服与主线一致，`ArcadeParty/config.yml` 中的 `games.knockback.enabled` 为 `true`。玩家也能在街机菜单单开，管理员可用 `/hub create knockback knockback_mini_game room_kb` 开测试房。`/arcade menu` 中的开关只影响随机抽取。
 
 本游戏默认使用 26.2 原生战斗规则。击退镐、风弹和免伤都由本局裁决。高台之王使用的咸鱼属于另一个游戏。
 

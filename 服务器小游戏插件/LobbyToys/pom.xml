@@ -6,7 +6,7 @@
 
     <groupId>com.lobbytoys</groupId>
     <artifactId>lobby-toys</artifactId>
-    <version>1.11.3</version>
+    <version>1.11.5</version>
     <packaging>jar</packaging>
 
     <name>LobbyToys</name>
@@ -34,7 +34,7 @@
         <dependency>
             <groupId>com.hub</groupId>
             <artifactId>minigame-lib</artifactId>
-            <version>1.48.0</version>
+            <version>1.48.1</version>
             <scope>provided</scope>
         </dependency>
     </dependencies>

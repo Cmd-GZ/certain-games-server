@@ -897,6 +897,14 @@ maps:
           y2: 39.0
           z1: -483.0
           z2: -460.5
+        - name: 记忆翻牌
+          x1: -281.0
+          y1: 69.0
+          z1: 263.0
+          x2: -242.0
+          y2: 73.0
+          z2: 302.0
+          game: memoryflip
       - template: hp
         rules:
           pvp: false

@@ -103,7 +103,7 @@ rc=0
 bash "$ROOT/tools/smoke.sh" --server "$SERVER" --commands "$SERVER/commands.txt" \
     --fake-player PitAlpha,PitBeta --fake-delay 0 --fake-stay 40 --fake-commands "$alpha;;$beta" \
     --expect PIT_EQUIPPED --expect PIT_NO_DROPS --expect PIT_AT_ENTRY --expect PIT_REJOINED --expect PIT_BACK_IN_LOBBY \
-    --expect 'cloudwalk/跑道-1 \[RUNNING\] 1 人' --expect '场内战斗人数：0' || rc=$?
+    --expect 'cloudwalk/跑道-1 \[RUNNING\] 1 人' || rc=$?
 
 # 即使外部查询失败也给出单独的玩法断言，保留通用冒烟的失败状态。
 python3 - "$SMOKE_LOG" "$SMOKE_FAKE_LOG" <<'PY'
@@ -112,6 +112,10 @@ import sys
 from pathlib import Path
 
 log, client = [Path(p).read_text() for p in sys.argv[1:]]
+# Paper 控制台可能逐字段着色，包括物品数量、生命值和 /skypit info 的数字。
+log = re.sub(r"\x1b\[[0-9;]*m", "", log)
+if not re.search(r"场内战斗人数：0\b", log):
+    sys.exit("离开后天坑仍有人或未收到场内人数")
 inv = re.findall(r"PitAlpha has the following entity data: (\[\{.*)", log)
 if len(inv) != 2 or inv[0] != inv[1] or not all(s in inv[0] for s in ("emerald", "count: 7", "compass")):
     sys.exit("重生背包不匹配")

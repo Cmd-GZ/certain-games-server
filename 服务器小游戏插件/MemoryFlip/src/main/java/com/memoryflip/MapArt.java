@@ -44,9 +44,8 @@ final class MapArt {
         private boolean drawn;
 
         TextRenderer(boolean check) {
-            // contextual=true 才会调用下面的 render(view, canvas, player)；
-            // 之前传 false，服务端走的是两参 render（没重写），地图实际上从来没被画过。
-            super(true);
+            // 每个玩家看到相同图案，使用共享画布。每人一张画布配一个全局 drawn 会漏画后来的玩家。
+            super(false);
             this.check = check;
         }
 
@@ -56,9 +55,10 @@ final class MapArt {
                 return;
             }
             drawn = true;
+            Color background = new Color(38, 40, 48);
             for (int x = 0; x < 128; x++) {
                 for (int y = 0; y < 128; y++) {
-                    canvas.setPixelColor(x, y, new Color(38, 40, 48));
+                    canvas.setPixelColor(x, y, background);
                 }
             }
             if (check) {

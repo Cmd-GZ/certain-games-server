@@ -1,5 +1,5 @@
 name: LobbyToys
-version: '1.11.3'
+version: '1.11.5'
 main: com.lobbytoys.LobbyToysPlugin
 api-version: '1.21'
 description: 主城小玩具：分身、缩小药水、钢琴，以及命令调用的刮刮乐

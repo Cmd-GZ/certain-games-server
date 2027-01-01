@@ -38,6 +38,7 @@ public class BlockedCombatArena {
 
     // 房间坐标只在绑定时解析一次。编辑侧保留模板令牌，可在模板未加载时存盘。
     private RoomManager.Room room;
+    private MineLayout.Box fillZone;
     private BlockedCombatSession session;
     private Location pos1;
     private Location pos2;
@@ -174,14 +175,49 @@ public class BlockedCombatArena {
         if (spectatorToken != null && instance.spectator == null) {
             return null;
         }
-        for (String token : spawnTokens) {
-            Location spawn = inRoom(token, target);
-            if (spawn == null || !instance.contains(spawn, -1)) {
-                return null;
-            }
-            instance.spawns.add(spawn);
-        }
         return instance.isReady() ? instance : null;
+    }
+
+    /** 只在房间副本上应用高度设置。蓝本、编辑预览点和持久化令牌不变。 */
+    boolean prepareZone(int bottom, int height, long limit) {
+        if (room == null || !isReady()) {
+            return false;
+        }
+        World world = getWorld();
+        int y = bottom > 0 ? bottom : minY();
+        int h = Math.max(5, height > 0 ? height : maxY() - minY() + 1);
+        if (h > world.getMaxHeight() - world.getMinHeight()) {
+            return false;
+        }
+        y = Math.clamp(y, world.getMinHeight(), world.getMaxHeight() - h);
+        fillZone = new MineLayout.Box(minX(), y, minZ(), maxX(), y + h - 1, maxZ());
+        if (fillZone.width() < 8 || fillZone.depth() < 8 || fillZone.volume() > limit) {
+            return false;
+        }
+        setBounds(fillZone);
+        return true;
+    }
+
+    MineLayout.Box fillZone() {
+        return fillZone;
+    }
+
+    void applyLayout(MineLayout layout) {
+        setBounds(layout.play());
+        spawns.clear();
+        for (MineLayout.Spawn point : layout.spawns()) {
+            spawns.add(new Location(getWorld(), point.x() + 0.5, point.y(), point.z() + 0.5));
+        }
+    }
+
+    private void setBounds(MineLayout.Box box) {
+        World world = getWorld();
+        pos1 = new Location(world, box.x1(), box.y1(), box.z1());
+        pos2 = new Location(world, box.x2(), box.y2(), box.z2());
+    }
+
+    boolean isHost(UUID id) {
+        return !players.isEmpty() && players.getFirst().equals(id);
     }
 
     private static Location inRoom(String raw, RoomManager.Room room) {
@@ -293,9 +329,9 @@ public class BlockedCombatArena {
         return first != null && second != null && first.getWorld().equals(second.getWorld());
     }
 
-    /** 可以等待/开局：区域 + 等待点 + 至少一个出生点 + 已生成预览。 */
+    /** 蓝本只需提供区域和等待点，正式出生点按开局人数计算。 */
     public boolean isReady() {
-        return hasGeometry() && getLobby() != null && !getSpawns().isEmpty() && built;
+        return hasGeometry() && getLobby() != null && getLobby().getWorld() != null;
     }
 
     public World getWorld() {

@@ -31,6 +31,12 @@ public final class MemoryFlipCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
+        if (("build".equals(sub) || "setlobby".equals(sub) || "save".equals(sub))
+                && (com.hub.room.RoomContext.currentRoomId() != null
+                    || sender instanceof Player player && com.hub.room.RoomManager.room(player.getWorld().getName()) != null)) {
+            Chat.send(sender, "&c临时房间随局销毁，请在建图世界编辑翻牌场地。");
+            return true;
+        }
         switch (sub) {
             case "join" -> {
                 Player p = player(sender);
@@ -84,7 +90,7 @@ public final class MemoryFlipCommand implements CommandExecutor, TabCompleter {
                 if (p == null) {
                     return true;
                 }
-                manager.arenaFor(p).setLobby(p.getLocation());
+                manager.arena().setLobby(p.getLocation());
                 manager.saveAll();
                 Chat.send(sender, "&a等待点已设置并保存。");
             }
@@ -158,7 +164,7 @@ public final class MemoryFlipCommand implements CommandExecutor, TabCompleter {
         if (floor == null || !floor.isBlock()) {
             floor = Material.SMOOTH_STONE;
         }
-        int built = manager.arenaFor(player).build(player, count, rows, cols, spacing, wall, floor);
+        int built = manager.arena().build(player, count, rows, cols, spacing, wall, floor);
         manager.saveAll();
         Chat.send(sender, "&a已清掉旧场地并生成 &e" + built + " &a面翻牌墙（" + rows + "×" + cols
                 + "，共 " + (rows * cols) + " 格），面向你站的方向。");

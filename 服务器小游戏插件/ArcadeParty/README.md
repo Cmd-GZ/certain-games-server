@@ -12,9 +12,9 @@
 
 ## 派对子游戏池（交付服共 20 个）
 
-通过 `com.hub.api.ArcadeBridge.report(key, firsts, seconds, thirds)` 回报前三名。交付服 `ArcadeParty/config.yml` 登记如下：
-- **参与随机抽取（15 个）**：`digtobottom`、`anvilbattle`、`animalslaughter`、`snakeparty`、`hotpotato`、`tntrun`、`grouprace`、`jumpfill`、`hillking`、`oneshot`、`arrowrain`、`bombard`、`redlight`、`seatgrab`、`deathswap`
-- **只允许单独选图（5 个）**：`colorparty`、`knockback`、`landclaim`、`memoryflip`、`firejumper`
+通过 `com.hub.api.ArcadeBridge.report(key, firsts, seconds, thirds)` 回报前三名。2027-01-01 的交付服从 17 款游戏中随机抽取 16 款。
+- **参与随机抽取（17 个）** `digtobottom`、`anvilbattle`、`animalslaughter`、`snakeparty`、`hotpotato`、`tntrun`、`grouprace`、`jumpfill`、`hillking`、`oneshot`、`arrowrain`、`bombard`、`redlight`、`seatgrab`、`deathswap`、`knockback`、`memoryflip`
+- **只允许单独选图（3 个）** `colorparty`、`landclaim`、`firejumper`
 
 指定单局时，框架通过 `single-game` 传入游戏键，仍检查命令与可用场地。`/arcade menu` 中的开关控制派对随机抽取。
 

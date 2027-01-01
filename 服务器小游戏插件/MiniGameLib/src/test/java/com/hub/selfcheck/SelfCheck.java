@@ -337,6 +337,30 @@ public final class SelfCheck {
             }
         }
         ok("检查 " + count + " 份默认配置，不允许重复键静默覆盖", count > 0);
+
+        // 开关与派对地图取交集。单开能进不代表派对也有场地，尤其要防漏登记记忆翻牌。
+        var arcade = new YamlConfiguration();
+        var maps = new YamlConfiguration();
+        try {
+            arcade.load(plugins.resolve("ArcadeParty/src/main/resources/config.yml").toFile());
+            maps.load(plugins.resolve("MiniGameLib/src/main/resources/maps.yml").toFile());
+        } catch (org.bukkit.configuration.InvalidConfigurationException ex) {
+            throw new IOException("派对场地配置无法解析", ex);
+        }
+        var regions = new java.util.HashSet<String>();
+        for (String name : maps.getConfigurationSection("maps.arcadeparty").getKeys(false)) {
+            for (var world : maps.getMapList("maps.arcadeparty." + name + ".worlds")) {
+                if (!(world.get("regions") instanceof List<?> list)) continue;
+                for (Object row : list) {
+                    if (row instanceof Map<?, ?> region && region.get("game") instanceof String game) {
+                        regions.add(game);
+                    }
+                }
+            }
+        }
+        var missing = new java.util.TreeSet<>(arcade.getConfigurationSection("games").getKeys(false));
+        missing.removeAll(regions);
+        ok("所有街机子游戏都能在派对地图找到场地，缺少 " + missing, missing.isEmpty());
     }
 
     private static void checkTransitionTable() {

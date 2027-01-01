@@ -67,6 +67,19 @@ fi
 java -cp "$OUT:$CP" com.minigamecombat.LegacyDamageCheck || rc=1
 java -cp "$OUT:$CP" com.classicbedwars.RulesCheck "$BED/main/resources/config.yml" || rc=1
 
+echo "== 惊天矿工团 =="
+MINE="$ROOT/服务器小游戏插件/BlockedCombat/src"
+javac -nowarn -encoding UTF-8 -proc:none -d "$OUT" \
+    "$MINE/main/java/com/blockedcombat/MineLayout.java" \
+    "$MINE/test/java/com/blockedcombat/MineLayoutCheck.java" || exit 2
+java -cp "$OUT" com.blockedcombat.MineLayoutCheck || rc=1
+
+echo "== 末日降临 =="
+DISASTER="$ROOT/服务器小游戏插件/Disaster"
+javac -nowarn -Xlint:-removal -encoding UTF-8 -proc:none -cp "$CP" -sourcepath "$DISASTER/src/main/java" -d "$OUT" \
+    "$DISASTER/src/test/java/com/disaster/vote/DisasterRulesCheck.java" || exit 2
+java -cp "$OUT:$CP" com.disaster.vote.DisasterRulesCheck "$DISASTER/src/main/resources" || rc=1
+
 echo "== 冒烟台关服与部署保护 =="
 python3 "$ROOT/tools/test_smoke.py" || rc=1
 

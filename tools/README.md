@@ -12,7 +12,7 @@
 | 脚本 | 用途 | 写入范围 |
 | --- | --- | --- |
 | `fetch-maven.sh` | 下载安装 Apache Maven 到 `.server/tools/`（不污染系统） | `.server/tools/` |
-| `build.sh` | JDK 25 + Maven 全量 `clean` 构建 **50 个 Maven jar**（`服务器小游戏插件/` 48 个含 `MiniGameLib`，跳 `.build-skip` 的 `DevTools`，加 `PlayerTitles` 与 `JoinQuitBroadcast`），并同步 vendor 副本到 `服务器小游戏插件/libs/m2/` | 各模块 `target/`、`libs/m2/`；`--deploy` 写 `.server/deploy/plugins/`；`--smoke` 连跑冒烟 |
+| `build.sh` | JDK 25 + Maven 全量 `clean` 构建 **51 个 Maven jar**（`服务器小游戏插件/` 49 个含 `MiniGameLib`，跳 `.build-skip` 的 `DevTools`，加 `PlayerTitles` 与 `JoinQuitBroadcast`），并同步 vendor 副本到 `服务器小游戏插件/libs/m2/` | 各模块 `target/`、`libs/m2/`；`--deploy` 写 `.server/deploy/plugins/`；`--smoke` 连跑冒烟 |
 | `build-htf-gradle.sh` | 用子模块指定的 Gradle 版本离线构建战线模式。完整缓存执行 `clean build`，只有编译依赖时提示仅打包 | `.server/htf-gradle-user/`、`.server/deploy/plugins/HoldTheFort.jar` |
 | `pack-server.sh` | 打包已关服的交付副本（保留配置、快照与模板，自动排除 `session.lock`、`logs/`、`cache/`、`room_*`、`plugins-pending/`、`plugins-disabled/` 等）并生成 `.sha256` | 目标 `.tar.gz` 与 `.sha256` |
 | `maven-settings.xml` | 可选 Maven 配置（本地仓库指向 `.server/m2repo`） | 只读 |
@@ -21,8 +21,8 @@
 
 | 脚本 | 用途 | 写入范围 |
 | --- | --- | --- |
-| `version-check.py` | 强制校验全仓库 **51 个 Maven 模块**的 `pom.xml` 与 `plugin.yml` 版本一致（R4）；支持 `--fix` | 只读（`--fix` 改 `pom.xml`） |
-| `selfcheck.sh` | 离线检查框架状态、会话、房间、契约、战斗计算及传统起床计时，随后运行 `test_smoke.py` 和 `check-event-bridge.py` | 临时编译目录 |
+| `version-check.py` | 强制校验全仓库 **52 个 Maven 模块**的 `pom.xml` 与 `plugin.yml` 版本一致（R4）；支持 `--fix` | 只读（`--fix` 改 `pom.xml`） |
+| `selfcheck.sh` | 离线检查框架状态、会话、房间、契约、战斗计算、传统起床计时、惊天矿工团场地和末日降临规则，随后运行 `test_smoke.py` 和 `check-event-bridge.py` | 临时编译目录 |
 | `check-event-bridge.py` | 静态审计全部游戏会话处理的事件类型是否均已被 `MiniGameLib` 桥接派发（I3） | 只读 |
 | `region-report.py` | 静态扫描插件 `config.yml` 中的区域定义并输出重叠报告（需要 PyYAML） | 仅输出指定报告文件 |
 
@@ -35,6 +35,9 @@
 | `smoke-pvp.sh` | 在[准备好的隔离副本](<../服务器小游戏插件/docs/1.8 PvP 迁移可行性与待办.md>)上四人交叉测试传统起床、战桥和单挑的战斗规则与恢复 | 隔离服与本地测试日志 |
 | `smoke-knockback.sh` | 使用同样的回环隔离副本，四人复测击退镐、风弹与咸鱼。检查换房前发出的风弹仍能命中原局，并从客户端收到的速度和冷却验证效果。需要交付服的街机配置及地图 | 隔离服与本地测试日志 |
 | `server-guard.py` | 两个启动脚本共用的停服检查。运行 `python3 tools/server-guard.py <副本目录>` 可单独检查，非零退出时请查明原因再部署 | 检查模式不部署插件 |
+| `smoke-mainline.sh <隔离服目录>` | 四人同图双开记忆翻牌，验证原有牌墙复用、收场和街机 17 选 16。须使用带交付配置的回环离线副本 | 隔离服与本地测试日志 |
+| `smoke-skypit.sh <Paper 目录>` | 使用全新平坦世界复测天坑重生物品、断线回城和会话人数 | 临时副本和本地测试日志 |
+| `smoke-lab.py <试玩服目录>` | 从停服的[本机试玩服](../服务器小游戏插件/docs/上游适配计划.md)临时复制，复测末日降临同图双房、四人转场及矿工团两种模式。`--disaster`、`--solo`、`--team` 传地图键 | 临时副本和 `.server/smoke-lab*.log` |
 | `fakeclient.py` | Paper 26.2（协议 `776`）离线假玩家客户端。支持多人同步、定时命令、切槽 `@slot=N`、`@reconnect`、`@move`、`@use`、`@place`、`@break`。`@loaded` 通知服务端场景已加载，`@hit=名字` 仅向同组其他假玩家发送近战请求，`@combat` 开始记录自身速度、血量和物品冷却 | 无落盘 |
 | `verify-round.sh` | 在隔离副本 `.server/run_alt`（25561 端口）跑单游戏完整闭环：建房 → 进房 → `[RUNNING]` → 收场回收 → 0 ERROR | `.server/run_alt/` |
 | `verify-two-rooms.sh` | D22 同图双房并发回归：两房同时 `[RUNNING]` → 各自 `ROUND_END` 回收 → 0 ERROR | `.server/run_alt/` |

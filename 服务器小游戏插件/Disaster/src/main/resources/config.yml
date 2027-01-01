@@ -1,0 +1,79 @@
+# ========== 末日降临（Disaster）配置 ==========
+# 范围与入口从 MiniGameLib/maps.yml 读取，出生点与各图覆盖值见 arenas.yml。
+# 灾难参数、死亡文案见 disasters.yml。修改后在没有本游戏对局时执行 /disaster reload。
+
+# ---- 全局默认（每场可在 arenas.<名> 下覆盖同名键）----
+min-players: 2
+max-players: 12
+# 一局时长（秒）
+game-seconds: 300
+# 开局后到第一个灾难的延迟（秒）
+first-disaster-delay-seconds: 10
+# 两次抽灾难之间的间隔（秒）
+disaster-interval-seconds: 15
+# 间隔随机浮动（秒，0 = 固定）
+disaster-interval-jitter-seconds: 5
+# 同时存在的灾难上限
+max-simultaneous: 2
+# 单个灾难持续上限（秒），配置里的 duration-seconds 会被夹到这个值内
+max-duration-seconds: 30
+# 洪水/岩浆/塌陷等每秒最多写多少方块
+blocks-per-pulse: 64
+# 每个灾难最多同时存在多少实体
+entities-per-disaster: 800
+# 是否允许派对类灾难（镜像操作/西蒙说/红绿灯/大小变化/核弹）
+party-mode: false
+# 越界判定余量（格）
+region-margin: 3
+
+countdown:
+  enabled: true
+  seconds: 3
+  freeze: true
+  title: '&e灾难即将降临：{time}'
+  subtitle: '&7活到最后'
+
+# ---- 局内道具掉落 ----
+loot:
+  enabled: true
+  interval-seconds: 12
+  per-spawn: 2
+  despawn-seconds: 45
+  radius: 12
+  # 格式：MATERIAL:数量:权重
+  items:
+    - 'GOLDEN_APPLE:1:3'
+    - 'COOKED_BEEF:3:6'
+    - 'ARROW:8:6'
+    - 'IRON_SWORD:1:2'
+    - 'BOW:1:2'
+    - 'SHIELD:1:2'
+    - 'SPLASH_POTION:1:1'
+    - 'ENDER_PEARL:1:2'
+
+# ---- 开局投票（超过阈值才生效）----
+voting:
+  enabled: true
+  # 赞成票 >= 投票人数 * threshold
+  threshold: 0.5
+  max-selected: 2
+  options:
+    one-heart:
+      display: '一心'
+      material: RED_DYE
+      lore:
+        - '&7最大生命变为 1 颗心'
+    pvp:
+      display: '开启 PvP'
+      material: IRON_SWORD
+      lore:
+        - '&7玩家之间可以互相伤害'
+    swapper:
+      display: '随机交换'
+      material: ENDER_PEARL
+      lore:
+        - '&7每 20 秒交换两名玩家位置'
+
+modifiers:
+  swapper:
+    interval-seconds: 20

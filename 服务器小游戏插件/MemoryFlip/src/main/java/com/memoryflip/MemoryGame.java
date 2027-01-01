@@ -1,6 +1,5 @@
 package com.memoryflip;
 
-import org.bukkit.inventory.ItemStack;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.util.HashMap;
@@ -51,13 +50,12 @@ final class MemoryGame {
     BukkitTask gameTask;
     int secondsLeft;
     long startedAt;
-    ItemStack questionItem;
-    ItemStack checkItem;
 
     MemoryGame(String key, String arenaName, org.bukkit.plugin.java.JavaPlugin plugin) {
         this.key = key;
         this.arenaName = arenaName;
         this.arena = new MemoryFlipArena(plugin, key);
-        this.arena.load();
+        // 临时房号可重用，旧版自动铺板留下的 arena-room_*.yml 不属于这张新地图。
+        if (com.hub.room.RoomManager.room(key) == null) this.arena.load();
     }
 }

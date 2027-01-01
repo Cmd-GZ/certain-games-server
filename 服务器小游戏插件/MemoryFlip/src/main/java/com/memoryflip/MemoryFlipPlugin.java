@@ -22,7 +22,7 @@ public final class MemoryFlipPlugin extends JavaPlugin {
             memory.setTabCompleter(command);
         }
         // I3：本插件已无 Listener —— 事件由框架按归属派发到 Session 的钩子
-        HubAPI.registerLobbyHandler(player -> manager.leave(player, true));
+        HubAPI.registerLobbyHandler(manager::returnedToLobby);
 
         getLogger().info("记忆翻牌（MemoryFlip）已启用。");
     }

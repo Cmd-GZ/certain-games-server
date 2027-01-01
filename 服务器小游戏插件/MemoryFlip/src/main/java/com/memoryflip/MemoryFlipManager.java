@@ -1,6 +1,10 @@
 package com.memoryflip;
 
 import com.hub.session.EndReason;
+import com.hub.room.GameDelegation;
+import com.hub.room.GameMaps;
+import com.hub.room.RoomContext;
+import com.hub.room.RoomManager;
 
 import com.hub.api.ArcadeBridge;
 import com.hub.api.GameState;
@@ -27,7 +31,6 @@ import org.bukkit.entity.ItemFrame;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.map.MapView;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.scoreboard.Team;
@@ -68,25 +71,16 @@ public final class MemoryFlipManager {
     private final LiveSidebar liveSidebar;
     private final Random random = new Random();
     private StartCountdown startCountdown;
-
-    /**
-     * 对局会话（I1/I4/I5）：**按场地名索引**。
-     *
-     * <p>为什么单场地也要用 Map：上游经常给小游戏加地图，一旦有第二张图，
-     * "一个字段"的写法就要重写成"一张表"。这里先从会话层统一成多场地形状，
-     * 将来加图时**不用改这一层的形状**（D22）。
-     *
-     * <p>注意仍然存在的限制：这个游戏的**内部状态**（game().state / game().waiting / game().playing）
-     * 目前还是全局单份，真正支持两场同跑需要把那部分也按场地拆开 —— 见改动记录。
-     */
-    private final java.util.Map<String, MemoryFlipSession> sessions = new java.util.LinkedHashMap<>();
+    // 两种固定图案供所有房间只读，避免每次建房分配新地图编号。
+    private ItemStack questionItem;
+    private ItemStack checkItem;
 
     /** 当前场地键（单图时期固定；加图后由配置/场地对象提供）。 */
     private String arenaKey() {
         return "main";
     }
 
-    /** 每房间一份的一局状态（D22）；**行为还没切过去**，见 MemoryGame 的迁移步骤。 */
+    /** 每个房间单独持有棋盘、队列和会话。 */
     private final com.hub.room.RoomScoped<MemoryGame> games = new com.hub.room.RoomScoped<>("memoryflip");
 
     /** 当前正在处理的那一局（没有绑定时用当前房间 / 场地名兜底）。 */
@@ -249,18 +243,6 @@ public final class MemoryFlipManager {
     public void load() {
         ensureDefaults();
         data = PlayerStats.load("memoryflip", new File(plugin.getDataFolder(), "data.yml"));
-        World world = defaultArena.getLobby() != null ? defaultArena.getLobby().getWorld() : null;
-        if (world == null && !defaultArena.getBoards().isEmpty()) {
-            world = defaultArena.getBoards().get(0).stand.getWorld();
-        }
-        game().questionItem = null;
-        game().checkItem = null;
-        if (world != null) {
-            MapView question = MapArt.create(world, false);
-            MapView check = MapArt.create(world, true);
-            game().questionItem = MapArt.item(question);
-            game().checkItem = MapArt.item(check);
-        }
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
             HubAPI.registerGame(GAME, GAME, "FILLED_MAP", "b");
             reportArena();
@@ -452,50 +434,82 @@ public final class MemoryFlipManager {
             plugin.getLogger().info("[自动铺板] 跳过：房间 " + roomId + " 不存在");
             return false;
         }
-        org.bukkit.World world = com.hub.room.RoomManager.worldOfRoom(roomId);
-        if (world == null) {
-            plugin.getLogger().info("[自动铺板] 跳过：房间世界没加载（" + roomId + "）");
+        // 派对的地图名和入口属于等待大厅。必须按当前委派的场地和模板定位翻牌墙。
+        var task = GameDelegation.current();
+        var slots = room.arenasOf("memoryflip").stream()
+                .filter(s -> task == null || "memoryflip".equals(task.game())
+                        && s.world().equals(task.world()) && s.arenaName().equals(task.arenaName()))
+                .toList();
+        if (slots.size() != 1) {
+            plugin.getLogger().warning("[自动铺板] 房间 " + roomId + " 无法确定翻牌场地");
             return false;
         }
-        // room.map() 的格式是 `游戏:地图`（例如 memoryflip:记忆翻牌），去掉前缀再查 maps.yml
-        String mapName = room.map() == null ? "" : room.map();
-        int colon = mapName.indexOf(':');
-        if (colon >= 0) {
-            mapName = mapName.substring(colon + 1);
-        }
-        var map = com.hub.room.GameMaps.get("memoryflip", mapName);
-        if (map == null || map.entry() == null) {
-            plugin.getLogger().info("[自动铺板] 跳过：地图 " + mapName + " 没登记 entry");
+        var slot = slots.getFirst();
+        var entries = GameMaps.mapNames("memoryflip").stream()
+                .map(name -> GameMaps.get("memoryflip", name))
+                .filter(m -> m.entry() != null && m.worlds().stream().anyMatch(w ->
+                        w.templateKey().equals(m.entry().templateKey()) && w.regions().stream()
+                                .anyMatch(r -> slot.arenaName().equals(r.name()))))
+                .map(com.hub.room.GameMap::entry)
+                .filter(e -> {
+                    var instance = room.instanceOf(e.templateKey());
+                    return instance != null && slot.world().equals(instance.world);
+                }).distinct().toList();
+        if (entries.size() != 1) {
+            plugin.getLogger().warning("[自动铺板] 场地 " + slot.arenaName() + " 缺少唯一的翻牌地图入口");
             return false;
         }
-        var e = map.entry();
-        org.bukkit.Location base = new org.bukkit.Location(world,
-                e.x(), e.y(), e.z(), e.yaw(), e.pitch());
-        int rows = Math.max(2, Math.min(8, plugin.getConfig().getInt("board.rows", 4)));
-        int cols = Math.max(2, Math.min(8, plugin.getConfig().getInt("board.cols", 4)));
-        int spacing = Math.max(cols + 2, Math.min(32, plugin.getConfig().getInt("board.spacing", 6)));
-        int count = rows * cols;
-        int built = a.buildAt(base, count, rows, cols, spacing,
-                org.bukkit.Material.matchMaterial(plugin.getConfig().getString("board.wall", "OAK_PLANKS")),
-                org.bukkit.Material.matchMaterial(plugin.getConfig().getString("board.floor", "SMOOTH_STONE")));
+        var e = entries.getFirst();
+        Location base = new Location(slot.world(), e.x(), e.y(), e.z(), e.yaw(), e.pitch());
+        var region = com.hub.region.RegionRegistry.regionAt(base);
+        if (region == null || !"memoryflip".equals(region.gameKey()) || !slot.arenaName().equals(region.arenaName())) {
+            plugin.getLogger().warning("[自动铺板] 翻牌入口不在委派场地内");
+            return false;
+        }
+        int rows = boardRows(), cols = boardCols();
+        try {
+            if (a.loadLayout(region, base, rows * cols)) {
+                plugin.getLogger().info("房间 " + roomId + " 已沿用场地 " + slot.arenaName() + " 的 "
+                        + a.getBoards().size() + " 面翻牌墙");
+                return true;
+            }
+        } catch (IllegalArgumentException ex) {
+            com.hub.diagnostics.Failures.recordAndWarn("MemoryFlip.layout/" + roomId, ex);
+            return false;
+        }
+        int spacing = Math.max(cols + 2, Math.min(32, cfgInt("board.spacing", 6)));
+        int built = a.buildAt(base, rows * cols, rows, cols, spacing,
+                boardBlock("wall"), boardBlock("floor"), region);
         if (built <= 0) {
             plugin.getLogger().info("[自动铺板] 失败：buildAt 返回 0（位置 " + base + "）");
         }
         if (built > 0) {
             a.setLobby(base);
-            a.save();
+            // 房间随局销毁，不能把临时棋盘存成下次同名房间的配置。
             plugin.getLogger().info("房间 " + roomId + " 没有翻板 → 已按地图 entry 自动铺了 "
                     + built + " 面（含等待点）");
         }
         return built > 0;
     }
 
-    public void leave(Player player, boolean silent) {
-        // I1：从归属链上摘掉自己 —— 漏了这行，玩家会卡在"已在等待中"，
-        // 之后点任何别的游戏都会被拒绝（只剩重启服务器能救）。
-        if (game().session != null && !game().session.state().isFinal()) {
-            game().session.leave(player);
+    private Material boardBlock(String part) {
+        Material block = Material.matchMaterial(plugin.getConfig().getString("board." + part + "-material",
+                plugin.getConfig().getString("board." + part, "SMOOTH_STONE")));
+        return block != null && block.isBlock() ? block : Material.SMOOTH_STONE;
+    }
+
+    void returnedToLobby(Player player) {
+        UUID id = player.getUniqueId();
+        for (MemoryGame current : List.copyOf(games.all().values())) {
+            if (current.waiting.contains(id) || current.playing.contains(id)) {
+                RoomContext.runIn(current.key, () -> leave(player, true));
+                return;
+            }
         }
+    }
+
+    public void leave(Player player, boolean silent) {
+        MemoryGame current = game();
         UUID id = player.getUniqueId();
         boolean wasWaiting = game().waiting.remove(id);
         boolean wasPlaying = game().playing.remove(id);
@@ -513,10 +527,13 @@ public final class MemoryFlipManager {
         clearGameState(player);
         HubAPI.clearGame(id);
         restorePlayer(player);
+        current.countdown.removeReady(id);
+        if (current.session != null) current.session.leave(player);
         if (!silent) {
             HubAPI.teleportToLobby(player);
             Chat.send(player, "&e你已离开" + GAME + "。");
         }
+        if (current.session != null && current.session.state().isClosed()) return;
         if (game().state == State.RUNNING && wasPlaying) {
             if (game().playing.isEmpty() || allFinished()) {
                 endGame("&7对局结束。");
@@ -543,6 +560,12 @@ public final class MemoryFlipManager {
         applyReach(player, false);
         showNameTag(player);
         HubAPI.clearGame(id);
+        MemoryGame current = game();
+        current.countdown.removeReady(id);
+        if (current.session != null) {
+            current.session.leave(player);
+            if (current.session.state().isClosed()) return;
+        }
         if (game().state == State.RUNNING && wasPlaying && (game().playing.isEmpty() || allFinished())) {
             endGame("&7对局结束。");
             return;
@@ -600,7 +623,9 @@ public final class MemoryFlipManager {
             }
             return;
         }
-        if (startCountdown().begin("memoryflip", ready, () -> startGame(force))) {
+        MemoryGame current = game();
+        if (startCountdown().begin(current.key, ready,
+                () -> RoomContext.runIn(current.key, () -> startGame(force)))) {
             return;
         }
         game().countdown.cancel();
@@ -654,10 +679,8 @@ public final class MemoryFlipManager {
         // 两个房间同时跑时，后一个房间的 tick 会把 bound 抢过去 → 两房共用一份状态
         // （实测：两房各 2 人，却报"第一/二/三名 1/1/1"共 3 人，2026-11-06）。
         final MemoryGame tickGame = game();
-        game().gameTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            use(tickGame.key);
-            tickGame();
-        }, 20L, 20L);
+        game().gameTask = Bukkit.getScheduler().runTaskTimer(plugin,
+                () -> RoomContext.runIn(tickGame.key, this::tickGame), 20L, 20L);
     }
 
     private PlayState prepareBoard(UUID id, MemoryFlipArena.Board board, int boardIndex, Random gameRandom) {
@@ -673,6 +696,7 @@ public final class MemoryFlipManager {
                     + " 的存档位置有重复，请重新 /memory build 建场。");
         }
         int repaired = 0;
+        BlockFace face = board.face();
         for (Location loc : board.frames) {
             // 每个牌位开局都重建：先删掉这一格里的所有旧框（历史遗留 / 上次补出来的重复框），
             // 再按存档位置和站位方向生成唯一的框。这样不会出现"两个框叠在一起、
@@ -681,7 +705,7 @@ public final class MemoryFlipManager {
                 old.setItem(new ItemStack(Material.AIR));
                 old.remove();
             }
-            ItemFrame frame = spawnFrame(loc, board.stand);
+            ItemFrame frame = spawnFrame(loc, face);
             if (frame == null) {
                 plugin.getLogger().warning("翻牌墙缺少展示框且无法补齐：" + loc);
                 continue;
@@ -723,19 +747,19 @@ public final class MemoryFlipManager {
         for (int i = 0; i < total; i++) {
             st.items[i] = pairs.get(i);
         }
-        if (game().questionItem == null) {
-            World world = st.frames.get(0).getWorld();
-            game().questionItem = MapArt.item(MapArt.create(world, false));
-            game().checkItem = MapArt.item(MapArt.create(world, true));
+        if (questionItem == null) {
+            World world = Bukkit.getWorlds().getFirst();
+            questionItem = MapArt.item(MapArt.create(world, false));
+            checkItem = MapArt.item(MapArt.create(world, true));
         }
         for (ItemFrame frame : st.frames) {
-            frame.setItem(game().questionItem);
+            frame.setItem(questionItem);
         }
         return st;
     }
 
     /** 在存档位置补一个展示框，朝向玩家站位。 */
-    private ItemFrame spawnFrame(Location loc, Location stand) {
+    private ItemFrame spawnFrame(Location loc, BlockFace face) {
         if (loc == null || loc.getWorld() == null) {
             return null;
         }
@@ -745,7 +769,7 @@ public final class MemoryFlipManager {
             block.setType(Material.AIR, false);
         }
         ItemFrame frame = world.spawn(loc.clone().add(0.5, 0.5, 0.5), ItemFrame.class);
-        frame.setFacingDirection(facingToward(loc, stand));
+        frame.setFacingDirection(face);
         // 朝向定完之后把实体对齐回方块中心：没对齐的框在客户端里地图会显示成歪的/被拉伸
         frame.teleport(loc.clone().add(0.5, 0.5, 0.5));
         frame.setRotation(Rotation.NONE);
@@ -754,19 +778,6 @@ public final class MemoryFlipManager {
         frame.setItemDropChance(0f);
         frame.setItem(new ItemStack(Material.AIR));
         return frame;
-    }
-
-    /** 展示框要朝向玩家站位（玩家站在墙的内侧）。 */
-    private static BlockFace facingToward(Location frameBlock, Location stand) {
-        if (stand == null) {
-            return BlockFace.SOUTH;
-        }
-        double dx = stand.getX() - (frameBlock.getBlockX() + 0.5);
-        double dz = stand.getZ() - (frameBlock.getBlockZ() + 0.5);
-        if (Math.abs(dx) > Math.abs(dz)) {
-            return dx > 0 ? BlockFace.EAST : BlockFace.WEST;
-        }
-        return dz > 0 ? BlockFace.SOUTH : BlockFace.NORTH;
     }
 
     private void tickGame() {
@@ -839,8 +850,8 @@ public final class MemoryFlipManager {
                 st.matched[first] = true;
                 st.matched[idx] = true;
                 st.pairs++;
-                st.frames.get(first).setItem(game().checkItem);
-                st.frames.get(idx).setItem(game().checkItem);
+                st.frames.get(first).setItem(checkItem);
+                st.frames.get(idx).setItem(checkItem);
                 Player p = Bukkit.getPlayer(id);
                 if (p != null) {
                     player.playSound(player.getLocation(), org.bukkit.Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1f, 1.4f);
@@ -856,8 +867,8 @@ public final class MemoryFlipManager {
                     }
                 }
             } else {
-                st.frames.get(first).setItem(game().questionItem);
-                st.frames.get(idx).setItem(game().questionItem);
+                st.frames.get(first).setItem(questionItem);
+                st.frames.get(idx).setItem(questionItem);
                 Player p = Bukkit.getPlayer(id);
                 if (p != null) {
                     player.playSound(player.getLocation(), org.bukkit.Sound.BLOCK_NOTE_BLOCK_BASS, 1f, 0.8f);
@@ -905,6 +916,25 @@ public final class MemoryFlipManager {
         game().session.end(EndReason.ROUND_END);
     }
 
+    void finishSession(MemoryFlipSession session, EndReason reason) {
+        MemoryGame current = games.peek(session.arenaName());
+        if (current == null || current.session != session) return;
+        try {
+            doEndGame(reason);
+        } finally {
+            current.countdown.cancel();
+            if (startCountdown != null) startCountdown.cancel(current.key);
+            if (current.gameTask != null) current.gameTask.cancel();
+            liveSidebar.hide(current.key);
+            if (session.roomId() != null) {
+                HubAPI.removeArena(GAME, ARENA);
+                HubAPI.setArenaSpectator(GAME, ARENA, null);
+                games.remove(current.key);
+                if (bound == current) bound = null;
+            }
+        }
+    }
+
     /** 真正的收场逻辑（由 game().session.onEnd 回调，也可在无会话时直接调用）。 */
     void doEndGame(EndReason endReason) {
         if (game().state != State.RUNNING) {
@@ -916,58 +946,46 @@ public final class MemoryFlipManager {
         cancelTasks();
         game().state = State.WAITING;
 
-        List<UUID> ranked = new ArrayList<>(game().playing);
-        ranked.sort((a, b) -> {
-            PlayState sa = game().states.get(a);
-            PlayState sb = game().states.get(b);
-            boolean fa = sa != null && sa.finished();
-            boolean fb = sb != null && sb.finished();
-            if (fa != fb) {
-                return fa ? -1 : 1;
-            }
-            if (fa) {
-                return Long.compare(sa.finishedAt, sb.finishedAt);
-            }
-            int pa = sa == null ? 0 : sa.pairs;
-            int pb = sb == null ? 0 : sb.pairs;
-            if (pa != pb) {
-                return Integer.compare(pb, pa);
-            }
-            return nameOf(a).compareToIgnoreCase(nameOf(b));
-        });
+        if (endReason.recordsScore()) {
+            List<UUID> ranked = new ArrayList<>(game().playing);
+            ranked.sort((a, b) -> {
+                PlayState sa = game().states.get(a);
+                PlayState sb = game().states.get(b);
+                boolean fa = sa != null && sa.finished();
+                boolean fb = sb != null && sb.finished();
+                if (fa != fb) {
+                    return fa ? -1 : 1;
+                }
+                if (fa) {
+                    return Long.compare(sa.finishedAt, sb.finishedAt);
+                }
+                int pa = sa == null ? 0 : sa.pairs;
+                int pb = sb == null ? 0 : sb.pairs;
+                if (pa != pb) {
+                    return Integer.compare(pb, pa);
+                }
+                return nameOf(a).compareToIgnoreCase(nameOf(b));
+            });
 
-        broadcast("&6&l========== 游戏结束 ==========");
-        broadcast(reason);
-        List<UUID> firsts = new ArrayList<>();
-        List<UUID> seconds = new ArrayList<>();
-        List<UUID> thirds = new ArrayList<>();
-        if (ranked.size() >= 1) firsts.add(ranked.get(0));
-        if (ranked.size() >= 2) seconds.add(ranked.get(1));
-        if (ranked.size() >= 3) thirds.add(ranked.get(2));
-        Top3.broadcast(msg -> broadcast(msg), id -> {
-            PlayState st = game().states.get(id);
-            return nameOf(id) + " &7(" + (st == null ? 0 : st.pairs) + " 对"
-                    + (st != null && st.finished() ? "，用时 " + formatSeconds(st.finishedAt) : "") + ")";
-        }, firsts, seconds, thirds);
-        Top3.award(data, firsts, seconds, thirds);
-        saveData();
-        // **上报时要带上"是哪一场派对"**：结算跑在调度线程里，没有房间上下文；
-        // 派对那边按房间/玩家认领，如果既没上下文又没名次（本局无人得分），就会被丢弃 ——
-        // 实测现象：两房都报"没有正常回报结果，本局按无人得分处理"（2026-11-06）。
-        String reportRoom = game().key;
-        if (reportRoom != null && !reportRoom.isBlank()) {
-            com.hub.room.RoomContext.pushRoom(reportRoom);
-        }
-        try {
+            broadcast("&6&l========== 游戏结束 ==========");
+            broadcast(reason);
+            List<UUID> firsts = new ArrayList<>();
+            List<UUID> seconds = new ArrayList<>();
+            List<UUID> thirds = new ArrayList<>();
+            if (ranked.size() >= 1) firsts.add(ranked.get(0));
+            if (ranked.size() >= 2) seconds.add(ranked.get(1));
+            if (ranked.size() >= 3) thirds.add(ranked.get(2));
+            Top3.broadcast(msg -> broadcast(msg), id -> {
+                PlayState st = game().states.get(id);
+                return nameOf(id) + " &7(" + (st == null ? 0 : st.pairs) + " 对"
+                        + (st != null && st.finished() ? "，用时 " + formatSeconds(st.finishedAt) : "") + ")";
+            }, firsts, seconds, thirds);
+            Top3.award(data, firsts, seconds, thirds);
+            saveData();
             ArcadeBridge.report("memoryflip", firsts, seconds, thirds);
-        } finally {
-            if (reportRoom != null && !reportRoom.isBlank()) {
-                com.hub.room.RoomContext.popRoom();
-            }
+            broadcast("&6===============================");
         }
-        broadcast("&6===============================");
 
-        liveSidebar.hide("memoryflip");
         for (UUID id : new ArrayList<>(game().playing)) {
             PlayState st = game().states.get(id);
             if (st != null) {
@@ -1001,7 +1019,7 @@ public final class MemoryFlipManager {
         for (int i = 0; i < st.frames.size(); i++) {
             ItemFrame frame = st.frames.get(i);
             if (frame != null && !frame.isDead()) {
-                frame.setItem(game().questionItem == null ? new ItemStack(Material.AIR) : game().questionItem);
+                frame.setItem(questionItem == null ? new ItemStack(Material.AIR) : questionItem);
             }
         }
     }
@@ -1040,7 +1058,7 @@ public final class MemoryFlipManager {
             boolean done = st != null && st.finished();
             lines.add(new LiveSidebar.Line("§e" + nameOf(id) + (done ? " §a✓" : ""), pairs));
         }
-        liveSidebar.update("memoryflip", "&b&l记忆翻牌 · 配对", online, lines);
+        liveSidebar.update(game().key, "&b&l记忆翻牌 · 配对", online, lines);
     }
 
     // ---------- 道具 / 状态 ----------
@@ -1295,8 +1313,7 @@ public final class MemoryFlipManager {
 
         @Override
         public void onStart() {
-            use(h.key);
-            startGame(false);
+            RoomContext.runIn(h.key, () -> startGame(false));
         }
 
         // ---------- D21 主持人流程（配置 flow: host 才启用，默认走上游） ----------

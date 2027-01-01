@@ -18,6 +18,7 @@ import com.hub.session.GameSession;
 import com.hub.session.PlayerSessions;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
+import com.hub.util.ReadyItems;
 import com.hub.util.StartCountdown;
 import com.hub.util.WaitCountdown;
 import org.bukkit.Bukkit;
@@ -456,11 +457,12 @@ public class BlockedCombatManager {
             }
             BlockedCombatArena definition = getArena(slot.arenaName());
             BlockedCombatArena arena = definition == null ? null : definition.inRoom(room);
-            if (arena != null && fitsSlot(arena, slot)) {
+            if (arena != null && arena.prepareZone(plugin.getConfig().getInt("rooms.y", 0),
+                    plugin.getConfig().getInt("rooms.height", 0), maxVolume()) && fitsSlot(arena, slot)) {
                 return joinArena(player, arena);
             }
         }
-        msg(player, "&c房间场地不完整：请检查模板世界、区域、等待点和出生点。");
+        msg(player, "&c蓝本不可用，请检查模板、等待点和填充范围（至少 8×5×8 格，须在登记区域内且不超过体积上限）。");
         return false;
     }
 
@@ -496,7 +498,13 @@ public class BlockedCombatManager {
             return false;
         }
         long tp0 = System.nanoTime();
-        boolean teleported = p.teleport(arena.getLobby());
+        boolean teleported;
+        try {
+            teleported = p.teleport(arena.getLobby());
+        } catch (RuntimeException ex) {
+            Failures.recordAndWarn("BlockedCombat.enter/" + arena.runtimeKey(), ex);
+            teleported = false;
+        }
         lastJoinTeleportNanos = Math.max(0L, System.nanoTime() - tp0);
         if (!teleported) {
             session.leave(p);
@@ -524,12 +532,12 @@ public class BlockedCombatManager {
         HubAPI.setGame(id, GAME);
         giveLeaveBed(p);
         wait(arena).giveReadyItem(p);
-        if (p.isOp()) {
+        if (p.isOp() || p.hasPermission("bc.admin") || arena.isHost(id)) {
             giveStartPaper(p);
         }
-        msg(p, "&a你已加入 &e" + arena.getName() + "&a，等待开始…");
+        msg(p, "&a你已加入房间 &e" + arena.runtimeKey() + " &7· " + arena.getName() + "&a，等待开始…");
         broadcast(arena, "&e" + p.getName() + "&f 加入了（&e" + arena.getPlayers().size() + "&f 人）");
-        HubAPI.announceJoin(GAME, p.getName(), arena.getName());
+        HubAPI.announceJoin(GAME, p.getName(), arena.runtimeKey());
         updateWaitCountdown(arena);
         reportArena(arena);
         return true;
@@ -548,7 +556,15 @@ public class BlockedCombatManager {
             return;
         }
         UUID id = p.getUniqueId();
+        boolean host = arena.isHost(id);
         arena.getPlayers().remove(id);
+        WaitCountdown countdown = waits.get(arena.runtimeKey());
+        if (countdown != null) {
+            countdown.removeReady(id);
+        }
+        if (!arena.isRunning()) {
+            startCountdown.cancel(boardKey(arena));
+        }
         arena.getNames().remove(id);
         arena.getTeamOf().remove(id);
         arena.getSpawnOf().remove(id);
@@ -559,6 +575,17 @@ public class BlockedCombatManager {
         RoomContext.clearPlayer(id);
         HubAPI.clearGame(id);
         HubAPI.setTabNameColor(id, null);
+        clearWaitingItems(p);
+        if (host && !arena.isRunning()) {
+            for (UUID nextId : arena.getPlayers()) {
+                Player next = Bukkit.getPlayer(nextId);
+                if (next != null && next.isOnline()) {
+                    giveStartPaper(next);
+                    msg(next, "&e你已成为房主，可以右键纸张开始游戏。");
+                    break;
+                }
+            }
+        }
         broadcast(arena, "&e" + p.getName() + "&f 离开了（剩 &e" + arena.getPlayers().size() + "&f 人）");
         if (!silent) {
             returnToLobby(p);
@@ -600,7 +627,7 @@ public class BlockedCombatManager {
             return false;
         }
         if (!arena.isReady()) {
-            msg(op, "&c场地未建好：需要 /bc pos1、pos2、spawn auto、lobby、build。");
+            msg(op, "&c蓝本未建好，请设置 /bc pos1、pos2 和 lobby。");
             return false;
         }
         if (lobbyInside(arena)) {
@@ -620,9 +647,15 @@ public class BlockedCombatManager {
         }
         int teamsUsed = teamsUsed(arena);
         int needed = arena.getMode() == BlockedCombatArena.Mode.TEAM ? teamsUsed : online;
-        if (arena.getSpawns().size() < needed) {
-            msg(op, "&c出生点不够：这个玩法需要 &e" + needed + "&c 个，场地只有 &e"
-                    + arena.getSpawns().size() + "&c 个。OP 用 &e/bc spawn auto " + needed + "&c 生成。");
+        MineLayout layout;
+        var cfg = plugin.getConfig();
+        try {
+            layout = MineLayout.layout(arena.fillZone(), online, needed,
+                    cfg.getInt("rooms.base-size", 24), cfg.getInt("rooms.per-player", 4),
+                    cfg.getInt("rooms.max-size", 64), cfg.getInt("rooms.spawn-inset", 5),
+                    cfg.getDouble("rooms.spawn-y-percent", 0.5));
+        } catch (IllegalArgumentException invalid) {
+            msg(op, "&c无法开局，" + invalid.getMessage());
             return false;
         }
 
@@ -631,6 +664,8 @@ public class BlockedCombatManager {
             return true;
         }
 
+        // 倒计时回调会重新点名。直到真正开局才改变房间实例的场地和出生点。
+        arena.applyLayout(layout);
         arena.session().start();
         return true;
     }
@@ -661,11 +696,13 @@ public class BlockedCombatManager {
         String timeText = gameSeconds() > 0 ? "&7时限 &f" + formatSeconds(gameSeconds()) : "&7无时限";
         broadcast(arena, "&6&l— 惊天矿工团 开始！&f " + modeText
                 + " &7| 生命 &f" + lives() + " &7| " + timeText + " &6—");
+        broadcast(arena, "&7本局场地 &e" + (arena.maxX() - arena.minX() + 1) + "×"
+                + (arena.maxY() - arena.minY() + 1) + "×" + (arena.maxZ() - arena.minZ() + 1));
         beginFill(arena, null);
         reportArena(arena);
     }
 
-    /** 队伍模式下最多几队：不超过配置，也不超过人数（至少 2 队）。 */
+    /** 不多建空队。管理员配置单人调试时也只需要一个出生口袋。 */
     private int teamsUsed(BlockedCombatArena arena) {
         int online = 0;
         for (UUID id : arena.getPlayers()) {
@@ -674,7 +711,7 @@ public class BlockedCombatManager {
                 online++;
             }
         }
-        return Math.max(2, Math.min(arena.getTeams(), online));
+        return Math.min(arena.getTeams(), online);
     }
 
     private void assignTeams(BlockedCombatArena arena, int teamsUsed) {
@@ -798,7 +835,9 @@ public class BlockedCombatManager {
             msg(requester, "&c场地没有框好。");
             return;
         }
-        long volume = arena.volume();
+        MineLayout.Box fill = preview ? new MineLayout.Box(arena.minX(), arena.minY(), arena.minZ(),
+                arena.maxX(), arena.maxY(), arena.maxZ()) : arena.fillZone();
+        long volume = fill.volume();
         if (volume > maxVolume()) {
             msg(requester, "&c区域太大（&e" + volume + "&c 格，上限 &e" + maxVolume() + "&c）。");
             if (!preview) {
@@ -822,7 +861,7 @@ public class BlockedCombatManager {
         Map<Material, Integer> loot = buildBarrelLoot();
 
         FillJob job = new FillJob(arena, world,
-                arena.minX(), arena.minY(), arena.minZ(), arena.maxX(), arena.maxY(), arena.maxZ(),
+                fill.x1(), fill.y1(), fill.z1(), fill.x2(), fill.y2(), fill.z2(),
                 safeCenters, pool, safePool, loot, preview, requester);
         fills.put(arena, job);
         arena.setFilling(true);
@@ -898,6 +937,19 @@ public class BlockedCombatManager {
     }
 
     private Material pickBlock(FillJob job, int x, int y, int z) {
+        BlockedCombatArena arena = job.arena;
+        if (!job.preview) {
+            if (x < arena.minX() || x > arena.maxX() || z < arena.minZ() || z > arena.maxZ()) {
+                return Material.BEDROCK;
+            }
+            if (y == arena.maxY()) {
+                return Material.GLASS;
+            }
+            if (y == arena.minY() || x == arena.minX() || x == arena.maxX()
+                    || z == arena.minZ() || z == arena.maxZ()) {
+                return Material.BEDROCK;
+            }
+        }
         boolean safe = false;
         int safeSq = safeRadius() * safeRadius();
         if (safeSq > 0) {
@@ -1780,13 +1832,23 @@ public class BlockedCombatManager {
         return meta != null && meta.getPersistentDataContainer().has(key, PersistentDataType.BYTE);
     }
 
+    private void clearWaitingItems(Player p) {
+        ItemStack[] contents = p.getInventory().getContents();
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack item = contents[i];
+            if (item != null && (ReadyItems.isReadyItem(item) || isLeaveBed(item) || isStartPaper(item))) {
+                p.getInventory().setItem(i, null);
+            }
+        }
+    }
+
     public void handleStartPaper(Player p) {
         BlockedCombatArena arena = arenaOf(p.getUniqueId());
         if (arena == null || arena.isRunning()) {
             return;
         }
-        if (!p.isOp() && !p.hasPermission("bc.admin")) {
-            msg(p, "&c只有管理员（OP 或 bc.admin）可以开始。");
+        if (!p.isOp() && !p.hasPermission("bc.admin") && !arena.isHost(p.getUniqueId())) {
+            msg(p, "&c只有房主或管理员可以开始。");
             return;
         }
         start(p, arena);

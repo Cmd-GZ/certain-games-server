@@ -1,5 +1,7 @@
 package com.memoryflip;
 
+import com.hub.region.ArenaRegion;
+import com.hub.world.Worlds;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -29,6 +31,14 @@ public final class MemoryFlipArena {
 
         Board(Location stand) {
             this.stand = stand;
+        }
+
+        /** 使用整面墙的法线。逐格找最近轴会把边角的牌旋转 90 度。 */
+        BlockFace face() {
+            double dx = stand.getX() - (frames.stream().mapToDouble(Location::getBlockX).average().orElseThrow() + .5);
+            double dz = stand.getZ() - (frames.stream().mapToDouble(Location::getBlockZ).average().orElseThrow() + .5);
+            if (Math.abs(dx) > Math.abs(dz)) return dx > 0 ? BlockFace.EAST : BlockFace.WEST;
+            return dz > 0 ? BlockFace.SOUTH : BlockFace.NORTH;
         }
     }
 
@@ -62,6 +72,10 @@ public final class MemoryFlipArena {
 
     public void load() {
         FileConfiguration cfg = file();
+        read(cfg);
+    }
+
+    private void read(FileConfiguration cfg) {
         lobby = parse(cfg.getString("lobby", ""));
         boards.clear();
         ConfigurationSection sec = cfg.getConfigurationSection("boards");
@@ -91,6 +105,29 @@ public final class MemoryFlipArena {
                 boards.add(board);
             }
         }
+    }
+
+    /** 只在当前房间上下文解析地图已建好的墙。地图没有预设翻板时才允许自动铺板。 */
+    boolean loadLayout(ArenaRegion region, Location entry, int cells) {
+        var config = plugin.getConfig();
+        if (!config.isConfigurationSection("boards") || config.getConfigurationSection("boards").getKeys(false).isEmpty()) {
+            return false;
+        }
+        read(config);
+        boards.removeIf(board -> !region.contains(board.stand));
+        lobby = entry;
+        Set<Location> used = new LinkedHashSet<>();
+        for (Board board : boards) {
+            if (board.frames.size() != cells || board.frames.stream().anyMatch(loc ->
+                    !region.contains(loc) || !used.add(loc.toBlockLocation()))
+                    || board.blocks.stream().anyMatch(loc -> !region.contains(loc))) {
+                boards.clear();
+                throw new IllegalArgumentException("牌位数量错误、重复或翻牌墙超出登记范围");
+            }
+            BlockFace face = board.face();
+            board.stand.setYaw(yawFacingWall(-face.getModX(), -face.getModZ()));
+        }
+        return !boards.isEmpty();
     }
 
     public void save() {
@@ -224,7 +261,11 @@ public final class MemoryFlipArena {
      */
     public int buildAt(Location base, int count, int rows, int cols, int spacing,
                        Material wall, Material floor) {
-        clear();
+        return buildAt(base, count, rows, cols, spacing, wall, floor, null);
+    }
+
+    int buildAt(Location base, int count, int rows, int cols, int spacing,
+                Material wall, Material floor, ArenaRegion region) {
         if (base == null) {
             return 0;
         }
@@ -261,6 +302,14 @@ public final class MemoryFlipArena {
         double rowHalf = (maxRow - 1) / 2.0 * spacing + (cols - 1) / 2.0 + 2;
         int distance = (int) Math.max(8, Math.ceil(rowHalf + 4));
 
+        // 四面墙及地台都在该盒内。地台上方还会清空三格，必须在第一笔写入前检查。
+        if (region != null && (!region.contains(new Location(world, cx - distance, floorY, cz - distance))
+                || !region.contains(new Location(world, cx + distance - 1, floorY + Math.max(3, rows),
+                        cz + distance - 1)))) {
+            plugin.getLogger().warning("翻牌墙和地台超出登记区域 " + region.arenaName() + "，已取消铺板");
+            return 0;
+        }
+        clear();
         for (int side = 0; side < 4; side++) {
             int fx = sides[side][0];
             int fz = sides[side][1];
@@ -372,24 +421,6 @@ public final class MemoryFlipArena {
     }
 
     private static Location parse(String raw) {
-        if (raw == null || raw.isBlank()) {
-            return null;
-        }
-        String[] parts = raw.split(",");
-        if (parts.length < 4) {
-            return null;
-        }
-        World world = com.hub.world.Worlds.resolve(parts[0]);   // R2：支持 tpl:模板键
-        if (world == null) {
-            return null;
-        }
-        try {
-            return new Location(world,
-                    Double.parseDouble(parts[1].trim()),
-                    Double.parseDouble(parts[2].trim()),
-                    Double.parseDouble(parts[3].trim()));
-        } catch (NumberFormatException ex) {
-            return null;
-        }
+        return Worlds.parseWithResolver(raw, Worlds::resolve);
     }
 }

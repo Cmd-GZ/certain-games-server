@@ -1,0 +1,27 @@
+name: Disaster
+version: '1.1.0'
+main: com.disaster.DisasterPlugin
+api-version: '1.21'
+description: 末日降临：灾难轮番降临，活到最后
+depend: [MiniGameLib, HubCore]
+softdepend: [GameWorlds]
+
+minigame-game: true
+minigame:
+  contract: 1
+  key: disaster
+  name: 末日降临
+  icon: FIRE_CHARGE
+  color: 'c'
+
+commands:
+  disaster:
+    description: 末日降临小游戏
+    usage: /disaster help
+    aliases: [dm, doom]
+
+permissions:
+  disaster.use:
+    default: true
+  disaster.admin:
+    default: op

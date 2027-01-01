@@ -62,7 +62,7 @@ final class MemoryFlipSession extends GameSession {
 
     @Override
     protected void onEnd(EndReason reason) {
-        inRoom(() -> manager.doEndGame(reason));
+        inRoom(() -> manager.finishSession(this, reason));
     }
 
     // ---------- I3 A 批：从 listener 搬过来的处理器 ----------

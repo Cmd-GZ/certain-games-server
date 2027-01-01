@@ -8,6 +8,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockPlaceEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
@@ -40,23 +41,30 @@ public final class ToyListener implements Listener {
         if (action != Action.RIGHT_CLICK_AIR && action != Action.RIGHT_CLICK_BLOCK) {
             return;
         }
-        Player player = event.getPlayer();
-        if (player.isInsideVehicle()) {
-            // 坐在椅子/钢琴上时右键交给椅子/钢琴处理：
-            // 钢琴弹完会把指针切到第 9 格，那里通常正是小玩具，不能在这里触发分身/缩小。
-            return;
-        }
         ToyType type = items.typeOf(event.getItem());
         if (type == null) {
             return;
         }
+        Player player = event.getPlayer();
+        // 坐着时仍然禁止放头颅和喝药水。保留方块交互，让椅子和钢琴处理右键。
+        event.setUseItemInHand(Event.Result.DENY);
+        if (player.isInsideVehicle()) {
+            return;
+        }
         event.setCancelled(true);
         event.setUseInteractedBlock(Event.Result.DENY);
-        event.setUseItemInHand(Event.Result.DENY);
 
         switch (type) {
             case CLONE -> clones.toggle(player);
             case SHRINK -> shrinks.toggle(player);
+        }
+    }
+
+    /** 主手、副手和可配置的方块型玩具共用同一保护，普通头颅仍可正常建造。 */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onPlace(BlockPlaceEvent event) {
+        if (items.isToy(event.getItemInHand())) {
+            event.setCancelled(true);
         }
     }
 

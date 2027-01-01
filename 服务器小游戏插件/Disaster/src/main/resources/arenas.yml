@@ -1,0 +1,11 @@
+# 键对应 MiniGameLib/maps.yml 中本游戏的区域名。每张图一个独占对局世界。
+# 范围取该区域，等待点取地图 entry。出生点须在场内，观战点可省略。
+# 每场也可覆盖 config.yml 的局内参数及 disasters.yml 的 disasters 子项。
+# arenas:
+#   example:
+#     display-name: 示例
+#     spawns:
+#       - 'tpl:dm_example,0.5,65,0.5,90,0'
+#     spectator: 'tpl:dm_example,0.5,80,0.5,90,30'
+#     game-seconds: 300
+arenas: {}

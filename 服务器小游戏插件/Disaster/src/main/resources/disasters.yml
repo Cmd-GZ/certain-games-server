@@ -1,0 +1,512 @@
+# ========== 末日降临（Disaster）灾难参数 ==========
+# 每个灾难的结构：
+#   enabled: 是否进入抽取池
+#   weight: 抽取权重
+#   duration-seconds: 持续秒数
+#   max-triggers: 整场最多出现几次（0 = 不限）
+#   persistent: true = 持续到对局结束（洪水/岩浆/缩圈/空袭类）
+#   earliest-seconds: 开局多少秒后才允许出现（0 = 不限）
+#   count: 每次刷新的确切数量（每秒刷新的灾难就是每秒数量）；damage-multiplier: 伤害倍率（1.0 = 默认）；power-multiplier: 爆炸破坏倍率（1.0 = 默认）
+# 改完执行 /disaster reload。
+
+# ---- 每种灾难的参数 ----
+# enabled: 是否进入抽取池；weight: 抽取权重；duration-seconds: 持续秒数；max-triggers: 整场最多出现几次（0 = 不限）；count: 每次刷新的确切数量；earliest-seconds: 开局多少秒后才允许出现
+disasters:
+  # TNT 雨
+  tnt-rain:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 10
+    count: 5              # 每秒生成数量
+    damage-multiplier: 0.5
+    power-multiplier: 1.0
+    duration-seconds: 12
+    max-triggers: 3
+    persistent: true          # 持续到对局结束
+    fuse-ticks: 40            # 落地后到爆炸的引信 tick（40 tick = 2 秒）
+  # 铁砧雨
+  anvil-rain:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 8
+    count: 20             # 每秒生成数量
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 10
+    max-triggers: 3
+    persistent: true          # 持续到对局结束
+  # 箭雨
+  arrow-rain:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 8
+    count: 100             # 每秒生成数量
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 10
+    max-triggers: 3
+    persistent: true          # 持续到对局结束
+  # 流星雨
+  meteor-shower:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    count: 8              # 每秒生成数量
+    damage-multiplier: 0.5
+    power-multiplier: 1.0
+    duration-seconds: 14
+    max-triggers: 2
+    persistent: true          # 持续到对局结束
+    fall-speed: 0.8           # 垂直下落速度（越大越快）
+    drift-speed: 0.6          # 水平漂移速度（越大越斜）
+  # 雷暴
+  lightning-storm:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 7
+    count: 10              # 每秒新增的随机预警点
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 10
+    max-triggers: 1
+    marker-seconds: 4      # 黄色预警出现后多久落雷
+    break-radius: 2        # 落雷破坏半径
+    break-count: 6         # 每次落雷破坏的方块数
+    persistent: true
+  # 酸雨
+  acid-rain:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 1
+    damage-per-second: 1.0   # 露天玩家每秒受到的酸雨伤害
+    erode-per-second: 32      # 每秒随机侵蚀的露天方块数
+    persistent: true
+  # 洪水上涨
+  rising-flood:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 7
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 20
+    max-triggers: 1
+    persistent: true          # 持续到对局结束
+    rise-interval-seconds: 4   # 每层上涨间隔（秒）
+    blocks-per-pulse: 2048      # 每 tick 最多写多少方块
+    damage-per-second: 1.0    # 泡在水里每秒受到的伤害
+  # 岩浆上涨
+  rising-lava:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 20
+    max-triggers: 1
+    persistent: true          # 持续到对局结束
+    rise-interval-seconds: 2   # 每层上涨间隔（秒）
+    blocks-per-pulse: 2048      # 每 tick 最多写多少方块
+  # 地板变岩浆
+  floor-is-lava:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 12
+    max-triggers: 1
+    stage-seconds: 1          # 每一阶段（黄→橙→红→岩浆）的间隔秒数
+  # 易碎地面
+  disappearing-blocks:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 8
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 20
+    max-triggers: 1
+    delay-seconds: 3.0       # 踩过之后多少秒方块消失
+  # 塌陷
+  sinkhole:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 12
+    max-triggers: 1
+    persistent: true          # 持续到对局结束（坑扩到上限会换位置继续塌）
+    radius-per-second: 0.35   # 每秒扩散的球体半径（越小越慢）
+    max-radius: 128.0          # 最大半径
+    damage-per-second: 1.0    # 球体内每秒伤害
+    blocks-per-pulse: 4096     # 每秒最多多少方块开始开裂
+    stage-seconds: 0.5          # 每级裂痕停留多少秒（越大越慢）
+  # 龙卷风
+  tornado:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 7
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 1
+    blocks-per-pulse: 24     # 每秒卷碎的方块数
+    break-radius: 3          # 卷碎方块的半径
+    break-height: 12         # 从底部往上卷碎的高度
+    pull-radius: 6.0         # 吸入玩家的水平半径
+    lift-speed: 0.55         # 每 tick 的上升速度
+    max-lift: 12.0           # 被吸起多高之后甩出去
+    throw-power: 1.0         # 甩出去的水平速度
+  # 暴风雪
+  blizzard:
+    enabled: false
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 7
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 1
+  # SCP-001 破晓之时
+  heatwave:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 5
+    max-triggers: 1
+  # 缩圈
+  shrinking-border:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 7
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 20
+    max-triggers: 1
+    persistent: true          # 持续到对局结束
+    shrink-per-second: 0.2     # 每秒收缩的半边长（边长每秒减少两倍）
+  # 地雷
+  landmines:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 7
+    count: 45              # 每秒生成数量
+    damage-multiplier: 1.0
+    power-multiplier: 5.0
+    duration-seconds: 15
+    max-triggers: 1
+  # 蜘蛛网
+  cobwebs:
+    enabled: false
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 3
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 12
+    max-triggers: 1
+  # 地震
+  earthquake:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 7
+    count: 135             # 每秒生成数量
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 12
+    max-triggers: 1
+  # 僵尸潮
+  zombie-horde:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 7
+    count: 5               # 每名玩家身边数量
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 18
+    max-triggers: 1
+  # 凋灵
+  wither:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 4
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 1
+  # 掠夺者入侵
+  pillager-invasion:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    count: 5               # 每名玩家身边数量
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 18
+    max-triggers: 1
+  # 爆炸羊
+  explosive-sheep:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    count: 10              # 同时在场数量
+    damage-multiplier: 1.0
+    power-multiplier: 4.0
+    duration-seconds: 15
+    max-triggers: 1
+  # 零重力
+  zero-gravity:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 1
+  # 镜像操作
+  mirror-controls:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 4
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 1
+  # 西蒙说
+  simon-says:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 4
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 1
+  # 红绿灯
+  red-light-green-light:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 5
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 18
+    max-triggers: 1
+  # 大小变化
+  size-change:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 4
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 1
+  # 核弹
+  nuke:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 2
+    damage-multiplier: 1.0
+    power-multiplier: 3.0
+    duration-seconds: 30
+    max-triggers: 1
+    yellow-seconds: 5         # 变黄后等待多久变橙
+    countdown-seconds: 5      # 橙色阶段的爆炸倒计时
+    blocks-per-tick: 4096     # 每 tick 处理多少方块
+
+  # 迪斯科
+  disco:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 5
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 1
+    move-threshold: 1.0        # 每秒移动不足这么多格就扣血
+  # 狂奔兽群
+  stampede:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 25
+    max-triggers: 1
+    band-width: 0               # 0 = 占满整个横向；填数字则限制预警带宽度
+    warning-seconds: 4          # 出现前的预警秒数
+    spawn-interval-seconds: 12  # 两波兽群之间的间隔
+    animal-count: 30            # 每波动物数量
+    speed: 0.45                 # 每 tick 移动速度
+    block-break-per-tick: 2     # 每只动物每 tick 破坏方块数
+    break-radius: 2             # 破坏范围（运动方向左右各多少格）
+    player-damage: 2.0          # 被撞伤害
+    persistent: true
+  # 禁止跳跃
+  no-jump:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 2
+  # 末影龙
+  ender-dragon:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 4
+    count: 3
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 25
+    max-triggers: 1
+    blocks-per-pulse: 240    # 每 tick 最多撞碎多少方块
+  # 停电
+  blackout:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 15
+    max-triggers: 2
+  # 狼人入侵
+  werewolf:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 5
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 8
+    max-triggers: 1
+  # 蝙蝠大军
+  bat-army:
+    enabled: true
+    earliest-seconds: 0      # 开局多少秒后才可能出现（0 = 不限）
+    weight: 6
+    count: 30
+    speed: 0.25              # 追玩家时每 tick 移动速度
+    flee-speed: 0.6          # 被赶走时的逃跑速度
+    pull-strength: 0.2       # 贴脸时每秒拉扯力度
+    max-per-player: 2        # 同时最多几只蝙蝠能贴住同一个玩家
+    damage: 1.0              # 贴脸每次扣血
+    damage-cooldown-seconds: 1.0
+    flee-seconds: 12         # 被打后躲开该玩家的秒数
+    damage-multiplier: 1.0
+    power-multiplier: 1.0
+    duration-seconds: 20
+    max-triggers: 2
+# ---- 灾难降临时的开场聊天播报（改完 /disaster reload；必须加引号） ----
+broadcasts:
+  tnt-rain: '&c&lTNT 雨 &7从天而降！'
+  anvil-rain: '&7&l铁砧雨 &7开始了！'
+  arrow-rain: '&f&l箭雨 &7覆盖了场地！'
+  meteor-shower: '&c&l流星雨 &7正在坠落！'
+  lightning-storm: '&e&l雷暴 &7正在酝酿！注意脚下的落雷。'
+  acid-rain: '&a&l酸雨 &7正在腐蚀一切！'
+  ender-dragon: '&5&l末影龙 &7撕裂了天空！'
+  blackout: '&0&l停电 &7——一片漆黑！'
+  bat-army: '&8&l蝙蝠大军 &7笼罩了场地！'
+  werewolf: '&4&l狼人入侵 &7——有人变成了狼人！'
+  rising-flood: '&9&l洪水 &7开始上涨！'
+  rising-lava: '&c&l岩浆 &7开始上涨！'
+  floor-is-lava: '&c&l地板变岩浆 &7——走过的路会变成岩浆，别停下！'
+  disappearing-blocks: '&7&l易碎地面 &7——踩过的方块会持续裂开，裂四次就碎！'
+  sinkhole: '&8&l塌陷 &7——地面正在向下陷落，快离开！'
+  tornado: '&7&l龙卷风 &7登陆了！'
+  blizzard: '&b&l暴风雪 &7来袭，注意保暖！'
+  heatwave: '&6&lSCP-001 破晓之时 &7烈日席卷全场，你无处可躲！'
+  shrinking-border: '&e&l安全区正在收缩！'
+  landmines: '&4&l地雷 &7被埋进了场地，小心脚下！'
+  cobwebs: '&f&l蜘蛛网 &7铺满了地面！'
+  earthquake: '&8&l地震 &7！地表碎石被震飞了！'
+  zombie-horde: '&2&l僵尸潮 &7从四面涌来！'
+  wither: '&8&l凋灵 &7降临了！'
+  pillager-invasion: '&4&l掠夺者 &7入侵了场地！'
+  explosive-sheep: '&f&l爆炸羊 &7混进了场地，别靠太近！'
+  zero-gravity: '&d&l零重力 &7——你飘起来了！'
+  mirror-controls: '&5&l镜像操作 &7——前后左右全部反转！'
+  simon-says: '&e&l西蒙说 &7——听指令做动作！'
+  red-light-green-light: '&a&l绿灯 &7——可以移动！'
+  size-change: '&d&l大小变化 &7——每个人都变了个尺寸！'
+  nuke: '&6&l核弹 &7锁定了一块区域，正在灼烧……'
+  disco: '&d&l迪斯科 &7——必须一直移动，停下来就会掉血！'
+  stampede: '&6&l狂奔兽群 &7正在靠近，注意红色预警区域！'
+
+# ---- 灾难降临时的效果说明（改完 /disaster reload；留空则不播报） ----
+descriptions:
+  tnt-rain: 全场随机下 TNT，落地后才点燃爆炸
+  anvil-rain: 场地随机掉落铁砧，落地会砸飞周围方块
+  arrow-rain: 箭矢从天而降，注意找掩体
+  meteor-shower: 岩浆块从天砸下，落地爆炸起火并炸飞方块
+  lightning-storm: 黄色预警出现 4 秒后落雷，顶棚下安全
+  acid-rain: 露天玩家持续掉血，露天方块会被随机侵蚀
+  ender-dragon: 召唤几只末影龙横冲直撞，撞碎沿途方块并产生飞溅
+  blackout: 全场停电，所有玩家失明
+  bat-army: 蝙蝠会贴到玩家头顶拉扯并扣血，攻击蝙蝠可以把它们赶走
+  werewolf: 随机一名玩家变成狼人（铁剑+皮革甲+跳跃/回复/速度），击杀其余所有玩家才能获胜
+  rising-flood: 洪水持续上涨，直到淹没场地
+  rising-lava: 岩浆持续上涨，接触即重伤
+  floor-is-lava: 走过的地面会依次变黄、橙、红羊毛，最后变成岩浆
+  disappearing-blocks: 踩过的方块会持续裂开，站着不动也会加深，裂四次后碎裂
+  sinkhole: 深坑不断向外扩散，扩满后换个位置继续塌陷
+  tornado: 龙卷风会卷碎沿途方块，靠近的人被竖直吸上天
+  blizzard: 持续暴风雪：减速并周期掉血
+  heatwave: SCP-001 破晓之时：骄阳升起，持续着火、饥饿并周期掉血
+  shrinking-border: 安全区与世界边界持续收缩，圈外掉血
+  landmines: 地面埋有压力板地雷，踩到才爆炸
+  cobwebs: 地面不断生成蜘蛛网，限制移动
+  earthquake: 持续震动，地表方块被震飞
+  zombie-horde: 僵尸从视野盲区不断涌出
+  wither: 凋灵出现并追杀玩家
+  pillager-invasion: 掠夺者小队从盲区刷出
+  explosive-sheep: 会爆炸的羊靠近玩家后引爆
+  zero-gravity: 所有人失去重力，飘在空中
+  mirror-controls: 移动方向完全反转
+  simon-says: 听指令做动作，做错掉血
+  red-light-green-light: 红灯时必须停下，否则掉血
+  size-change: 所有人体型随机变化
+  nuke: 四分之一场地会先变黄再变橙，倒计时后整片消失
+  disco: 迪斯科舞池：必须持续移动，停下每秒掉 0.5 心
+  stampede: 一条横贯场地的水平预警带会出现兽群，撞飞玩家并撞碎带内方块
+  no-jump: 所有人无法起跳，跳跃键完全失效
+
+# ---- 死亡播报 ----
+death-messages:
+  fire: '&c{player} 被火焰烧死了。'
+  stampede: '&c{player} 被狂奔的兽群撞飞了。'
+  disco: '&7{player} 在迪斯科里停下了舞步。'
+  generic: '&7{player} 倒下了。'
+  pvp: '&7{player} 被 {killer} 击杀了。'
+  out-of-bounds: '&7{player} 逃出了场地。'
+  tnt-rain: '&c{player} 被 TNT 雨炸飞了。'
+  anvil-rain: '&c{player} 被铁砧砸扁了。'
+  arrow-rain: '&c{player} 被箭雨射穿了。'
+  meteor-shower: '&c{player} 被流星砸中了。'
+  lightning-storm: '&c{player} 被雷劈了。'
+  acid-rain: '&c{player} 在酸雨中溶化了。'
+  rising-flood: '&c{player} 被洪水淹没了。'
+  rising-lava: '&c{player} 被上涨的岩浆吞没了。'
+  floor-is-lava: '&c{player} 才发现地板是岩浆。'
+  disappearing-blocks: '&c{player} 脚下的地面碎裂了。'
+  sinkhole: '&c{player} 掉进了塌陷的深坑。'
+  tornado: '&c{player} 被龙卷风卷走了。'
+  blizzard: '&c{player} 在暴风雪中冻僵了。'
+  heatwave: '&c{player} 被破晓的烈日烤干了。'
+  shrinking-border: '&c{player} 被缩圈淘汰了。'
+  landmines: '&c{player} 踩到了地雷。'
+  cobwebs: '&c{player} 被蜘蛛网困死了。'
+  earthquake: '&c{player} 被地震埋了。'
+  zombie-horde: '&c{player} 被僵尸潮吞没了。'
+  wither: '&c{player} 被凋灵摧毁了。'
+  pillager-invasion: '&c{player} 被掠夺者撕碎了。'
+  explosive-sheep: '&c{player} 被爆炸羊炸上了天。'
+  zero-gravity: '&c{player} 在失重中飘走了。'
+  mirror-controls: '&c{player} 的操作反转了，然后就没有然后了。'
+  simon-says: '&c{player} 没有听西蒙的话。'
+  red-light-green-light: '&c{player} 在红灯时动了。'
+  size-change: '&c{player} 被自己的体型害死了。'
+  nuke: '&c{player} 没能躲过核爆。'

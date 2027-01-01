@@ -450,6 +450,46 @@ public final class RegionEvents implements Listener {
                 (event.getChunk().getX() << 4) + 8, 64, (event.getChunk().getZ() << 4) + 8));
     }
 
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onJump(com.destroystokyo.paper.event.player.PlayerJumpEvent event) {
+        bridgePlayer(event, event.getPlayer());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onCombust(org.bukkit.event.entity.EntityCombustEvent event) {
+        if (event.getEntity() instanceof Player player) {
+            bridgePlayer(event, player);
+        } else {
+            bridgeLocation(event, event.getEntity().getLocation());
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onFluidLevelChange(org.bukkit.event.block.FluidLevelChangeEvent event) {
+        bridgeLocation(event, event.getBlock().getLocation());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onLeavesDecay(org.bukkit.event.block.LeavesDecayEvent event) {
+        bridgeLocation(event, event.getBlock().getLocation());
+    }
+
+    // BlockFormEvent 是 BlockGrowEvent 的子类，但 Paper 为两者各设了 HandlerList。
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBlockGrow(org.bukkit.event.block.BlockGrowEvent event) {
+        bridgeLocation(event, event.getBlock().getLocation());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onBlockFade(org.bukkit.event.block.BlockFadeEvent event) {
+        bridgeLocation(event, event.getBlock().getLocation());
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onStructureGrow(org.bukkit.event.world.StructureGrowEvent event) {
+        bridgeLocation(event, event.getLocation());
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockIgnite(org.bukkit.event.block.BlockIgniteEvent event) {
         bridgeLocation(event, event.getBlock().getLocation());
