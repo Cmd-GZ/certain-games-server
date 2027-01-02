@@ -20,6 +20,8 @@ public class SkyPitPlugin extends JavaPlugin {
         saveDefaultConfig();
         manager = new SkyPitManager(this);
         manager.load();
+        // 大厅有人时天坑可以完全空闲。任务只随插件启用一次，配置重载不再注册。
+        getServer().getScheduler().runTaskTimer(this, manager::tickBoards, 40L, 40L);
 
         SkyPitCommand cmd = new SkyPitCommand(this);
         org.bukkit.command.PluginCommand sp = getCommand("skypit");

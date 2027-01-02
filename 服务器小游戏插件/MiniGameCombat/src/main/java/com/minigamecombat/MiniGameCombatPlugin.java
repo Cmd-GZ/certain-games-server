@@ -64,11 +64,14 @@ import java.util.concurrent.ThreadLocalRandom;
 public final class MiniGameCombatPlugin extends JavaPlugin implements CombatRules.Engine, Listener {
     private static final double BASE_PUSH = (double) 0.4F;
     private static final int REGEN_INTERVAL = 80;
+    // 1.8.8 EntityLiving 的完整受伤计时。前半段由原生 hurtServer 判重并计算差额。
+    private static final int HURT_DURATION = 20;
     private static final StackWalker STACK = StackWalker.getInstance();
 
     // 等待复活的玩家仍属原局，继续跟踪到恢复参战或摘链。
     private final Set<UUID> tracked = new HashSet<>();
     private LegacySwords swords;
+    private CombatTrace trace;
     private final Map<UUID, Active> participants = new HashMap<>();
     private final Map<GameSession, String> projectileTokens = new WeakHashMap<>();
     private LaunchOrigin launchOrigin;
@@ -84,6 +87,7 @@ public final class MiniGameCombatPlugin extends JavaPlugin implements CombatRule
         private final ItemStack offhand;
         private final int saturatedRate;
         private final int unsaturatedRate;
+        private final int hurtDuration;
         private Material heldType;
         private double lastDamage = Double.NaN;
         private int pearlTick = -1;
@@ -93,6 +97,7 @@ public final class MiniGameCombatPlugin extends JavaPlugin implements CombatRule
             this.offhand = player.getInventory().getItemInOffHand().clone();
             this.saturatedRate = player.getSaturatedRegenRate();
             this.unsaturatedRate = player.getUnsaturatedRegenRate();
+            this.hurtDuration = player.getMaximumNoDamageTicks();
         }
     }
 
@@ -102,6 +107,8 @@ public final class MiniGameCombatPlugin extends JavaPlugin implements CombatRule
         meleeDamage = new NamespacedKey(this, "melee-damage");
         projectileSession = new NamespacedKey(this, "projectile-session");
         swords = new LegacySwords(this);
+        trace = new CombatTrace(this, this::active);
+        getCommand("combatdebug").setExecutor(trace);
         launchOrigin = new LaunchOrigin();
         CombatRules.register(this);
         Bukkit.getOnlinePlayers().forEach(this::refresh);
@@ -111,6 +118,9 @@ public final class MiniGameCombatPlugin extends JavaPlugin implements CombatRule
 
     @Override
     public void onDisable() {
+        if (trace != null) {
+            trace.stop("插件卸载");
+        }
         CombatRules.unregister(this);
         Bukkit.getOnlinePlayers().forEach(this::disable);
         tracked.clear();
@@ -218,6 +228,7 @@ public final class MiniGameCombatPlugin extends JavaPlugin implements CombatRule
             speed.addTransientModifier(new AttributeModifier(attackSpeed, 1024, AttributeModifier.Operation.ADD_NUMBER));
         }
         participants.put(player.getUniqueId(), new Active(session, player));
+        player.setMaximumNoDamageTicks(HURT_DURATION);
         // 让原生 FoodData 继续负责自然回血开关、饥饿门槛和计时。仅取消回血事件
         // 仍会触发 26.2 的饱和消耗，再另起计时器就会重复扣除。
         player.setSaturatedRegenRate(REGEN_INTERVAL);
@@ -232,6 +243,7 @@ public final class MiniGameCombatPlugin extends JavaPlugin implements CombatRule
         }
         player.setSaturatedRegenRate(previous.saturatedRate);
         player.setUnsaturatedRegenRate(previous.unsaturatedRate);
+        player.setMaximumNoDamageTicks(previous.hurtDuration);
         var speed = player.getAttribute(Attribute.ATTACK_SPEED);
         if (speed != null) {
             speed.removeModifier(attackSpeed);

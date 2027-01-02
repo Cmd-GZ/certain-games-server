@@ -1,6 +1,6 @@
 # SkyPit（天坑）
 
-> D26 主城常驻公共设施（`v1.2.0`，key `skypit`，接入 `GameSession` + `RegionRegistry`，0 `@EventHandler`）。
+> D26 主城常驻公共设施（`v1.2.2`，key `skypit`，接入 `GameSession` + `RegionRegistry`，0 `@EventHandler`）。
 
 ## 玩法规则
 
@@ -27,5 +27,7 @@
 
 ## 关键注意点
 
-- 悬浮榜 `TextDisplay` 防写入存档依赖 `config/paper-world-defaults.yml` 中 `chunks.entity-per-chunk-save-limit.text_display: 0`（见 [已知坑.md](../docs/已知坑.md)）。
+- 保留 `config/paper-world-defaults.yml` 的 `chunks.entity-per-chunk-save-limit.text_display: 0`（见 [已知坑.md](../docs/已知坑.md)）。换主城时迁移 `plugins/SkyPit/config.yml` 的 `leaderboards` 坐标，去掉旧位置的 `entity` 引用，保留原服 `players.yml`。不要执行 `stats reset`。
+- 即使无人入坑，插件也会每 40 tick 检查一次已经加载的榜单区块。地形和实体都就绪后，插件接管旧榜或补建临时文字，无需手动刷新或常加载区块。记分时若区块正在卸载，玩家折返后会补刷。重载配置不会叠加定时任务。
+- 在仓库根目录运行 `tools/smoke-skypit.sh <Paper 目录>`，可在独立平坦世界测试远离出生点的榜单、死亡重生、断线回城和跨游戏归属。
 - 进出区域故意不发公屏加入公告（避免主城进进出出刷屏），仅保留击杀播报。

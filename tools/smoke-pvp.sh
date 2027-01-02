@@ -20,6 +20,7 @@ trap 'rm -f -- "$CMDS"' EXIT
 # t=25 另一人持剑格挡，t=27 用木剑反向攻击，格挡方应剩 17.84 血。
 # t=37 第一组转战桥，t=54 复用旧房名开单挑并对调规则。NBT 输出可能带 ANSI 颜色。
 # 删除一间后检查另一间仍在运行，最后确认两边的属性都已还原。
+# 诊断仅跟随同一局的两名玩家。跨房请求不得打断它，退场后应自动关闭。
 cat > "$CMDS" <<'END'
 hub create classicbedwars 双人莲花 room_old
 hub create classicbedwars 双人莲花 room_new --combat default
@@ -31,7 +32,7 @@ list
 hub doctor
 hub start room_old
 hub start room_new
-hub doctor
+combatdebug LegacyA LegacyB 45
 attribute LegacyA minecraft:attack_speed get
 attribute NativeA minecraft:attack_speed get
 execute if items entity LegacyA weapon.mainhand *[minecraft:blocks_attacks] run say LegacyBlocking
@@ -46,8 +47,8 @@ effect clear LegacyA minecraft:resistance
 execute as LegacyA at @s run tp @s -33.5 65 -84 0 0
 execute as LegacyB at @s run tp @s -33.5 65 -82 180 0
 data get entity NativeA Health
-list
-list
+hub doctor
+combatdebug LegacyA NativeA
 list
 data get entity LegacyB Health
 hub stop room_old
@@ -64,13 +65,13 @@ list
 list
 list
 hub doctor
+combatdebug LegacyA LegacyB
 attribute LegacyB minecraft:attack_speed get
 hub stop room_bridge
 hub doctor
 attribute LegacyB minecraft:attack_speed get
 hub create duel PotPVP room_old
 hub create duel PotPVP room_new --combat legacy-1.8
-list
 list
 list
 list
@@ -101,6 +102,13 @@ new_b="$new;9:@hit=NativeA;32:hub join room_new"
     --expect 'classicbedwars/room_old \[RUNNING\] 2 人' \
     --expect 'classicbedwars/room_new \[RUNNING\] 2 人' \
     --expect 'warbridge/room_bridge \[RUNNING\] 2 人' \
+    --expect '战斗诊断.*开始 classicbedwars/room_old' \
+    --expect '两人需要在同一个已开局的 legacy-1.8 对局中' \
+    --expect '战斗诊断.*LegacyB→LegacyA .*事件伤害=2\.88' \
+    --expect '战斗诊断.*LegacyB→LegacyA .*无敌帧窗口' \
+    --expect '战斗诊断.*LegacyA→LegacyB .*事件伤害=2\.16' \
+    --expect '战斗诊断.*离场或结束.*LegacyA→LegacyB' \
+    --expect '战斗诊断.*开始 warbridge/room_bridge' \
     --expect 'Attack Speed for entity LegacyA is 1024\.0' \
     --expect 'LegacyA has the following entity data: [^ ]*17\.1(1999[0-9]*|20*)([^0-9]|$)' \
     --expect 'LegacyB has the following entity data: [^ ]*17\.8(3999[0-9]*|40*)([^0-9]|$)' \

@@ -126,6 +126,7 @@ public class HubCorePlugin extends JavaPlugin implements CommandExecutor, TabCom
         HubAPI.register(manager);
 
         getServer().getPluginManager().registerEvents(new HubListener(this), this);
+        getServer().getPluginManager().registerEvents(new LobbyProtection(this), this);
         // 菜单 GUI 的点击/拖拽/关闭 + 编辑用的聊天输入
         getServer().getPluginManager().registerEvents(menuEditor, this);
 

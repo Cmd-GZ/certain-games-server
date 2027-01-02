@@ -11,13 +11,16 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
 
-/** LuckyPillar 的对局会话（D22：每个场地一个会话）。 */
+/** LuckyPillar 的对局会话（D22：每个房间一个会话）。 */
 final class LuckyPillarSession extends GameSession {
 
     private final LuckyPillarManager manager;
 
-    LuckyPillarSession(LuckyPillarManager manager, String arenaName) {
-        super("luckypillar", arenaName);
+    private final LuckyPillarArena arena;
+
+    LuckyPillarSession(LuckyPillarManager manager, LuckyPillarArena arena) {
+        super("luckypillar", arena.roomKey());
+        this.arena = arena;
         this.manager = manager;
         enterWaiting();
     }
@@ -26,14 +29,18 @@ final class LuckyPillarSession extends GameSession {
         enterRunning();
     }
 
+    void showResult(LuckyPillarPlugin plugin, long ticks) {
+        enterEnding();
+        ownTask(plugin.getServer().getScheduler().runTaskLater(plugin, () -> end(EndReason.ROUND_END), ticks));
+    }
+
     @Override
     protected void onStart() {
-        // 本轮不改玩法
     }
 
     @Override
     protected void onEnd(EndReason reason) {
-        manager.doEndMatch(arenaName());
+        manager.doEndMatch(arena, reason);
     }
 
     // ---------- I3 A 批：从 listener 搬过来的处理器 ----------

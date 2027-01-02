@@ -117,11 +117,6 @@ final class SkyPitSession extends GameSession {
         }
                 return;
         }
-        if (event instanceof org.bukkit.event.world.ChunkLoadEvent e) {
-            // 区块加载时刷新坑内的排行榜（原来在 listener 里；搬迁脚本因"全限定类名"跳过了它，已补回）
-            manager.refreshLeaderboardsInChunk(e.getChunk().getX(), e.getChunk().getZ());
-            return;
-        }
         if (event instanceof PlayerJoinEvent e) {
         com.skypit.SkyPitPlugin.get().getManager().handleJoin(e.getPlayer());
                 return;

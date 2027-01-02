@@ -20,7 +20,6 @@ import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.hanging.HangingBreakEvent;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
-import org.bukkit.event.player.PlayerInteractAtEntityEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerItemHeldEvent;
@@ -92,7 +91,7 @@ final class SeatGrabSession extends GameSession {
     @Override
     protected void onGameEvent(Event event) {
         switch (event) {
-            case PlayerInteractAtEntityEvent interact -> onInteractAtEntity(interact);
+            // Paper 26.2 的实际右键只发 PlayerInteractAtEntityEvent，由父类分支裁决一次。
             case PlayerInteractEntityEvent interact -> onInteractEntity(interact);
             case PlayerStopUsingItemEvent stop -> onStopUsing(stop);
             case HangingBreakEvent hanging -> onHangingBreak(hanging);
@@ -152,13 +151,6 @@ final class SeatGrabSession extends GameSession {
                 event.setCancelled(true);
                 manager.penHit(player, target);
             }
-        }
-    }
-
-    /** 展示框还可能触发 at 事件，统一拦掉，避免旋转/取物品。 */
-    private void onInteractAtEntity(PlayerInteractAtEntityEvent event) {
-        if (event.getRightClicked() instanceof ItemFrame frame && manager.isArenaFrame(frame)) {
-            event.setCancelled(true);
         }
     }
 

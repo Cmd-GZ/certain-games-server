@@ -1,6 +1,6 @@
 # AnvilBattle（铁砧掘战）
 
-> 房间化派对子游戏（`v1.8.0`，key `anvilbattle`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
+> 房间化派对子游戏（`v1.8.2`，key `anvilbattle`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
 
 ## 玩法规则
 

@@ -58,44 +58,25 @@ import java.util.UUID;
  */
 public class LuckyPillarManager {
 
-    /** D22：每个场地一个会话（多图游戏）。 */
-    private final java.util.Map<String, LuckyPillarSession> sessions = new java.util.LinkedHashMap<>();
-    private java.util.UUID pendingWinner;
-    private boolean pendingHasWinner;
-    private boolean pendingDraw;
-
-    /** 玩家 → 房间键；房间键 → 场地名；每房间一份运行时场地实例（D22）。 */
-    private final java.util.Map<UUID, String> playerKey = new java.util.LinkedHashMap<>();
-    private final java.util.Map<String, String> keyArena = new java.util.LinkedHashMap<>();
-    private final java.util.Map<String, LuckyPillarArena> liveArenas = new java.util.LinkedHashMap<>();
+    // 地图名只用于查配置。会话、玩家归属、计时器和结算都跟随同一份房间实例。
+    private final Map<String, LuckyPillarSession> sessions = new LinkedHashMap<>();
+    private final Map<UUID, String> playerKey = new LinkedHashMap<>();
+    private final Map<String, LuckyPillarArena> liveArenas = new LinkedHashMap<>();
 
     public String keyOf(UUID id) {
-        String k = playerKey.get(id);
-        if (k != null) {
-            return k;
-        }
-        String name = playerArena.get(id);
-        return name == null ? null : name;
+        return playerKey.get(id);
     }
 
     public String arenaNameOfKey(String key) {
-        return keyArena.getOrDefault(key, key);
+        LuckyPillarArena live = liveArenas.get(key);
+        return live == null ? key : live.getName();
     }
 
     /** 该房间的运行时场地实例；首次使用时从配置模板克隆（只抄坐标，不带本局状态）。 */
-    public LuckyPillarArena liveArena(String key) {
- if (key == null) {
-     // **静默 null 是最难查的 bug**：join() 里 key 还没算出来就调 liveArena
-     // 会得到 null → 上层"场不存在"→ 命令返回 true、控制台无日志。
-     throw new IllegalStateException("LuckyPillar: liveArena(null) —— 调用点没有先算房间键");
- }
+    private LuckyPillarArena liveArena(String key, LuckyPillarArena tpl) {
         LuckyPillarArena live = liveArenas.get(key);
         if (live != null) {
             return live;
-        }
-        LuckyPillarArena tpl = arenas.get(arenaNameOfKey(key));
-        if (tpl == null) {
-            return null;
         }
         LuckyPillarArena copy;
         var section = plugin.getConfig().getConfigurationSection("arenas." + tpl.getName());
@@ -110,29 +91,8 @@ public class LuckyPillarManager {
             copy = tpl.copyConfig();
         }
         copy.setRoomKey(key);
-        liveArenas.put(key, copy);
         return copy;
     }
-
-    /** 只按场地名找（手上没有玩家的只读路径用；多房间时是模糊的）。 */
-    private LuckyPillarArena arenaByName(String arenaName) {
-        for (LuckyPillarArena live : liveArenas.values()) {
-            if (arenaName.equals(live.getName())) {
-                return live;
-            }
-        }
-        return arenas.get(arenaName);
-    }
-
-    private LuckyPillarSession ensureSession(String key) {
-        LuckyPillarSession s = sessions.get(key);
-        if (s == null || s.state().isFinal()) {
-            s = new LuckyPillarSession(this, arenaNameOfKey(key));
-            sessions.put(key, s);
-        }
-        return s;
-    }
-
 
     /** HubCore 里登记的游戏显示名（必须与 plugin.yml 的 minigame.name / HubCore games.name 一致）。 */
     public static final String GAME = "幸运之柱";
@@ -150,7 +110,6 @@ public class LuckyPillarManager {
     /** 苦力怕从落地算起最多活多久（tick）；一直贴不到玩家就到点清掉，免得圈里越积越多。 */
     private static final int CREEPER_MAX_LIFE_TICKS = 20 * 15;
     /** 分批清场每 tick 检查多少方块（约 9000 → 12 人场 0.5 秒内清完）。 */
-    private static final int CLEAR_BUDGET_PER_TICK = 9000;
     /** 结算展示秒数（设计稿 §1）。 */
     private static final int SETTLE_SECONDS = 8;
     /** 等待室道具槽位：8 = 退出床，4 = OP 开始纸（与其它游戏一致）。 */
@@ -178,7 +137,6 @@ public class LuckyPillarManager {
     private final LuckyPillarPlugin plugin;
     private final LiveSidebar liveSidebar;
     private final Map<String, LuckyPillarArena> arenas = new LinkedHashMap<>();
-    private final Map<UUID, String> playerArena = new LinkedHashMap<>();
     private final Map<String, WaitCountdown> waits = new LinkedHashMap<>();
     private final Map<String, MatchTasks> tasks = new LinkedHashMap<>();
     /** 世界名 -> 开赛前的世界边境设置（局末/关服还原）。 */
@@ -263,51 +221,20 @@ public class LuckyPillarManager {
         startVoidTask();
     }
 
-    /** 关服：取消所有任务、还原边境、清场、落盘。 */
     public void shutdown() {
-        liveSidebar.hideAll();
-        if (startCountdown != null) {
-            startCountdown.cancelAll();
-        }
         if (voidTask != null) {
             voidTask.cancel();
             voidTask = null;
         }
-        for (LuckyPillarArena a : arenas.values()) {
-            if (a.getState() == LuckyPillarArena.State.WAITING) {
-                continue;
-            }
-            stopLootBar(a);
-            a.setPendingDisasterCreeper(null);
-            a.setDisasterCountdownLeft(0);
-            MatchTasks t = tasks.get(a.getName());
-            if (t != null) {
-                t.cancelAll();
-            }
-            broadcast(a, "&c服务器关闭，本局终止。");
-            // 关服等不到分批清场，直接同步清完（不留残留方块）
-            a.clearAllNow();
-            a.setClean(true);
-            restoreBorder(a);
-            restoreDifficulty(a);
+        for (var session : List.copyOf(sessions.values())) {
+            session.end(EndReason.ABORT);
         }
-        for (UUID id : new ArrayList<>(playerArena.keySet())) {
-            Player p = Bukkit.getPlayer(id);
-            if (p != null && p.isOnline()) {
-                p.setGameMode(GameMode.SURVIVAL);
-            }
-            HubAPI.clearGame(id);
+        liveSidebar.hideAll();
+        if (startCountdown != null) {
+            startCountdown.cancelAll();
         }
-        playerArena.clear();
         editing.clear();
-        for (LuckyPillarArena a : arenas.values()) {
-            a.getPlayers().clear();
-            a.getEliminated().clear();
-            a.getElimOrder().clear();
-            a.getOutSince().clear();
-            a.setState(LuckyPillarArena.State.WAITING);
-        }
-        saveAll();
+        setupTargets.clear();
     }
 
     /**
@@ -326,6 +253,7 @@ public class LuckyPillarManager {
     }
 
     public void saveAll() {
+        plugin.reloadConfig();
         publishRegions();   // 场地可能刚被改过，重新声明（I2）
         ConfigurationSection sec = com.hub.world.Worlds.getOrCreate(plugin.getConfig(), "arenas");
         for (Map.Entry<String, LuckyPillarArena> e : arenas.entrySet()) {
@@ -356,9 +284,9 @@ public class LuckyPillarManager {
         if (playing) {
             extra = a.isFinalPhase() ? "终局 · " + a.getPlayers().size() + " 人" : "缩圈中 · " + a.getPlayers().size() + " 人";
         }
-        HubAPI.setArena(GAME, a.getName(),
+        HubAPI.setArena(GAME, a.roomKey(),
                 playing ? GameState.PLAYING : GameState.WAITING, a.getPlayers().size(), extra);
-        HubAPI.setArenaSpectator(GAME, a.getName(), a.getCenter());
+        HubAPI.setArenaSpectator(GAME, a.roomKey(), a.getCenter());
     }
 
     // ---------- 场地增删改 ----------
@@ -388,11 +316,11 @@ public class LuckyPillarManager {
         if (a.getState() != LuckyPillarArena.State.WAITING || !a.getPlayers().isEmpty() || !a.getEliminated().isEmpty()) {
             return false;
         }
-        arenas.remove(name);
-        WaitCountdown w = waits.remove(name);
-        if (w != null) {
-            w.cancel();
+        if (liveArenas.values().stream().anyMatch(live -> name.equals(live.getName()))) {
+            return false;
         }
+        arenas.remove(name);
+        plugin.reloadConfig();
         plugin.getConfig().set("arenas." + name, null);
         plugin.saveConfig();
         HubAPI.removeArena(GAME, name);
@@ -407,28 +335,23 @@ public class LuckyPillarManager {
         if (a == null || a.getState() != LuckyPillarArena.State.WAITING) {
             return false;
         }
+        if (liveArenas.values().stream().anyMatch(live -> oldName.equals(live.getName()))) {
+            return false;
+        }
         arenas.remove(oldName);
         a.setName(newName);
         arenas.put(newName, a);
-        for (Map.Entry<UUID, String> e : playerArena.entrySet()) {
-            if (e.getValue().equals(oldName)) {
-                e.setValue(newName);
-            }
-        }
         for (Map.Entry<UUID, String> e : editing.entrySet()) {
             if (e.getValue().equals(oldName)) {
                 e.setValue(newName);
             }
         }
-        WaitCountdown wt = waits.remove(oldName);
-        if (wt != null) {
-            waits.put(newName, wt);
-        }
-        MatchTasks t = tasks.remove(oldName);
-        if (t != null) {
-            t.cancelAll();
-        }
-        saveAll();
+        plugin.reloadConfig();
+        var cfg = plugin.getConfig();
+        cfg.set("arenas." + oldName, null);
+        a.save(com.hub.world.Worlds.getOrCreate(cfg, "arenas." + newName));
+        plugin.saveConfig();
+        publishRegions();
         HubAPI.removeArena(GAME, oldName);
         reportArena(a);
         return true;
@@ -451,12 +374,12 @@ public class LuckyPillarManager {
     // ---------- 玩家会话 ----------
 
     public String arenaOf(UUID id) {
-        return playerArena.get(id);
+        LuckyPillarArena arena = activeArenaOf(id);
+        return arena == null ? null : arena.getName();
     }
 
     public LuckyPillarArena activeArenaOf(UUID id) {
-        String name = playerArena.get(id);
-        return name == null ? null : arenas.get(name);
+        return liveArenas.get(playerKey.get(id));
     }
 
     public void setEditing(Player p, String arenaName) {
@@ -478,13 +401,12 @@ public class LuckyPillarManager {
             return false;
         }
         UUID id = p.getUniqueId();
-        if (playerArena.containsKey(id)) {
+        if (playerKey.containsKey(id)) {
             msg(p, "&c你已在其他场。");
             return false;
         }
         String key = com.hub.room.RoomContext.roomKeyFor(p, "luckypillar", arenaName);
-        keyArena.put(key, arenaName);
-        a = liveArena(key);
+        a = liveArena(key, a);
         if (a.getState() != LuckyPillarArena.State.WAITING) {
             msg(p, "&c该场正在游戏中，等下一局吧。");
             return false;
@@ -498,15 +420,18 @@ public class LuckyPillarManager {
             msg(p, "&c人数已满（&e" + max + "&c）。");
             return false;
         }
-        LuckyPillarSession sess = ensureSession(key);
+        LuckyPillarSession sess = sessions.get(key);
+        if (sess == null) {
+            sess = new LuckyPillarSession(this, a);
+            sessions.put(key, sess);
+            liveArenas.put(key, a);
+        }
         if (!sess.join(p)) {
             if (sess.players().isEmpty()) {
-                sessions.remove(key);
+                sess.end(EndReason.ABORT);
             }
-            playerKey.remove(id);
             return false;
         }
-        playerArena.put(id, arenaName);
         playerKey.put(id, key);
         a.getPlayers().add(id);
         a.recordJoin(id);   // D21：记加入 tick + 随机名次
@@ -536,79 +461,61 @@ public class LuckyPillarManager {
      * 直接返回，不打任何提示（否则每个注册 lobby handler 的游戏插件都会各喊一句）。
      */
     public void leave(Player p, boolean silent) {
-        UUID id = p.getUniqueId();
-        String name = playerArena.remove(id);
-        // I1：从该场地的会话上摘掉自己（漏了会让玩家卡在"已在等待中"）
-        if (name != null) {
-            LuckyPillarSession sess = sessions.get(name);
-            if (sess != null && !sess.state().isFinal()) {
-                sess.leave(p);
-            }
-        }
-        if (name == null) {
+        if (!removePlayer(p, false)) {
             if (!silent) {
                 msg(p, "&c你不在任何场中。");
             }
             return;
         }
-        LuckyPillarArena a = arenas.get(name);
-        if (a != null) {
-            hideLootBar(a, p);
-            boolean wasAlive = a.getPlayers().remove(id);
-            a.getEliminated().remove(id);
-            a.getElimOrder().remove(id);
-            a.getOutSince().remove(id);
-            HubAPI.clearGame(id);
-            if (a.getState() == LuckyPillarArena.State.RUNNING) {
-                broadcast(a, "&e" + p.getName() + "&f 离开了（剩 &e" + a.getPlayers().size() + "&f 人）");
-                if (wasAlive) {
-                    afterEliminate(a);
-                }
-            }
-            reportArena(a);
-        }
         sendHome(p);
         if (!silent) {
             msg(p, "&7你已离开。");
         }
-        if (a != null && a.getState() == LuckyPillarArena.State.WAITING) {
-            wait(a).update();
-        }
     }
 
-    /** 掉线：视为淘汰（设计稿 §6）。 */
     public void handleQuit(Player p) {
+        removePlayer(p, true);
+    }
+
+    private boolean removePlayer(Player p, boolean disconnected) {
         UUID id = p.getUniqueId();
-        String name = playerArena.remove(id);
-        if (name == null) {
-            return;
-        }
-        LuckyPillarArena a = arenas.get(name);
+        String key = playerKey.remove(id);
+        LuckyPillarArena a = liveArenas.get(key);
         if (a == null) {
-            return;
+            return false;
         }
         hideLootBar(a, p);
-        boolean wasAlive = a.getPlayers().contains(id);
-        a.getPlayers().remove(id);
+        boolean wasAlive = a.getPlayers().remove(id);
         a.getEliminated().remove(id);
         a.getOutSince().remove(id);
+        if (!disconnected) {
+            a.getElimOrder().remove(id);
+        }
         HubAPI.clearGame(id);
-        if (a.getState() == LuckyPillarArena.State.RUNNING) {
-            if (wasAlive) {
-                a.getElimOrder().add(id); // 掉线算一次淘汰（排在最后），保证冠亚季军名次不乱
+        sessions.get(key).leave(p);
+        if (liveArenas.get(key) != a) {
+            return true; // 最后一人离开会同步触发 end，世界可能已卸载。
+        }
+        if (a.getState() == LuckyPillarArena.State.WAITING) {
+            wait(a).update();
+        } else if (a.getState() == LuckyPillarArena.State.RUNNING && wasAlive) {
+            if (disconnected) {
+                a.getElimOrder().add(id);
                 broadcast(a, "&c" + p.getName() + " &f掉线，视为淘汰。");
-                afterEliminate(a);
+            } else {
+                broadcast(a, "&e" + p.getName() + "&f 离开了（剩 &e" + a.getPlayers().size() + "&f 人）");
             }
+            afterEliminate(a);
         }
         reportArena(a);
+        return true;
     }
 
-    /** 重连/进服：不在场里却还留在对局世界 → 送回主城（设计稿 §6）。 */
     public void handleJoin(Player p) {
         if (p == null || !p.isOnline()) {
             return;
         }
-        if (playerArena.containsKey(p.getUniqueId())) {
+        if (playerKey.containsKey(p.getUniqueId())) {
             return;
         }
         if (p.getGameMode() == GameMode.SPECTATOR) {
@@ -626,7 +533,7 @@ public class LuckyPillarManager {
         if (w == null) {
             return false;
         }
-        for (LuckyPillarArena a : arenas.values()) {
+        for (LuckyPillarArena a : liveArenas.values()) {
             if (w.equals(a.getWorld())) {
                 return true;
             }
@@ -639,7 +546,7 @@ public class LuckyPillarManager {
         if (w == null) {
             return null;
         }
-        for (LuckyPillarArena a : arenas.values()) {
+        for (LuckyPillarArena a : liveArenas.values()) {
             if (a.getState() == LuckyPillarArena.State.RUNNING && w.equals(a.getWorld())) {
                 return a;
             }
@@ -652,7 +559,7 @@ public class LuckyPillarManager {
     public boolean start(Player op, String arenaName) {
         // **房间实例优先**（D22）：控制台开局时 op==null，不能靠 keyOf，
         // 而且玩家是记在 liveArena 那份上的；用模板那份会"永远 0 人"。
-        LuckyPillarArena a = liveArenaInRoom(arenaName);
+        LuckyPillarArena a = liveArenaInRoom(op, arenaName);
         if (a == null) {
             msg(op, "&c场不存在。");
             return false;
@@ -686,7 +593,12 @@ public class LuckyPillarManager {
         return startCountdown;
     }
 
-    public boolean startMatch(LuckyPillarArena a, List<Player> online) {
+    private boolean startMatch(LuckyPillarArena a, List<Player> online) {
+        LuckyPillarSession session = sessions.get(a.roomKey());
+        if (liveArenas.get(a.roomKey()) != a || session == null
+                || session.state() != com.hub.session.SessionState.WAITING) {
+            return false;
+        }
         if (!a.isReady()) {
             plugin.getLogger().warning("无法开局：" + a.getName() + " 缺 center / lobby 或世界未加载。");
             return false;
@@ -730,15 +642,7 @@ public class LuckyPillarManager {
         int delaySeconds = Math.max(0, plugin.getConfig().getInt("shrink-delay-seconds", 15));
         double targetRadius = plugin.getConfig().getDouble("shrink-target-radius", 2);
         a.setState(LuckyPillarArena.State.RUNNING);
-        // I5：场地进入 RUNNING 时**把会话也推进到 RUNNING**。
-        // 以前没人调 session.start() → 会话永远停在 WAITING，end() 会跳过 ENDING 阶段，
-        // doctor 里也一直显示 [WAITING]（2026-11-05 审计发现，7 个游戏都有这个问题）。
-        {
-            var sess = sessions.get(a.roomKey());
-            if (sess != null && sess.state() == com.hub.session.SessionState.WAITING) {
-                sess.start();
-            }
-        }
+        session.start();
 
         // 传送：一人一根柱顶（柱数 = 开局人数，不多不少）
         List<Location> tops = a.getPillarTops();
@@ -778,7 +682,7 @@ public class LuckyPillarManager {
         // 柱顶就位后才开始倒计时：倒计时期间锁视角看圆心，倒计时结束才真正开跑（出物品/缩圈/天灾）
         startLookLock(a, gen);
         List<UUID> ids = online.stream().map(Player::getUniqueId).toList();
-        if (!startCountdown().begin(a.getName(), ids,
+        if (!startCountdown().begin(a.roomKey(), ids,
                 () -> beginRound(a, gen, delaySeconds, totalSeconds, targetRadius))) {
             beginRound(a, gen, delaySeconds, totalSeconds, targetRadius);
         }
@@ -822,7 +726,7 @@ public class LuckyPillarManager {
     }
 
     private void cancelLook(LuckyPillarArena a) {
-        MatchTasks t = tasks.get(a.getName());
+        MatchTasks t = tasks.get(a.roomKey());
         if (t != null) {
             cancelLook(t);
         }
@@ -872,34 +776,13 @@ public class LuckyPillarManager {
 
     /** OP 强制停止（不结算冠军）。 */
     public boolean stop(Player op, String arenaName) {
-        LuckyPillarArena a = arenas.get(arenaName);
+        LuckyPillarArena a = liveArenaInRoom(op, arenaName);
         if (a == null) {
-            msg(op, "&c场不存在。");
+            msg(op, "&c请指定唯一的运行中场地。");
             return false;
-        }
-        if (a.getState() == LuckyPillarArena.State.WAITING) {
-            msg(op, "&c该场没有正在进行的对局。");
-            return false;
-        }
-        MatchTasks t = tasksFor(a);
-        stopLootBar(a);
-        a.setPendingDisasterCreeper(null);
-        a.setDisasterCountdownLeft(0);
-        t.cancelAll();
-        if (startCountdown != null) {
-            startCountdown.cancel(a.getName());
         }
         broadcast(a, "&c本局已被管理员终止。");
-        restoreBorder(a);
-        restoreDifficulty(a);
-        finish(a, a.getMatch());
-        // finish() 里会起分批清场；管理员停止要立刻清完，先把那个任务撤掉
-        if (t.clear != null) {
-            t.clear.cancel();
-            t.clear = null;
-        }
-        a.clearAllNow();
-        a.setClean(true);
+        sessions.get(a.roomKey()).end(EndReason.ADMIN_STOP);
         plugin.getLogger().info("管理员 " + (op == null ? "控制台" : op.getName())
                 + " 终止了 " + a.getName() + " 的对局。");
         return true;
@@ -972,7 +855,7 @@ public class LuckyPillarManager {
         if (!guarded(a, gen)) {
             return; // endMatch / finish 会负责取消任务并隐藏
         }
-        MatchTasks t = tasks.get(a.getName());
+        MatchTasks t = tasks.get(a.roomKey());
         if (t == null || t.lootBar == null) {
             return;
         }
@@ -1006,7 +889,7 @@ public class LuckyPillarManager {
 
     /** 把 Boss 条显示给存活玩家（已淘汰的旁观者隐藏）。 */
     private void showLootBar(LuckyPillarArena a) {
-        MatchTasks t = tasks.get(a.getName());
+        MatchTasks t = tasks.get(a.roomKey());
         if (t == null || t.lootBar == null) {
             return;
         }
@@ -1025,7 +908,7 @@ public class LuckyPillarManager {
     }
 
     private void hideLootBar(LuckyPillarArena a, Player p) {
-        MatchTasks t = tasks.get(a.getName());
+        MatchTasks t = tasks.get(a.roomKey());
         if (t != null && t.lootBar != null && p != null) {
             p.hideBossBar(t.lootBar);
         }
@@ -1033,7 +916,7 @@ public class LuckyPillarManager {
 
     /** 停掉并隐藏本场的 Boss 条（结算 / 停止 / 关服）。 */
     private void stopLootBar(LuckyPillarArena a) {
-        MatchTasks t = tasks.get(a.getName());
+        MatchTasks t = tasks.get(a.roomKey());
         if (t == null) {
             return;
         }
@@ -1197,7 +1080,7 @@ public class LuckyPillarManager {
         for (UUID id : online) {
             lines.add(new LiveSidebar.Line("§e" + nameOf(id), 0));
         }
-        liveSidebar.update("luckypillar:" + a.getName(), "&6&l幸运之柱 · 存活", online, lines);
+        liveSidebar.update("luckypillar:" + a.roomKey(), "&6&l幸运之柱 · 存活", online, lines);
     }
 
     /**
@@ -1487,21 +1370,21 @@ public class LuckyPillarManager {
         }
         // 没血之后立刻变旁观：RUNNING 和 ENDING（结算展示期）都一样 —— 下一 tick 走服务端重生
         // （不用 setHealth，避开 README §「重生键变黑」那个坑），PlayerRespawnEvent 里落到旁观点 + SPECTATOR。
-        // **最后一个死的人也是旁观**（他这一死会立刻结算进 ENDING），8 秒展示期到点由 finish() 统一回主城，
+        // **最后一个死的人也是旁观**（他这一死会立刻结算进 ENDING），8 秒展示期到点由 doEndMatch 统一回主城，
         // 不会像以前那样被单独提前踢回主城。
-        scheduleSpectate(p);
+        scheduleSpectate(p, a);
     }
 
     /** 下一 tick 让死者重生成旁观：跳过死亡界面，位置/模式在 PlayerRespawnEvent 里给。 */
-    private void scheduleSpectate(Player p) {
+    private void scheduleSpectate(Player p, LuckyPillarArena arena) {
         Bukkit.getScheduler().runTask(plugin, () -> {
-            if (!p.isOnline()) {
+            if (!p.isOnline() || activeArenaOf(p.getUniqueId()) != arena) {
                 return;
             }
             if (p.getHealth() <= 0.0) {
                 p.spigot().respawn();
             }
-            if (p.isOnline() && p.getHealth() > 0.0) {
+            if (p.isOnline() && p.getHealth() > 0.0 && activeArenaOf(p.getUniqueId()) == arena) {
                 p.setGameMode(GameMode.SPECTATOR);
             }
         });
@@ -1527,7 +1410,7 @@ public class LuckyPillarManager {
             event.setRespawnLocation(spec);
         }
         Bukkit.getScheduler().runTask(plugin, () -> {
-            if (p.isOnline()) {
+            if (p.isOnline() && activeArenaOf(p.getUniqueId()) == a) {
                 p.setGameMode(GameMode.SPECTATOR);
             }
         });
@@ -1546,7 +1429,7 @@ public class LuckyPillarManager {
         // **不要在这里 HubAPI.clearGame**：清掉游戏状态后 HubCore 会认为他"已在大厅"，
         // 他死的下一 tick 再走 PlayerRespawnEvent 时 HubCore 直接 teleportToLobby →
         // 人被拉回主城（旁观就没了）。淘汰的人继续挂在游戏里（tab 仍显示在场），
-        // 由 finish()/leave()/掉线 统一 clearGame。
+        // 由 doEndMatch()/leave()/掉线 统一 clearGame。
         if (message != null) {
             broadcast(a, message);
         }
@@ -1566,37 +1449,14 @@ public class LuckyPillarManager {
         }
     }
 
-    /** 结算：广播冠/亚/季军 → 冠军 +1 → 结算展示 8 秒（场地保留）→ 回主城 → 清场。 */
-    /** 收场入口（I4）：先让会话 end()，再由 onEnd 回到 doEndMatch。 */
+    // 保留结算展示期。房间由 session.end 同步销毁，不能在 onEnd 后再起读写房间的任务。
     private void endMatch(LuckyPillarArena a, UUID winner, boolean draw) {
-        pendingWinner = winner;
-        pendingHasWinner = winner != null;
-        pendingDraw = draw;
-        LuckyPillarSession sess = sessionOf(a);
-        if (sess == null || sess.state().isFinal()) {
-            doEndMatch(a.getName());
+        if (a.getState() != LuckyPillarArena.State.RUNNING || liveArenas.get(a.roomKey()) != a) {
             return;
         }
-        sess.end(EndReason.ROUND_END);
-    }
-
-    /** 真正的收场逻辑（由 session.onEnd 回调）。结算参数透传，玩家看到的结果不变。 */
-    void doEndMatch(String arenaName) {
-        LuckyPillarArena a = arenas.get(arenaName);
-        if (a == null) {
-            return;
-        }
-        UUID winner = pendingHasWinner ? pendingWinner : null;
-        boolean draw = pendingDraw;
-        pendingWinner = null;
-        pendingHasWinner = false;
-        pendingDraw = false;
-        if (a.getState() != LuckyPillarArena.State.RUNNING) {
-            return;
-        }
-        liveSidebar.hide("luckypillar:" + a.getName());
+        LuckyPillarSession session = sessions.get(a.roomKey());
+        liveSidebar.hide("luckypillar:" + a.roomKey());
         stopLootBar(a);
-        long gen = a.getMatch();
         a.setState(LuckyPillarArena.State.ENDING);
         a.removeBoss();
         a.setPendingDisasterCreeper(null);
@@ -1622,16 +1482,71 @@ public class LuckyPillarManager {
                 thirds.add(order.get(order.size() - 2));
             }
             Top3.broadcast(msg -> broadcast(a, msg), this::nameOf, firsts, seconds, thirds);
-            Top3.award(data, firsts, seconds, thirds);
-            saveData();
+            t.podium = new Podium(firsts, seconds, thirds);
         }
         broadcast(a, "&6===============================");
         titleToAll(onlinePlayers(a), draw ? "&c平局" : "&6&l冠军 &e" + nameOf(winner), "", 3);
 
-        // 结算展示这 8 秒里场地保持原样（柱子/圈还在，冠军能在原地看到结果），
-        // 清场推迟到 finish() 里"全体已回主城"之后再开始。
-        t.settle = Bukkit.getScheduler().runTaskLater(plugin, () -> finish(a, gen), SETTLE_SECONDS * 20L);
+        session.showResult(plugin, SETTLE_SECONDS * 20L);
         reportArena(a);
+    }
+
+    private record Podium(List<UUID> firsts, List<UUID> seconds, List<UUID> thirds) {}
+
+    /** 唯一收场出口。先撤任务与索引，再送人回城，避免传送回调递归处理旧房间。 */
+    void doEndMatch(LuckyPillarArena a, EndReason reason) {
+        String key = a.roomKey();
+        LuckyPillarSession session = sessions.remove(key);
+        liveArenas.remove(key);
+        WaitCountdown wait = waits.remove(key);
+        if (startCountdown != null) {
+            startCountdown.cancel(key);
+        }
+        liveSidebar.hide("luckypillar:" + key);
+        stopLootBar(a);
+        MatchTasks t = tasks.remove(key);
+        if (t != null) {
+            t.cancelAll();
+        }
+        List<UUID> members = new ArrayList<>(a.getPlayers());
+        members.addAll(a.getEliminated());
+        a.getPlayers().clear();
+        a.getEliminated().clear();
+        if (wait != null) {
+            wait.update(); // 空队列会同时撤销准备道具归属。
+            wait.cancel();
+        }
+        boolean built = a.getState() != LuckyPillarArena.State.WAITING;
+        a.setState(LuckyPillarArena.State.WAITING);
+        if (built) {
+            a.removeBoss();
+            restoreBorder(a);
+            restoreDifficulty(a);
+        }
+        for (UUID id : members) {
+            if (!playerKey.remove(id, key)) {
+                continue;
+            }
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && p.isOnline()) {
+                sendHome(p);
+            } else {
+                HubAPI.clearGame(id);
+            }
+        }
+        // 实例世界交给 D25 整体销毁。只有独立配置的常驻场地需要原地清理。
+        if (built && session.roomId() == null && !a.isClean()) {
+            a.clearAllNow();
+        }
+        if (reason.recordsScore() && t != null && t.podium != null) {
+            Top3.award(data, t.podium.firsts(), t.podium.seconds(), t.podium.thirds());
+            saveData();
+        }
+        if (session.roomId() != null) {
+            HubAPI.removeArena(GAME, key);
+        } else {
+            reportArena(a);
+        }
     }
 
     /**
@@ -1658,66 +1573,13 @@ public class LuckyPillarManager {
     }
 
     /** 结算展示结束：全体回主城，之后才开始清场（先送人、再拆场地）。 */
-    private void finish(LuckyPillarArena a, long gen) {
-        if (a.getMatch() != gen) {
-            return;
-        }
-        liveSidebar.hide("luckypillar:" + a.getName());
-        stopLootBar(a);
-        a.setPendingDisasterCreeper(null);
-        a.setDisasterCountdownLeft(0);
-        List<UUID> all = new ArrayList<>(a.getPlayers());
-        all.addAll(a.getEliminated());
-        for (UUID id : all) {
-            Player p = Bukkit.getPlayer(id);
-            if (p != null && p.isOnline()) {
-                sendHome(p);
-            } else {
-                HubAPI.clearGame(id);
-            }
-            playerArena.remove(id);
-        }
-        a.getPlayers().clear();
-        a.getEliminated().clear();
-        a.getElimOrder().clear();
-        a.getOutSince().clear();
-        a.setState(LuckyPillarArena.State.WAITING);
-        MatchTasks t = tasksFor(a);
-        if (t.settle != null) {
-            t.settle = null;
-        }
-        // 顺序要求：先把所有人送回主城，再拆场地方块（见 endMatch 的注释）
-        startClear(a);
-        reportArena(a);
-        wait(a).update();
-    }
-
-    /** 分批清场（局末 / /lp stop；不卡服）。 */
-    private void startClear(LuckyPillarArena a) {
-        MatchTasks t = tasksFor(a);
-        if (t.clear != null) {
-            t.clear.cancel();
-        }
-        a.beginClear();
-        t.clear = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            if (a.clearStep(CLEAR_BUDGET_PER_TICK)) {
-                a.setClean(true);
-                if (t.clear != null) {
-                    t.clear.cancel();
-                    t.clear = null;
-                }
-                plugin.getLogger().info("场地 " + a.getName() + " 已清空（清掉 " + a.getClearBlocksChanged() + " 个方块）。");
-            }
-        }, 1L, 1L);
-    }
-
     /** 兜底淘汰：每 10 tick 检查有对局的世界，掉到 柱底-3 以下即淘汰（设计稿 §6）。 */
     private void startVoidTask() {
         if (voidTask != null) {
             return;
         }
         voidTask = Bukkit.getScheduler().runTaskTimer(plugin, () -> {
-            for (LuckyPillarArena a : arenas.values()) {
+            for (LuckyPillarArena a : List.copyOf(liveArenas.values())) {
                 if (a.getState() != LuckyPillarArena.State.RUNNING) {
                     continue;
                 }
@@ -1807,7 +1669,7 @@ public class LuckyPillarManager {
             return 0;
         }
         int removed = 0;
-        for (UUID id : new ArrayList<>(playerArena.keySet())) {
+        for (UUID id : new ArrayList<>(playerKey.keySet())) {
             Player p = Bukkit.getPlayer(id);
             if (p == null || !p.isOnline()) {
                 continue;
@@ -1949,21 +1811,12 @@ public class LuckyPillarManager {
 
     // ---------- 等待倒计时 ----------
 
-    public int waitingCountOf(String arenaName) {
-        LuckyPillarArena a = arenas.get(arenaName);
-        return a == null ? 0 : a.getPlayers().size();
-    }
-
-    public int minPlayersOf(String arenaName) {
-        return plugin.getConfig().getInt("min-players", 2);
-    }
-
     public boolean isHostOf(Player p, String arenaName) {
         if (!"host".equalsIgnoreCase(plugin.getConfig().getString("flow", "upstream"))) {
             return false;
         }
-        LuckyPillarArena a = arenas.get(arenaName);
-        if (a == null || p == null) {
+        LuckyPillarArena a = liveArenaInRoom(p, arenaName);
+        if (a == null || p == null || activeArenaOf(p.getUniqueId()) != a) {
             return false;
         }
         UUID host = wait(a).currentHost();
@@ -1971,7 +1824,7 @@ public class LuckyPillarManager {
     }
 
     private WaitCountdown wait(LuckyPillarArena a) {
-        return waits.computeIfAbsent(a.getName(), n -> new WaitCountdown(plugin, new WaitCountdown.Host() {
+        return waits.computeIfAbsent(a.roomKey(), n -> new WaitCountdown(plugin, new WaitCountdown.Host() {
             @Override
             public Collection<UUID> waitingPlayers() {
                 return a.getPlayers();
@@ -2055,19 +1908,11 @@ public class LuckyPillarManager {
 
                 String hname = hp == null ? host.toString() : hp.getName();
 
-                a.getPlayers().remove(host);
-
-                playerArena.remove(host);
-
-                LuckyPillarSession s2 = sessionOf(a);
-
-                if (s2 != null && hp != null && !s2.state().isFinal()) {
-
-                    s2.leave(hp);
-
+                if (hp == null || activeArenaOf(host) != a) {
+                    return;
                 }
-
-                if (hp != null && hp.isOnline()) {
+                removePlayer(hp, false);
+                if (hp.isOnline()) {
 
                     msg(hp, "&c倒计时结束还没开始，你被移出本局（主持人超时）。");
 
@@ -2081,7 +1926,6 @@ public class LuckyPillarManager {
 
                 broadcast(a, "&e主持人 &f" + hname + " &e超时未开始，已移出本局。");
 
-                LuckyPillarManager.this.wait(a).update();
 
             }
 
@@ -2098,7 +1942,7 @@ public class LuckyPillarManager {
     }
 
     private void cancelWait(LuckyPillarArena a) {
-        WaitCountdown w = waits.get(a.getName());
+        WaitCountdown w = waits.get(a.roomKey());
         if (w != null) {
             w.cancel();
         }
@@ -2276,7 +2120,7 @@ public class LuckyPillarManager {
         try {
             PlayerStats.save("luckypillar", data);
         } catch (java.io.IOException ex) {
-            plugin.getLogger().warning("保存战绩失败：" + ex.getMessage());
+            com.hub.diagnostics.Failures.recordAndWarn("LuckyPillar.保存战绩", ex);
         }
     }
 
@@ -2369,7 +2213,7 @@ public class LuckyPillarManager {
     }
 
     private MatchTasks tasksFor(LuckyPillarArena a) {
-        return tasks.computeIfAbsent(a.getName(), n -> new MatchTasks());
+        return tasks.computeIfAbsent(a.roomKey(), n -> new MatchTasks());
     }
 
     private List<Player> onlinePlayers(LuckyPillarArena a) {
@@ -2428,7 +2272,11 @@ public class LuckyPillarManager {
     }
 
     private void msg(Player p, String message) {
-        Chat.sendTitled(p, message);
+        if (p == null) {
+            Chat.send(Bukkit.getConsoleSender(), message);
+        } else {
+            Chat.sendTitled(p, message);
+        }
     }
 
     private void titleToAll(List<Player> players, String title, String subtitle, int seconds) {
@@ -2455,8 +2303,7 @@ public class LuckyPillarManager {
         BukkitTask second;
         BukkitTask disaster;
         BukkitTask finalTimer;
-        BukkitTask settle;
-        BukkitTask clear;
+        Podium podium;
         BukkitTask look;
         /** 天灾倒计时的每秒提示 / 到点开打。 */
         BukkitTask disasterWarn;
@@ -2468,7 +2315,7 @@ public class LuckyPillarManager {
         BossBar lootBar;
         String lootBarTitle;
 
-        /** 只取消"对局玩法"任务，保留结算与清场任务。 */
+        /** 只取消游戏中的任务，结算由会话接管。 */
         void cancelGameplay() {
             for (BukkitTask t : new BukkitTask[]{loot, second, disaster, finalTimer,
                     disasterWarn, disasterFire, bossBar}) {
@@ -2494,14 +2341,6 @@ public class LuckyPillarManager {
 
         void cancelAll() {
             cancelGameplay();
-            if (settle != null) {
-                settle.cancel();
-                settle = null;
-            }
-            if (clear != null) {
-                clear.cancel();
-                clear = null;
-            }
             if (look != null) {
                 look.cancel();
                 look = null;
@@ -2509,47 +2348,22 @@ public class LuckyPillarManager {
         }
     }
 
-    /**
-     * 取某个场地的会话：**先按房间键、再退回场地名**。
-     *
-     * <p>为什么需要：D22 之后会话键是**房间 id**，但不少地方仍写 `sessions.get(a.getName())` ——
-     * 于是拿到 null，`session.start()` / `end()` / `leave()` 全被静默跳过（实测：BuildRun 的会话
-     * 永远停在 WAITING，doctor 里看不到 RUNNING）。这里两种键都试，迁移期最稳。
-     */
-    private LuckyPillarSession sessionOf(LuckyPillarArena a) {
-        if (a == null) {
-            return null;
+    /** 先认框架的房间上下文或玩家本人，只有候选唯一时才允许按地图名查找。 */
+    private LuckyPillarArena liveArenaInRoom(Player player, String arenaName) {
+        String key = com.hub.room.RoomContext.currentRoomId();
+        if (key == null && player != null) {
+            key = keyOf(player.getUniqueId());
         }
-        LuckyPillarSession s = sessions.get(a.roomKey());
-        return s != null ? s : sessions.get(a.getName());
-    }
-
-    /** 场地对应的会话键（房间键优先，没有就退回场地名）。 */
-    private String sessionKeyOf(LuckyPillarArena a) {
-        return a == null ? null : a.roomKey();
-    }
-    /** 房间上下文优先 → 等待中且有人 → 按场地名 → 任意一份。 */
-    private LuckyPillarArena liveArenaInRoom(String arenaName) {
-        String ctx = com.hub.room.RoomContext.currentRoomId();
-        if (ctx != null) {
-            LuckyPillarArena live = liveArenas.get(ctx);
-            if (live != null) {
-                return live;
-            }
-        }
+        LuckyPillarArena result = null;
         for (LuckyPillarArena live : liveArenas.values()) {
-            if (!live.getPlayers().isEmpty()) {
-                return live;
-            }
-        }
-        if (arenaName != null) {
-            for (LuckyPillarArena live : liveArenas.values()) {
-                if (arenaName.equals(live.getName())) {
-                    return live;
+            if ((key == null || key.equals(live.roomKey()))
+                    && (arenaName == null || arenaName.equals(live.getName()) || arenaName.equals(live.roomKey()))) {
+                if (result != null) {
+                    return null;
                 }
+                result = live;
             }
         }
-        return liveArenas.isEmpty() ? arenas.get(arenaName) : liveArenas.values().iterator().next();
+        return result;
     }
-
 }

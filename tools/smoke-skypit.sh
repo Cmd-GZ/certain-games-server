@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 在全新的平坦测试世界复现天坑死亡、重生、退服和跨游戏加入。源服只提供 Paper 运行时。
+# 在全新的平坦测试世界复现天坑榜单、死亡、重生、退服和跨游戏加入。源服只提供 Paper 运行时。
 # 先跑 tools/build.sh --deploy，再运行 tools/smoke-skypit.sh <含 server.jar 的目录>。
 set -euo pipefail
 umask 077
@@ -64,6 +64,8 @@ EOF
 cat > "$SERVER/plugins/SkyPit/config.yml" <<'EOF'
 region: {world: world, x1: 3, y1: 56, z1: -4, x2: 10, y2: 60, z2: 4}
 entry: {world: world, x: -2.5, y: 57, z: 0.5}
+leaderboards:
+  - {world: world, x: 2048.5, y: 58, z: 0.5}
 kit:
   slots:
     '0': {==: org.bukkit.inventory.ItemStack, DataVersion: 4903, id: minecraft:stone_sword, count: 1, schema_version: 1}
@@ -86,9 +88,18 @@ declare -a commands=(
     [18]='execute positioned -2.5 57 0.5 if entity @a[name=PitAlpha,distance=..0.1] if items entity PitBeta hotbar.0 minecraft:stone_sword if items entity PitAlpha armor.head minecraft:iron_helmet if items entity PitAlpha weapon.offhand minecraft:torch unless items entity PitAlpha hotbar.0 minecraft:stone_sword run say PIT_AT_ENTRY'
     [19]='data get entity PitAlpha Inventory'
     [20]='hub doctor'
+    # 榜单远离出生区、天坑和跑道。B 退场后走访，不能靠坑内事件或手动刷新生成。
+    [21]='execute unless loaded 2048 58 0 run say PIT_BOARD_COLD'
+    [22]='minecraft:scoreboard objectives add pit_board dummy'
+    [23]='minecraft:tp PitBeta 2048.5 57 2.5'
     [24]='hub doctor'
     [28]='hub doctor'
+    [29]='execute positioned 2048.5 58 0.5 if entity @e[type=minecraft:text_display,distance=..0.1] run say PIT_BOARD_VISIBLE'
+    # 同时检查删除和恢复的数量，避免未真正删除或重复生成时误报通过。
+    [30]='execute positioned 2048.5 58 0.5 store result score removed pit_board run minecraft:kill @e[type=minecraft:text_display,distance=..0.1]'
     [32]='hub doctor'
+    [34]='execute positioned 2048.5 58 0.5 store result score restored pit_board if entity @e[type=minecraft:text_display,distance=..0.1]'
+    [35]='execute if score removed pit_board matches 1 if score restored pit_board matches 1 run say PIT_BOARD_RESTORED'
     [37]='execute if items entity PitAlpha hotbar.0 minecraft:stone_sword run say PIT_REJOINED'
     [38]='minecraft:kill PitAlpha'
     [39]='data get entity PitAlpha Health'
@@ -103,6 +114,7 @@ rc=0
 bash "$ROOT/tools/smoke.sh" --server "$SERVER" --commands "$SERVER/commands.txt" \
     --fake-player PitAlpha,PitBeta --fake-delay 0 --fake-stay 40 --fake-commands "$alpha;;$beta" \
     --expect PIT_EQUIPPED --expect PIT_NO_DROPS --expect PIT_AT_ENTRY --expect PIT_REJOINED --expect PIT_BACK_IN_LOBBY \
+    --expect PIT_BOARD_COLD --expect PIT_BOARD_VISIBLE --expect PIT_BOARD_RESTORED \
     --expect 'cloudwalk/跑道-1 \[RUNNING\] 1 人' || rc=$?
 
 # 即使外部查询失败也给出单独的玩法断言，保留通用冒烟的失败状态。

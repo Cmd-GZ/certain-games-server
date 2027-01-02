@@ -104,7 +104,6 @@ public class SkyPitManager {
     // ---------- 加载 / 保存 ----------
 
     public void load() {
-        Bukkit.getScheduler().runTaskTimer(plugin, this::updateLiveBoard, 40L, 40L);
         FileConfiguration cfg = plugin.getConfig();
         ConfigurationSection r = cfg.getConfigurationSection("region");
         if (r != null) {
@@ -126,7 +125,8 @@ public class SkyPitManager {
         data = PlayerStats.load("skypit", new File(plugin.getDataFolder(), "data.yml"));
 
         publishRegion(); // 声明地盘（I2）—— 必须在读完全部配置之后
-        leaderboards.clear(); // 重载时先清空，否则同一坐标会重复生成浮空文字实体
+        removeDisplays();
+        leaderboards.clear();
         for (Map<?, ?> raw : cfg.getMapList("leaderboards")) {
             Location loc = readLocMap(raw);
             if (loc == null) {
@@ -137,14 +137,12 @@ public class SkyPitManager {
             if (idStr != null && !idStr.isEmpty()) {
                 try {
                     id = UUID.fromString(idStr);
-                } catch (IllegalArgumentException ignored) {
+                } catch (IllegalArgumentException ex) {
+                    com.hub.diagnostics.Failures.recordAndWarn("SkyPit.排行榜实体 UUID", ex);
                 }
             }
             leaderboards.add(new LeaderBoard(loc, id));
         }
-
-        // 延迟刷新排行榜（等世界与区块就绪）
-        Bukkit.getScheduler().runTaskLater(plugin, this::refreshLeaderboards, 40L);
 
         plugin.getLogger().info("天坑插件已加载：区域" + (hasRegion() ? "已配置" : "未配置")
                 + "，装备" + (kit.isEmpty() ? "未配置" : "已配置")
@@ -152,6 +150,7 @@ public class SkyPitManager {
     }
 
     public void onDisable() {
+        removeDisplays();
         for (UUID id : new ArrayList<>(pitStates.keySet())) {
             Player p = Bukkit.getPlayer(id);
             if (p != null && p.isOnline()) {
@@ -194,7 +193,10 @@ public class SkyPitManager {
             m.put("z", b.loc.getZ());
             m.put("yaw", (double) b.loc.getYaw());
             m.put("pitch", (double) b.loc.getPitch());
-            m.put("entity", b.entityId == null ? "" : b.entityId.toString());
+            // 旧区块尚未加载时保留旧实体的引用。临时文字的 UUID 不写入配置。
+            if (b.legacyId != null) {
+                m.put("entity", b.legacyId.toString());
+            }
             lb.add(m);
         }
         cfg.set("leaderboards", lb);
@@ -749,23 +751,27 @@ public class SkyPitManager {
 
     // ---------- 浮空文字排行榜 ----------
 
-    /** 单个排行榜：位置 + 当前实体 UUID。 */
+    /** 位置是持久配置。旧服可能另外保存过实体，需要等所在区块加载才能接管。 */
     private static class LeaderBoard {
         final Location loc;
-        UUID entityId;
+        UUID legacyId;
+        UUID displayId;
+        boolean needsRefresh = true;
 
-        LeaderBoard(Location loc, UUID entityId) {
+        LeaderBoard(Location loc, UUID legacyId) {
             this.loc = loc;
-            this.entityId = entityId;
+            this.legacyId = legacyId;
+        }
+
+        UUID currentId() {
+            return displayId != null ? displayId : legacyId;
         }
     }
 
     /** OP 在脚下生成浮空文字排行榜。 */
     public void placeLeaderboard(Player op) {
         Location loc = op.getLocation().clone();
-        LeaderBoard lb = new LeaderBoard(loc, null);
-        leaderboards.add(lb);
-        lb.entityId = spawnDisplay(loc);
+        leaderboards.add(new LeaderBoard(loc, null));
         saveAll();
         refreshLeaderboards();
         Chat.send(op, "&a已在 &f" + shortLoc(loc) + "&a 放置天坑击杀榜（前十名浮空文字），当前共 "
@@ -774,57 +780,68 @@ public class SkyPitManager {
 
     /** 移除全部浮空排行榜。 */
     public void removeLeaderboards(Player op) {
-        for (LeaderBoard lb : leaderboards) {
-            Entity e = lb.entityId == null ? null : plugin.getServer().getEntity(lb.entityId);
-            if (e != null) {
-                e.remove();
-            }
-        }
+        removeDisplays();
         leaderboards.clear();
         saveAll();
         Chat.send(op, "&a已移除全部天坑击杀榜浮空文字。");
     }
 
-    /** 刷新所有排行榜文字（区块未加载则跳过，防止生成重复实体）。 */
-    public void refreshLeaderboards() {
-        boolean changed = false;
+    private void removeDisplays() {
         for (LeaderBoard lb : leaderboards) {
-            if (!lb.loc.isChunkLoaded()) {
-                continue;
+            UUID id = lb.currentId();
+            if (id != null && Bukkit.getEntity(id) instanceof TextDisplay display) {
+                display.remove();
             }
-            Entity e = lb.entityId == null ? null : plugin.getServer().getEntity(lb.entityId);
-            if (e == null) {
-                lb.entityId = spawnDisplay(lb.loc);
-                changed = true;
-            } else if (e instanceof TextDisplay td) {
-                // 已有实体也要重设背景，否则改了背景色刷新不生效
-                applyLeaderboardStyle(td);
-            }
-        }
-        if (changed) {
-            saveAll();
         }
     }
 
-    /** 排行榜所在区块加载时刷新（重启后实体文字可能为旧内容）。 */
-    public void refreshLeaderboardsInChunk(int cx, int cz) {
+    // 浮空榜通常在战斗区外。无人入坑时没有 SkyPitSession，也收不到区域的区块事件。
+    void tickBoards() {
+        updateLiveBoard();
+        syncLeaderboards();
+    }
+
+    public void refreshLeaderboards() {
+        // 记分时区块可能正在卸载。短时间内折返会复用旧实体，待其就绪再补刷。
         for (LeaderBoard lb : leaderboards) {
-            if ((lb.loc.getBlockX() >> 4) == cx && (lb.loc.getBlockZ() >> 4) == cz) {
-                refreshLeaderboards();
-                return;
+            lb.needsRefresh = true;
+        }
+        syncLeaderboards();
+    }
+
+    private void syncLeaderboards() {
+        for (LeaderBoard lb : leaderboards) {
+            if (!lb.loc.isWorldLoaded() || !lb.loc.isChunkLoaded()) {
+                continue;
             }
+            World world = lb.loc.getWorld();
+            int cx = lb.loc.getBlockX() >> 4;
+            int cz = lb.loc.getBlockZ() >> 4;
+            // 地形和实体可能分批就绪。不能因旧实体尚不可查而重复生成，也不主动加载区块。
+            if (!world.getChunkAt(cx, cz, false).isEntitiesLoaded()) {
+                continue;
+            }
+            UUID id = lb.currentId();
+            Entity found = id == null ? null : world.getEntity(id);
+            if (found instanceof TextDisplay display && display.isValid()) {
+                if (lb.legacyId != null) {
+                    display.setPersistent(false);
+                    lb.displayId = id;
+                    lb.legacyId = null;
+                }
+                if (lb.needsRefresh) {
+                    applyLeaderboardStyle(display);
+                }
+            } else {
+                lb.displayId = spawnDisplay(lb.loc);
+                lb.legacyId = null;
+            }
+            lb.needsRefresh = false;
         }
     }
 
     private UUID spawnDisplay(Location loc) {
-        World w = loc.getWorld();
-        if (w == null) {
-            return null;
-        }
-        if (!loc.isChunkLoaded()) {
-            loc.getChunk().load();
-        }
-        TextDisplay td = w.spawn(loc, TextDisplay.class);
+        TextDisplay td = loc.getWorld().spawn(loc, TextDisplay.class);
         applyLeaderboardStyle(td);
         td.setBillboard(Display.Billboard.CENTER);
         td.setSeeThrough(true);
@@ -832,7 +849,7 @@ public class SkyPitManager {
         td.setAlignment(TextDisplay.TextAlignment.CENTER);
         td.setLineWidth(600);
         td.setViewRange(80);
-        td.setPersistent(true);
+        td.setPersistent(false);
         td.setInvulnerable(true);
         td.setGravity(false);
         td.setTransformation(new Transformation(new Vector3f(), new Quaternionf(),

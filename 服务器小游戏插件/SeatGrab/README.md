@@ -1,6 +1,6 @@
 # SeatGrab（抢位占座）
 
-> 房间化派对子游戏（`v1.2.0`，key `seatgrab`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
+> 房间化派对子游戏（`v1.2.1`，key `seatgrab`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
 
 ## 玩法规则
 

@@ -1,6 +1,14 @@
 name: MiniGameCombat
-version: '0.1.0'
+version: '0.1.1'
 main: com.minigamecombat.MiniGameCombatPlugin
 api-version: '1.21'
 description: 按小游戏框架中的对局规则应用战斗机制
 depend: [MiniGameLib]
+commands:
+  combatdebug:
+    description: 限时观察同一旧版对局内两名玩家的双向近战
+    usage: /combatdebug <玩家甲> <玩家乙> [秒数 1-60] 或 /combatdebug stop
+    permission: minigamecombat.debug
+permissions:
+  minigamecombat.debug:
+    default: op

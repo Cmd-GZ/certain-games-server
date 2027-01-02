@@ -6,7 +6,7 @@
 
     <groupId>com.tntbattle</groupId>
     <artifactId>tnt-battle</artifactId>
-    <version>1.20.2</version>
+    <version>1.20.3</version>
     <packaging>jar</packaging>
 
     <name>TNTBattle</name>

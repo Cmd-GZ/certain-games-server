@@ -17,6 +17,7 @@ public final class SnakePartyPlugin extends JavaPlugin {
         saveDefaultConfig();
         rooms = new SnakePartyRooms(this);
         manager = rooms.defaultManager();
+        manager.restoreBorderBackupOnLoad();
         manager.load();
         manager.publishRegions();   // 声明地盘（I2）
 

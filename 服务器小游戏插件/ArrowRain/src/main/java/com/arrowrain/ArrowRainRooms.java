@@ -68,7 +68,14 @@ public final class ArrowRainRooms {
         }
         ArrowRainManager created = new ArrowRainManager(plugin, key);
         RoomManager.Room room = RoomManager.room(key);
-        World roomWorld = room == null ? null : room.world;
+        // 派对的第一个世界通常是等待大厅，冰面在万箭齐发自己的场地实例里。
+        World roomWorld = room == null ? null : room.arenasOf(GAME_KEY).stream()
+                .map(RoomManager.ArenaSlot::world)
+                .findFirst()
+                .orElseGet(() -> {
+                    if (room.instances().size() <= 1) return room.world;
+                    throw new IllegalStateException("万箭齐发：多世界房间 " + key + " 缺少 arrowrain 场地");
+                });
         if (roomWorld != null) {
             // 钉住房间世界：RoomBinding 是"按游戏一个槽"，两房间同时跑会互相覆盖
             created.arena().bindWorld(roomWorld);

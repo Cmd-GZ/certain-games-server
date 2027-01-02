@@ -1,6 +1,6 @@
 # ArrowRain（万箭齐发）
 
-> 房间化派对子游戏（`v1.11.0`，key `arrowrain`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
+> 房间化派对子游戏（`v1.11.2`，key `arrowrain`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
 
 ## 玩法规则
 

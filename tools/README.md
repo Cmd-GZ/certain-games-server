@@ -32,11 +32,12 @@
 | --- | --- | --- |
 | `serve.sh` | 前台人工测试服：支持 `--deploy`、`--fresh`、`--memory`、`--server DIR`；Ctrl-C 或 `echo stop > .server/.serve.fifo` 优雅关服 | `.server/.serve.fifo`；`--deploy` 覆盖 `plugins/*.jar` |
 | `smoke.sh` | 无头冒烟测试：起服 → 等待 `Done (` → 驱动假玩家与 `--commands` → 断言插件加载数、0 行 ` (ERROR\|SEVERE)]:` 及 `--expect`/`--reject` → 干净关服 | `.server/smoke.log`；`--deploy` 覆盖 `plugins/*.jar` |
-| `smoke-pvp.sh` | 在[准备好的隔离副本](<../服务器小游戏插件/docs/1.8 PvP 迁移可行性与待办.md>)上四人交叉测试传统起床、战桥和单挑的战斗规则与恢复 | 隔离服与本地测试日志 |
+| `smoke-tntbattle.sh <隔离服目录>` | 用两个非 OP 客户端验证等待及倒计时免伤、普通 TNT、正式近战和转场。只在带交付地图的回环离线副本运行 | 隔离服与客户端日志 |
+| `smoke-pvp.sh` | 在[准备好的隔离副本](<../服务器小游戏插件/docs/1.8 PvP 迁移可行性与待办.md>)上四人交叉测试传统起床、战桥和单挑的战斗规则、限时命中诊断与属性恢复 | 隔离服与本地测试日志 |
 | `smoke-knockback.sh` | 使用同样的回环隔离副本，四人复测击退镐、风弹与咸鱼。检查换房前发出的风弹仍能命中原局，并从客户端收到的速度和冷却验证效果。需要交付服的街机配置及地图 | 隔离服与本地测试日志 |
 | `server-guard.py` | 两个启动脚本共用的停服检查。运行 `python3 tools/server-guard.py <副本目录>` 可单独检查，非零退出时请查明原因再部署 | 检查模式不部署插件 |
 | `smoke-mainline.sh <隔离服目录>` | 四人同图双开记忆翻牌，验证原有牌墙复用、收场和街机 17 选 16。须使用带交付配置的回环离线副本 | 隔离服与本地测试日志 |
-| `smoke-skypit.sh <Paper 目录>` | 使用全新平坦世界复测天坑重生物品、断线回城和会话人数 | 临时副本和本地测试日志 |
+| `smoke-skypit.sh <Paper 目录>` | 在新平坦世界复测天坑榜单首次到场、删除后补建且不重复、重生物品、断线回城和跨游戏归属 | 临时副本和本地测试日志 |
 | `smoke-lab.py <试玩服目录>` | 从停服的[本机试玩服](../服务器小游戏插件/docs/上游适配计划.md)临时复制，复测末日降临同图双房、四人转场及矿工团两种模式。`--disaster`、`--solo`、`--team` 传地图键 | 临时副本和 `.server/smoke-lab*.log` |
 | `fakeclient.py` | Paper 26.2（协议 `776`）离线假玩家客户端。支持多人同步、定时命令、切槽 `@slot=N`、`@reconnect`、`@move`、`@use`、`@place`、`@break`。`@loaded` 通知服务端场景已加载，`@hit=名字` 仅向同组其他假玩家发送近战请求，`@combat` 开始记录自身速度、血量和物品冷却 | 无落盘 |
 | `verify-round.sh` | 在隔离副本 `.server/run_alt`（25561 端口）跑单游戏完整闭环：建房 → 进房 → `[RUNNING]` → 收场回收 → 0 ERROR | `.server/run_alt/` |

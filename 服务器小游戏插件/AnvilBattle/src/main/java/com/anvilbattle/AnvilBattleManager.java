@@ -380,10 +380,14 @@ public final class AnvilBattleManager {
 
     public void shutdown() {
         liveSidebar.hide(sidebarKey);
+        countdown.cancel();
+        if (startCountdown != null) {
+            startCountdown.cancel(roomKey);
+        }
         cancelTasks();
         removeAnvils();
         restoreBlocks();
-        saveAll();
+        // 建场命令已显式保存。房间世界可能早已卸载，不能从运行时坐标回写模板。
     }
 
     /** 给旧配置补上新键（不改已有值）。 */

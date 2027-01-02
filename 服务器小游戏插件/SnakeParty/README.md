@@ -1,6 +1,6 @@
 # SnakeParty（蛇行派对）
 
-> 房间化派对子游戏（`v1.12.0`，key `snakeparty`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
+> 房间化派对子游戏（`v1.12.2`，key `snakeparty`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
 
 ## 玩法规则
 

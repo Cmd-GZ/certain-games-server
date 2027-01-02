@@ -1,6 +1,6 @@
 # LuckyPillar（幸运之柱）
 
-> 房间化独立小游戏（`v1.10.0`，key `luckypillar`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
+> 房间化独立小游戏（`v1.10.1`，key `luckypillar`，接入 `GameSession` + `RoomManager`，0 `@EventHandler`）。
 
 ## 玩法规则
 

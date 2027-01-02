@@ -159,7 +159,24 @@ public class LuckyPillarCommand implements CommandExecutor, TabCompleter {
                 }
                 return true;
             }
-            case "center", "lobby", "save", "preview", "start", "stop" -> {
+            // /hub start 通过房间上下文下发，不依赖建场命令的编辑状态。
+            case "start", "stop" -> {
+                Player p = sender instanceof Player player ? player : null;
+                String arena = args.length > 1 ? args[1] : null;
+                if (sub.equals("stop")) {
+                    if (!admin) {
+                        noPerm(sender);
+                    } else {
+                        m.stop(p, arena);
+                    }
+                } else if (admin || m.isHostOf(p, arena)) {
+                    m.start(p, arena);
+                } else {
+                    Chat.send(sender, "&c只有本场主持人或管理员可以开始。");
+                }
+                return true;
+            }
+            case "center", "lobby", "save", "preview" -> {
                 if (!admin) { noPerm(sender); return true; }
                 String arenaName = args.length >= 2 ? args[1]
                         : (sender instanceof Player p ? m.editingArena(p) : null);
@@ -199,33 +216,6 @@ public class LuckyPillarCommand implements CommandExecutor, TabCompleter {
                     case "preview" -> {
                         if (!(sender instanceof Player p)) { Chat.send(sender, "&c该命令需要玩家执行。"); return true; }
                         m.preview(p, a);
-                    }
-                    case "start" -> {
-                        Player p = sender instanceof Player pl ? pl : null;
-                        // **控制台开局**（派对/脚本）：没有"编辑中的场"，交给 manager 自己找
-                        // （房间上下文 → 有人等待的那一间）。以前这里直接判"只有主持人"→ 永不开局。
-                        if (p == null) {
-                            m.start(null, args.length >= 2 ? args[1] : null);
-                            return true;
-                        }
-                        // D21：开始权在主持人手上；主持人不能突破 min-players
-                        boolean isAdmin = p.hasPermission("luckypillar.admin");
-                        if (!isAdmin) {
-                            if (p == null || !m.isHostOf(p, a.getName())) {
-                                Chat.send(sender, "&c只有本场**主持人**或管理员可以开始。");
-                                return true;
-                            }
-                            if (m.waitingCountOf(a.getName()) < m.minPlayersOf(a.getName())) {
-                                Chat.send(sender, "&c人数还没达到 &f" + m.minPlayersOf(a.getName())
-                                        + " 人&c，主持人也不能开始。");
-                                return true;
-                            }
-                        }
-                        m.start(p, a.getName());
-                    }
-                    default -> {
-                        Player p = sender instanceof Player pl ? pl : null;
-                        m.stop(p, a.getName());
                     }
                 }
                 return true;

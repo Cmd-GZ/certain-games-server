@@ -6,6 +6,7 @@ import com.hub.api.ArcadeBridge;
 import com.hub.api.GameState;
 import com.hub.api.HubAPI;
 import com.hub.data.PlayerStats;
+import com.hub.diagnostics.Failures;
 import com.hub.util.Chat;
 import com.hub.util.LiveSidebar;
 import com.hub.util.StartCountdown;
@@ -127,7 +128,7 @@ public final class SnakePartyManager {
     private Location borderOldCenter;
     private double borderOldSize;
     private int borderOldWarningDistance;
-    private int borderOldWarningTime;
+    private int borderOldWarningTicks;
     private double borderOldDamageAmount;
     private double borderOldDamageBuffer;
     /** 临时诊断：本局前几次玻璃板放置/跳过的原因，只打前几条，排"玻璃板不出现"用。 */
@@ -384,7 +385,6 @@ public final class SnakePartyManager {
     // ---------- 生命周期 ----------
 
     public void load() {
-        restoreBorderBackupOnLoad();
         ensureDefaults();
         arena.load();
         stats = PlayerStats.load("snakeparty", new File(plugin.getDataFolder(), "data.yml"));
@@ -406,7 +406,7 @@ public final class SnakePartyManager {
         cancelTasks();
         liveSidebar.hide(sidebarKey);
         restorePlates();
-        saveAll();
+        // 建场命令已显式保存。此时坐标可能仍指向已经卸载的房间世界。
     }
 
     /** 声明地盘（{@code docs/框架不变量.md} 的 I2）。 */
@@ -1178,19 +1178,22 @@ public final class SnakePartyManager {
             borderOldCenter = border.getCenter();
             borderOldSize = border.getSize();
             borderOldWarningDistance = border.getWarningDistance();
-            borderOldWarningTime = border.getWarningTime();
+            borderOldWarningTicks = border.getWarningTimeTicks();
             borderOldDamageAmount = border.getDamageAmount();
             borderOldDamageBuffer = border.getDamageBuffer();
             borderApplied = true;
+            // 实例世界会随房间销毁。不能让并发房间通过同一份磁盘备份互相改边界。
+            if (arena.boundWorld() == null) {
+                persistBorderBackup();
+            }
         }
         border.setCenter(center.getBlockX() + 0.5, center.getBlockZ() + 0.5);
         // 伤害由本局自己的"越界淘汰"处理，避免世界边界额外扣血/误伤候场玩家
         border.setDamageAmount(0.0);
         border.setDamageBuffer(0.0);
         border.setWarningDistance(2); // 贴近边界时才泛红，别整局红光
-        border.setWarningTime(0);
+        border.setWarningTimeTicks(0);
         border.setSize(borderSize(shrinkHalf), 1L);
-        persistBorderBackup();
     }
 
     private File borderBackupFile() {
@@ -1208,36 +1211,44 @@ public final class SnakePartyManager {
         yml.set("z", borderOldCenter.getZ());
         yml.set("size", borderOldSize);
         yml.set("warning-distance", borderOldWarningDistance);
-        yml.set("warning-time", borderOldWarningTime);
+        yml.set("warning-ticks", borderOldWarningTicks);
         yml.set("damage-amount", borderOldDamageAmount);
         yml.set("damage-buffer", borderOldDamageBuffer);
         try {
             yml.save(borderBackupFile());
         } catch (IOException exception) {
-            plugin.getLogger().warning("保存世界边界原值失败：" + exception.getMessage());
+            Failures.recordAndWarn("SnakeParty 保存世界边界", exception);
         }
     }
 
     /** 启动时若发现上次没正常收尾，先把世界边界还原成缩小前的值。 */
-    private void restoreBorderBackupOnLoad() {
+    void restoreBorderBackupOnLoad() {
         File file = borderBackupFile();
         if (!file.isFile()) {
             return;
         }
         YamlConfiguration yml = YamlConfiguration.loadConfiguration(file);
         World world = Bukkit.getWorld(yml.getString("world", ""));
-        if (world != null) {
+        if (world != null && !world.getName().startsWith("room_")) {
             WorldBorder worldBorder = world.getWorldBorder();
             worldBorder.setCenter(yml.getDouble("x"), yml.getDouble("z"));
             worldBorder.setSize(yml.getDouble("size", worldBorder.getSize()));
             worldBorder.setWarningDistance(yml.getInt("warning-distance", worldBorder.getWarningDistance()));
-            worldBorder.setWarningTime(yml.getInt("warning-time", worldBorder.getWarningTime()));
+            worldBorder.setWarningTimeTicks(yml.getInt("warning-ticks",
+                    20 * yml.getInt("warning-time", worldBorder.getWarningTime())));
             worldBorder.setDamageAmount(yml.getDouble("damage-amount", worldBorder.getDamageAmount()));
             worldBorder.setDamageBuffer(yml.getDouble("damage-buffer", worldBorder.getDamageBuffer()));
             plugin.getLogger().info("已还原上次未正常结束的蛇行派对世界边界（" + world.getName() + "）。");
         }
-        //noinspection ResultOfMethodCallIgnored
-        file.delete();
+        deleteBorderBackup();
+    }
+
+    private void deleteBorderBackup() {
+        try {
+            java.nio.file.Files.deleteIfExists(borderBackupFile().toPath());
+        } catch (IOException exception) {
+            Failures.recordAndWarn("SnakeParty 清理世界边界备份", exception);
+        }
     }
 
     private double borderSize(double half) {
@@ -1258,20 +1269,19 @@ public final class SnakePartyManager {
             return;
         }
         borderApplied = false;
-        if (borderOldCenter != null && borderOldCenter.getWorld() != null) {
+        if (borderOldCenter != null && borderOldCenter.isWorldLoaded()) {
             border.setCenter(borderOldCenter);
+            border.setSize(borderOldSize);
+            border.setWarningDistance(borderOldWarningDistance);
+            border.setWarningTimeTicks(borderOldWarningTicks);
+            border.setDamageAmount(borderOldDamageAmount);
+            border.setDamageBuffer(borderOldDamageBuffer);
+            if (arena.boundWorld() == null) {
+                deleteBorderBackup();
+            }
         }
-        border.setSize(borderOldSize);
-        border.setWarningDistance(borderOldWarningDistance);
-        border.setWarningTime(borderOldWarningTime);
-        border.setDamageAmount(borderOldDamageAmount);
-        border.setDamageBuffer(borderOldDamageBuffer);
         border = null;
-        File backup = borderBackupFile();
-        if (backup.isFile()) {
-            //noinspection ResultOfMethodCallIgnored
-            backup.delete();
-        }
+        borderOldCenter = null;
     }
 
     /** 每秒推进一次边界：开局 shrink.start-seconds 秒后开始，用 shrink.duration-seconds 秒线性收到最小半径。 */
@@ -1781,6 +1791,8 @@ public final class SnakePartyManager {
             borderTask.cancel();
             borderTask = null;
         }
+        // 后续小游戏会立即复用同一世界，必须在向派对报告结果、传送玩家之前恢复。
+        restoreWorldBorder();
     }
 
     private void cancelCountdownTask() {

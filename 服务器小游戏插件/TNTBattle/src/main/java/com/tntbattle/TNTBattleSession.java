@@ -206,12 +206,6 @@ final class TNTBattleSession extends GameSession {
         }
                 return;
         }
-        if (event instanceof EntityDamageByEntityEvent e) {
-        if (e.getDamager() instanceof SmallFireball fireball && manager.ownsFlame(fireball)) {
-            e.setCancelled(true);
-        }
-                return;
-        }
         if (event instanceof BlockPlaceEvent e) {
         Player player = e.getPlayer();
         if (!manager.isPlaying(player)) {
@@ -270,46 +264,6 @@ final class TNTBattleSession extends GameSession {
         }
                 return;
         }
-        if (event instanceof EntityDamageEvent e) {
-        if (!(e.getEntity() instanceof Player player)) {
-            return;
-        }
-        if (!manager.isPlaying(player)) {
-            return;
-        }
-        // 烈焰弹引爆瞬间的原版爆炸伤害：没有实体源 → Paper 归成 CUSTOM，只能靠时间窗口拦掉
-        if (manager.isDetonatingSpecial()) {
-            e.setCancelled(true);
-            logDamage(player, e);
-            return;
-        }
-        // 等待中或旁观者免伤
-        if (!manager.isRunning() || !manager.isAlive(player)) {
-            e.setCancelled(true);
-            logDamage(player, e);
-            return;
-        }
-        // 原版爆炸伤害事件不再使用；爆炸伤害由 manager.damagePlayersAround 主动结算
-        EntityDamageEvent.DamageCause cause = e.getCause();
-        if (cause == EntityDamageEvent.DamageCause.BLOCK_EXPLOSION
-                || cause == EntityDamageEvent.DamageCause.ENTITY_EXPLOSION) {
-            e.setCancelled(true);
-        } else if (cause == EntityDamageEvent.DamageCause.FALL) {
-            if (manager.consumeFallImmunity(player)) {
-                // 自己用烈焰弹弹上天的这一次落地不算摔伤
-                e.setCancelled(true);
-            } else {
-                double multiplier = manager.fallDamageMultiplier();
-                if (multiplier <= 0) {
-                    e.setCancelled(true);
-                } else {
-                    e.setDamage(e.getDamage() * multiplier);
-                }
-            }
-        }
-        logDamage(player, e);
-                return;
-        }
         if (event instanceof FoodLevelChangeEvent e) {
         // 等待室不饿；对局中允许正常消耗饥饿值，这样牛排可以吃
         if (e.getEntity() instanceof Player player
@@ -340,6 +294,34 @@ final class TNTBattleSession extends GameSession {
         manager.quit(e.getPlayer());
                 return;
         }
+    }
+
+    @Override
+    protected void onEntityDamage(EntityDamageEvent event) {
+        // 近战和有实体来源的爆炸也会进这个钩子。只有本局烈焰弹的直接命中需要单独拦截。
+        if (event instanceof EntityDamageByEntityEvent hit
+                && hit.getDamager() instanceof SmallFireball fireball && manager.ownsFlame(fireball)) {
+            event.setCancelled(true);
+        }
+        if (!(event.getEntity() instanceof Player player) || !manager.isPlaying(player)) {
+            return;
+        }
+
+        // Paper 可能将无实体来源的特殊爆炸标为 CUSTOM。爆炸扣血和击退统一由 damagePlayers 结算。
+        EntityDamageEvent.DamageCause cause = event.getCause();
+        if (!manager.isRunning() || !manager.isAlive(player) || manager.isDetonatingSpecial()
+                || cause == EntityDamageEvent.DamageCause.BLOCK_EXPLOSION
+                || cause == EntityDamageEvent.DamageCause.ENTITY_EXPLOSION) {
+            event.setCancelled(true);
+        } else if (cause == EntityDamageEvent.DamageCause.FALL) {
+            double multiplier = manager.fallDamageMultiplier();
+            if (manager.consumeFallImmunity(player) || multiplier <= 0) {
+                event.setCancelled(true);
+            } else {
+                event.setDamage(event.getDamage() * multiplier);
+            }
+        }
+        logDamage(player, event);
     }
 
     // ---- 原 Listener 的私有 helper ----
